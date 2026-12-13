@@ -151,11 +151,31 @@ async fn main() {
         assert!(admin != agent, "separate keys required");
         (admin, agent)
     };
-    let db = ingestion::connect().await;
+    let mut db = ingestion::connect().await;
     if role != "worker" {
-        db.batch_execute(include_str!("../schema.sql"))
+        // Never repeat DDL while another replica is preparing queries.
+        // Increment the revision when changing schema.sql.
+        let tx = db.transaction().await.expect("migration transaction");
+        tx.batch_execute(
+            "SELECT pg_advisory_xact_lock(78462001);
+            CREATE TABLE IF NOT EXISTS rustmon_migrations(revision integer PRIMARY KEY)",
+        )
+        .await
+        .expect("migration lock");
+        if tx
+            .execute(
+                "INSERT INTO rustmon_migrations VALUES (9) ON CONFLICT DO NOTHING",
+                &[],
+            )
             .await
-            .expect("schema");
+            .expect("migration revision")
+            == 1
+        {
+            tx.batch_execute(include_str!("../schema.sql"))
+                .await
+                .expect("schema");
+        }
+        tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
     if role != "worker" {
