@@ -50,15 +50,18 @@ async function test() {
   collector.querySelector("button").click();
   await wait(() => $("modal").open && $("inventory"));
   assert.ok($("inventory").textContent.includes("CPU.iowait"));
+  // Other discoveries (for example Swap) can still be awaiting approval.
+  const extra = () =>
+    [...$("inventory").children].find(
+      (tr) => tr.cells[0].textContent === "CPU.iowait",
+    );
   const decision = (choice) =>
-    $("inventory").querySelector('[data-choice="' + choice + '"]');
+    extra().querySelector('[data-choice="' + choice + '"]');
   decision("active").click();
-  await wait(() => !decision("active"));
-  const extra = [...$("inventory").children].find(
-    (tr) => tr.cells[0].textContent === "CPU.iowait",
-  );
-  extra.querySelector("button").click();
-  await wait(() => $("inventory").textContent.includes("ignored"));
+  await wait(() => extra().cells[1].textContent === "active");
+  assert.equal(decision("active"), null);
+  decision("ignored").click();
+  await wait(() => extra().cells[1].textContent === "ignored");
   $("modal").close();
   $("addHost").click();
   $("siteName").value = "ui";
