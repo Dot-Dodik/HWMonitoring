@@ -1,3 +1,5 @@
+BEGIN;
+SELECT pg_advisory_xact_lock(78462001);
 CREATE TABLE IF NOT EXISTS checks(
  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
  site text NOT NULL, host text NOT NULL, service text NOT NULL,
@@ -101,3 +103,8 @@ CREATE TABLE IF NOT EXISTS poll_workers(
 
 -- v0.8.0. Historical measurements before this migration lack an evaluated state.
 ALTER TABLE samples ADD COLUMN IF NOT EXISTS state text;
+
+CREATE INDEX IF NOT EXISTS active_stale ON checks(seen)
+ WHERE decision='active' AND state<>'UNKNOWN';
+CREATE INDEX IF NOT EXISTS notification_page ON notifications((read_at IS NULL) DESC,id DESC);
+COMMIT;
