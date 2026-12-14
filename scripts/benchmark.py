@@ -52,7 +52,7 @@ def cycle(port, token, number):
                                       for p in (50, 95, 99)})), flush=True)
 
 
-def run(folder):
+def run(folder, exercise=None):
     env = dict(PATH=os.environ["PATH"], LC_ALL="C", PGUSER="postgres", PGHOST=LOCAL,
                PGDATABASE="postgres", PGPORT=str(free_port()), PGPASSWORD=secrets.token_hex(24))
     password = folder / "pw"
@@ -89,6 +89,8 @@ def run(folder):
                     time.sleep(.1)
                 else:
                     raise RuntimeError("server startup timeout")
+                if exercise is not None:
+                    return exercise(port, agent, admin, sql, server)
                 cycle(port, agent, 0)
                 # Fixture setup only. Discovery leaves non-core services pending.
                 sql("UPDATE checks SET decision='active' WHERE decision='new'")
