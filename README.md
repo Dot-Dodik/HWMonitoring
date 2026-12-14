@@ -1,4 +1,4 @@
-# HWMonitoring · RustMon 1.9.0
+# HWMonitoring · RustMon 2.0.0-rc.1
 
 Monitoring untuk lab privat dengan agen Linux, Windows dan Android. Gunakan direktori yang berisi compose.yaml sebagai root proyek. Implementasi independen ini belum setara Checkmk Enterprise.
 
@@ -600,7 +600,7 @@ host, token, sertifikat privat atau kunci bersama paket.
 ### Linux
 
 Di direktori unduhan jalankan `sha256sum -c *.deb.sha256`, kemudian
-`sudo apt install ./hwmonitoring-agent-1.9.0-linux-amd64.deb`.
+`sudo apt install ./hwmonitoring-agent-2.0.0-rc.1-linux-amd64.deb`.
 Paket menempatkan biner di /usr/bin dan tidak menyalakan layanan otomatis.
 Siapkan /etc/hwmonitoring/agent.env secara privat sesuai bagian agen Linux.
 Jika pernah memasang unit secara manual, periksa lokasi executable di unit
@@ -757,3 +757,13 @@ Periksa log asli uji ketahanan yang sudah berakhir sukses dengan
 `python3 scripts/verify-endurance.py target/endurance-24h.jsonl`.
 Pemeriksa memvalidasi urutan, durasi, jumlah dan batas waktu setiap putaran.
 Pengujian parser memakai data buatan dan tidak membuktikan kelulusan 24 jam.
+
+## v2.0.0-rc.1 · Upgrade dan stabilisasi
+
+Kandidat ini menambahkan pemeriksaan identitas versi, kebijakan berkas signing,
+Clippy tanpa peringatan, serta regresi upgrade dari skema v1.0.0 dan v1.8.0.
+Format agen JSON v1 dan v2, nama volume Compose dan migrasi revisi 13 tetap
+dipertahankan. Kriteria promosi dan batasan penerapan tersedia di RELEASE.md.
+
+Kandidat belum boleh disebut rilis final sampai satu uji 10.000 host berjalan
+tanpa putus selama 86.400 detik dan lognya lulus `scripts/verify-endurance.py`.
