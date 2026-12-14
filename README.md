@@ -725,3 +725,35 @@ maksimum serta ukuran database. Hanya proses dengan kode keluar 0,
 baris akhir `event=passed`, `mode=24h` dan durasi minimal 86.400 detik
 yang memenuhi uji penuh. Jika terputus, ulangi dari awal. Jangan menjumlahkan
 beberapa sesi singkat atau menyamakan hasil smoke dengan uji sehari penuh.
+
+## Persiapan upgrade dari v1 dan verifikasi
+
+1. Gunakan salinan lab terisolasi. Catat revisi aplikasi awal, versi
+   PostgreSQL, konfigurasi dan volume yang dipakai. Hentikan penulisan di
+   lab saat mengambil cadangan konsisten. Simpan konfigurasi dan cadangan
+   secara privat di luar repositori.
+2. Uji pemulihan cadangan ke database kosong terpisah dengan versi PostgreSQL
+   yang sama. Matikan pengiriman webhook, LDAP, poller dan target SNMP pada
+   salinan uji. Jangan jalankan dua versi penulis pada database yang sama.
+3. Jalankan satu server kandidat terhadap salinan tersebut, periksa health,
+   inventaris, histori, ACK, aturan, dan data agen uji v1/v2. Jalankan ulang
+   dan cek bahwa data tetap sama. Baru setelah itu uji replika serta gateway.
+4. Bila validasi gagal, hentikan kandidat. Pulihkan cadangan sebelum migrasi
+   ke database terpisah dan hubungkan kembali versi lama di lab. Jangan
+   mengandalkan downgrade skema otomatis atau menghapus volume lama.
+
+Untuk regresi sintetis, gunakan checkout dengan riwayat lengkap serta
+prasyarat PostgreSQL yang sama dengan benchmark. Uji memuat skema asli v1.0
+dari commit 9a8b276, membuat data buatan, lalu menjalankan server kandidat
+dua kali. Uji ini tidak memuat dump pengguna.
+
+```sh
+cargo build --release --locked --bin server
+python3 scripts/test-upgrade.py
+python3 tests/endurance-evidence.py
+```
+
+Periksa log asli uji ketahanan yang sudah berakhir sukses dengan
+`python3 scripts/verify-endurance.py target/endurance-24h.jsonl`.
+Pemeriksa memvalidasi urutan, durasi, jumlah dan batas waktu setiap putaran.
+Pengujian parser memakai data buatan dan tidak membuktikan kelulusan 24 jam.
