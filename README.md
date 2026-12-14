@@ -1,4 +1,4 @@
-# HWMonitoring · RustMon 1.8.0
+# HWMonitoring · RustMon 1.9.0
 
 Monitoring untuk lab privat dengan agen Linux, Windows dan Android. Gunakan direktori yang berisi compose.yaml sebagai root proyek. Implementasi independen ini belum setara Checkmk Enterprise.
 
@@ -600,7 +600,7 @@ host, token, sertifikat privat atau kunci bersama paket.
 ### Linux
 
 Di direktori unduhan jalankan `sha256sum -c *.deb.sha256`, kemudian
-`sudo apt install ./hwmonitoring-agent-1.8.0-linux-amd64.deb`.
+`sudo apt install ./hwmonitoring-agent-1.9.0-linux-amd64.deb`.
 Paket menempatkan biner di /usr/bin dan tidak menyalakan layanan otomatis.
 Siapkan /etc/hwmonitoring/agent.env secara privat sesuai bagian agen Linux.
 Jika pernah memasang unit secara manual, periksa lokasi executable di unit
@@ -699,3 +699,29 @@ aktivitas berlangsung dan mencoba mengirim ulang setelah koneksi pulih.
 Lihat android/README.md untuk batasan. Actions menguji logika antrean di JVM,
 format metrik di Rust, dan pengemasan JNI ARM64. Pengujian perangkat fisik
 tetap diperlukan sebelum penerapan di lapangan.
+
+## v1.9.0 · Uji ketahanan terisolasi
+
+Gunakan mesin uji Linux tanpa beban produksi, pengguna biasa, Rust 1.88,
+Python 3, dan PostgreSQL 16 (termasuk initdb, pg_ctl, psql di PATH).
+Sediakan ruang kosong untuk 21,6 juta sampel, indeks dan WAL. Jalankan
+satu proses saja dan jangan menangguhkan mesin selama pengujian.
+
+```sh
+cargo build --locked --release --bin server
+python3 scripts/endurance.py smoke
+python3 scripts/endurance.py 24h > target/endurance-24h.jsonl
+```
+
+Mode smoke di CI hanya menguji 100 host selama 12 detik. Mode 24h memakai
+10.000 host sintetis, tiga metrik inti per host dan 720 putaran per 120
+detik (7.200.000 laporan). Setiap putaran mengirim 100 kelompok secara
+bertahap. Database sementara dan server hanya mendengarkan di loopback,
+tanpa tujuan jaringan dari konfigurasi pengguna.
+
+Tiap putaran memeriksa status HTTP, inventaris, kesegaran layanan,
+jumlah hasil dashboard dan sisa ruang disk. JSONL merekam p95, latensi
+maksimum serta ukuran database. Hanya proses dengan kode keluar 0,
+baris akhir `event=passed`, `mode=24h` dan durasi minimal 86.400 detik
+yang memenuhi uji penuh. Jika terputus, ulangi dari awal. Jangan menjumlahkan
+beberapa sesi singkat atau menyamakan hasil smoke dengan uji sehari penuh.
