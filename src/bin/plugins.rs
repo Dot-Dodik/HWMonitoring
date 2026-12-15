@@ -8,8 +8,12 @@ fn bytes(file: &Path) -> Result<Vec<u8>> {
     if !fs::symlink_metadata(file)?.is_file() {
         return Err("expected regular data file".into());
     }
+    limited(fs::File::open(file)?)
+}
+
+pub(super) fn limited(input: impl Read) -> Result<Vec<u8>> {
     let mut data = Vec::new();
-    fs::File::open(file)?.take(4097).read_to_end(&mut data)?;
+    input.take(4097).read_to_end(&mut data)?;
     if data.len() > 4096 {
         return Err("data exceeds 4096 bytes".into());
     }
@@ -28,16 +32,20 @@ pub fn init() -> Result<()> {
     if !p.plugins.is_empty() && env::var_os("PLUGIN_DIR").is_none_or(|p| p.is_empty()) {
         return Err("set PLUGIN_DIR for selected plugins".into());
     }
-    for (name, value) in [
+    let interval = p.interval.to_string();
+    let settings = [
         ("SITE", p.site.as_str()),
-        ("MONITOR_HOST", &p.host),
-        ("AGENT_MODE", &p.mode),
+        ("MONITOR_HOST", p.host.as_str()),
+        ("AGENT_MODE", p.mode.as_str()),
         ("AGENT_PROTOCOL", "2"),
-        ("INTERVAL", &p.interval.to_string()),
-    ] {
+        ("INTERVAL", interval.as_str()),
+    ];
+    for (name, value) in settings {
         if env::var_os(name).is_some_and(|v| v != value) {
             return Err(format!("profile conflicts with {name}").into());
         }
+    }
+    for (name, value) in settings {
         env::set_var(name, value);
     }
     PROFILE.set(p).map_err(|_| "duplicate profile".into())
