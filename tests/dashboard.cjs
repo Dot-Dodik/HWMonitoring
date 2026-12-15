@@ -124,7 +124,30 @@ async function test() {
   assert.match(content,/"ci","test-/);
   $("modal").close();
   console.log("PASS DOM site report and inventory");
-  $("showHosts").click();
+  $("menuSearch").click();
+  $("menuFilter").value = "collector";
+  $("menuFilter").dispatchEvent(new w.Event("input"));
+  const lookup = Array.from($("destinations").querySelectorAll("button"))
+    .find(b => b.textContent.startsWith("Cari host"));
+  lookup.click();
+  await wait(() => $("matrixRows").textContent.includes("collector"));
+  assert.equal($("viewTitle").textContent, "All Hosts");
+  assert.equal($("hostQ").value, "collector");
+  const device = Array.from($("matrixRows").rows)
+    .find(tr => tr.cells[1].querySelector("button").textContent === "collector");
+  const counts = Array.from(device.cells).slice(3,7).map(td => Number(td.textContent));
+  assert.equal(counts.reduce((a,b) => a+b, 0), Number(device.cells[7].textContent));
+  const bucket = device.querySelector("button[data-state]");
+  bucket.click();
+  await wait(() => $("hostServices"));
+  const items = $("hostServices").querySelectorAll("button");
+  assert.equal(items.length, Number(bucket.textContent));
+  assert.ok(Array.from(items).every(button => button.textContent.includes(bucket.dataset.state)));
+  $("modal").close();
+  assert.equal($("hostQ").value, "collector");
+  console.log("PASS All Hosts search, state counts and filtered drilldown");
+  $("menuSetup").click();
+  $("destinations").querySelector("button").click();
   assert.equal($("goHosts").getAttribute("aria-current"), "page");
   assert.equal($("viewTitle").textContent, "Host management");
   await wait(() => $("hostRows").textContent.includes("collector"));
