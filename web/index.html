@@ -519,6 +519,20 @@
       #rail button { min-width:60px }
       header { padding:10px 0 }
     }
+    #launcher { margin:0; inset:0 auto 0 82px; width:min(445px, calc(100vw - 82px)); max-width:none;
+      height:100dvh; max-height:100dvh; padding:20px; border:0; border-right:2px solid var(--green); border-radius:0 }
+    #launcher::backdrop { background:#07121699 }
+    .menuTop { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px }
+    .menuTop h2 { margin:0; font-size:20px }
+    #menuFilter { width:100%; padding:12px }
+    #destinations h3 { background:none; padding:20px 0 8px; color:var(--green); font-size:13px }
+    #destinations button { display:block; width:100%; text-align:left; margin:3px 0; padding:11px; overflow-wrap:anywhere }
+    #destinations button:after { content:"›"; float:right; color:var(--green) }
+    @media(max-width:820px) {
+      #launcher { inset:auto 0 0; width:100%; height:78dvh; border:0; border-top:2px solid var(--green) }
+      #rail { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)) }
+      #rail button { min-width:0; font-size:clamp(9px,2.55vw,12px); padding-inline:0; overflow-wrap:anywhere }
+    }
   </style>
 
   <main>
@@ -548,12 +562,20 @@
     <div id="error" class="err" role="alert"></div>
     <div id="panel" hidden>
       <nav id="rail" aria-label="Navigasi utama">
-        <button id="goMonitor" onclick="navigateTo('services')" aria-label="Monitor layanan">RM</button>
-        <button onclick="navigateTo('services'); $('q').focus()">Cari</button>
+        <button id="goMonitor" onclick="navigateTo('services')" aria-label="Dashboard layanan">RM</button>
+        <button id="menuSearch" data-group="Search">Search</button>
+        <button id="menuMonitor" data-group="Monitor">Monitor</button>
+        <button id="menuSetup" data-group="Setup">Setup</button>
+        <button id="menuCustomize" data-group="Customize">Customize</button>
         <button id="goNoc" onclick="navigateTo('noc')">NOC</button>
         <button id="goHosts" onclick="navigateTo('hosts')">Hosts</button>
-        <button onclick="reports()">Laporan</button>
       </nav>
+      <dialog id="launcher" aria-labelledby="menuHeading">
+        <div class="menuTop"><h2 id="menuHeading"></h2>
+          <button id="menuClose" aria-label="Tutup menu">Esc ×</button></div>
+        <input id="menuFilter" type="search" autocomplete="off" aria-label="Cari menu atau objek">
+        <div id="destinations"></div>
+      </dialog>
       <div id="workspace">
       <div id="crumbs" aria-label="Lokasi halaman">
         <button onclick="navigateTo('services')">Monitor</button> / <span id="crumbPage">Services</span>
@@ -789,6 +811,102 @@
       const card = e.target.closest("button[data-i]");
       if (card) detail(card.dataset.i);
     };
+    const launcher = $("launcher");
+    let menuGroup = "";
+    function searchServices(value, status = "") {
+      clearTimeout(timer);
+      $("q").value = value;
+      $("status").value = status;
+      page = 0;
+      navigateTo("services");
+      $("q").focus();
+    }
+    function searchHosts(value) {
+      clearTimeout(hTimer);
+      $("hostQ").value = value;
+      $("hostStatus").value = "";
+      hPage = 0;
+      navigateTo("hosts");
+      $("hostQ").focus();
+    }
+    function paintMenu() {
+      const value = $("menuFilter").value.trim();
+      const root = $("destinations");
+      root.replaceChildren();
+      const groups = {
+        Monitor: [
+          ["Semua layanan", () => searchServices("")],
+          ["Masalah layanan", () => searchServices("", "PROBLEM")],
+          ["NOC Command Center", () => navigateTo("noc")],
+          ["Notifikasi", () => inbox(true)],
+          ["Laporan site", () => reports()],
+        ],
+        Setup: [
+          ["Host dan discovery", () => searchHosts("")],
+          ["Poll workers", () => showWorkers()],
+        ],
+        Customize: [
+          [($("summary").hidden ? "Tampilkan" : "Sembunyikan") + " ringkasan site",
+            () => setSummary($("summary").hidden)],
+          [document.body.classList.contains("contrast") ? "Tema gelap standar" : "Kontras tinggi",
+            () => $("contrast").click()],
+        ],
+      };
+      if (document.body.dataset.role === "admin") {
+        groups.Setup.push(["Tambah host", () => { navigateTo("hosts"); editHost(); }],
+                          ["Audit perubahan", () => $("audit").click()]);
+      }
+      if (menuGroup === "Search") {
+        groups.Objek = [
+          ["Cari layanan di site terpilih · " + value, () => searchServices(value)],
+          ["Cari host di semua site · " + value, () => searchHosts(value)],
+        ];
+      }
+      for (const [group, entries] of Object.entries(groups)) {
+        if (menuGroup !== "Search" && menuGroup !== group) continue;
+        const matches = entries.filter(([name]) => group === "Objek" ||
+          (group + " " + name).toLowerCase().includes(value.toLowerCase()));
+        if (!matches.length) continue;
+        const heading = document.createElement("h3");
+        heading.textContent = group;
+        root.append(heading);
+        for (const [name, action] of matches) {
+          const button = document.createElement("button");
+          button.textContent = name;
+          button.onclick = () => { launcher.close(); action(); };
+          root.append(button);
+        }
+      }
+      if (!root.childElementCount) root.textContent = "Tidak ada menu yang cocok.";
+    }
+    for (const button of document.querySelectorAll("#rail [data-group]")) {
+      button.setAttribute("aria-haspopup", "dialog");
+      button.onclick = () => {
+        menuGroup = button.dataset.group;
+        $("menuHeading").textContent = menuGroup;
+        $("menuFilter").value = "";
+        $("menuFilter").placeholder = menuGroup === "Search" ? "Cari menu, host atau layanan" : "Filter menu";
+        paintMenu();
+        launcher.showModal();
+        $("menuFilter").focus();
+      };
+    }
+    $("menuClose").onclick = () => launcher.close();
+    $("menuFilter").oninput = paintMenu;
+    $("menuFilter").onkeydown = e => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        $("destinations").querySelector("button")?.click();
+      }
+    };
+    document.addEventListener("keydown", e => {
+      if (e.key === "/" && !e.ctrlKey && !e.altKey && !e.metaKey &&
+          !$("panel").hidden && !document.querySelector("dialog[open]") &&
+          !e.target.closest?.("input,textarea,select,[contenteditable]")) {
+        e.preventDefault();
+        $("menuSearch").click();
+      }
+    });
     function syncLocation(hostsOpen) {
       const name = hostsOpen ? "Host management" : nocMode ? "NOC · Host" : "Services";
       $("viewTitle").textContent = $("crumbPage").textContent = name;
