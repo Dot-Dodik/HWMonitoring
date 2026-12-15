@@ -1616,7 +1616,43 @@
         root.textContent = e.message;
       }
     }
-    function inventoryTree(host, services) {
+    function assetTree(snapshot) {
+      if (!snapshot) return '<p class="muted">Belum ada laporan inventaris perangkat.</p>';
+      const d = snapshot.data;
+      const memory = d.memory_kib ? (d.memory_kib / 1048576).toFixed(2) + " GiB" : null;
+      const field = (key, value) => '<p><small>' + key + '</small><br>' + esc(value || "—") + '</p>';
+      return '<p>Inventaris diterima ' + new Date(snapshot.received_at).toLocaleString("id-ID") +
+        (snapshot.stale ? ' · <strong>STALE · lebih dari 48 jam</strong>' : "") + '</p>' +
+        '<details class="pad"><summary>Perangkat keras</summary>' +
+        field("Model", d.model) + field("CPU", d.cpu) + field("RAM", memory) + '</details>' +
+        '<details class="pad"><summary>Perangkat lunak</summary>' + field("Sistem operasi", d.os) +
+        (Array.isArray(d.packages) ?
+          '<input type="search" id="packageSearch" aria-label="Cari paket" placeholder="Nama atau versi paket">' +
+          '<p id="packagePage" aria-live="polite"></p><div id="packageList"></div>' +
+          '<button id="packagePrev">Sebelumnya</button> <button id="packageNext">Berikutnya</button>' :
+          '<p>Daftar paket tidak tersedia.</p>') + '</details>';
+    }
+    function bindPackages(items) {
+      const search = $("packageSearch");
+      if (!search) return;
+      let index = 0;
+      function render() {
+        const term = search.value.trim().toLowerCase();
+        const matches = items.filter(pair => pair.join(" ").toLowerCase().includes(term));
+        const end = Math.min(matches.length, index + 50);
+        $("packagePage").textContent = matches.length ?
+          (index + 1) + "–" + end + " dari " + matches.length + " paket" : "Tidak ada paket yang cocok";
+        $("packageList").innerHTML = matches.slice(index, end).map(([name,version]) =>
+          "<p><strong>" + esc(name) + "</strong> · " + esc(version) + "</p>").join("");
+        $("packagePrev").disabled = index === 0;
+        $("packageNext").disabled = end >= matches.length;
+      }
+      search.oninput = () => { index = 0; render(); };
+      $("packagePrev").onclick = () => { index -= 50; render(); };
+      $("packageNext").onclick = () => { index += 50; render(); };
+      render();
+    }
+    function inventoryTree(host, services, snapshot) {
       const branches = [
         ["Prosesor", /^(cpu|processor)/i],
         ["Memori", /^(memory|ram|swap)/i],
@@ -1634,7 +1670,7 @@
       const status = age == null ? "PENDING" : age > 180000 ? "STALE" : "ONLINE";
       return '<details class="pad" id="inventoryTree"><summary>Inventaris · ' +
         services.length + ' layanan · ' + status + '</summary>' +
-        '<p class="muted">Dikelompokkan menurut nama metrik agen. Model perangkat dan daftar paket perangkat lunak belum dilaporkan.</p>' +
+        assetTree(snapshot) + '<p class="muted">Layanan berikut dikelompokkan menurut nama metrik agen.</p>' +
         branches.filter(b => b.items.length).map(b =>
           '<details class="pad"><summary>' + b.name + ' · ' + b.items.length + '</summary>' +
           b.items.map(item => '<p><strong>' + esc(item.name) + '</strong> · ' +
@@ -1646,13 +1682,13 @@
     async function discover(id, edit = false) {
       const path = "hosts/" + id;
       try {
-        const { host: h, services } = await api(path);
+        const { host: h, services, inventory } = await api(path);
         if (edit) return editHost(h);
         const active = h.status === "enabled";
         openHostDialog(`<small>Service discovery · ${esc(h.site)} · ${h.mode} · ${h.status}</small><h2>${esc(h.host)}</h2>
  ${["admin","operator"].includes(document.body.dataset.role) ? '<button id="bookOpen">Cardbook</button>' : ""}
  <p>Last report · ${h.last_seen ? new Date(h.last_seen).toLocaleString() : "Belum ada laporan"}</p>
- ${inventoryTree(h, services)}
+ ${inventoryTree(h, services, inventory)}
  <div class="row"><button id="reloadHost">Refresh</button><button id="editHost">Edit host</button>${active && h.mode !== "push" ? '<button id="poll" class="green">Pull now</button>' : ""}</div>
  ${active ? '<details class="admin-only"><summary>Agent Bakery · Linux / Windows</summary><p>Unduh profil JSON tanpa token. Nama plugin dipisahkan koma.</p><form id="bake"><label>Interval push (detik)<input type="number" required min="5" max="120" id="bakeInterval" value="60"></label><label>Plugin lokal<input id="bakePlugins" placeholder="queue, orders"></label><button class="green">Unduh profil</button></form></details>' : ""}
  <p class="muted">${active ? "Service tambahan memerlukan persetujuan. Vanished berarti tidak muncul dalam dua laporan lengkap." : "Aktifkan host untuk mengelola service."}</p>
@@ -1678,6 +1714,7 @@
             setTimeout(() => URL.revokeObjectURL(url), 10000);
           } catch (err) { hostError(err); }
         };
+        bindPackages(inventory?.data.packages);
         $("reloadHost").onclick = () => discover(id);
         $("editHost").onclick = () => editHost(h);
         const update = async (url, body, b) => {
