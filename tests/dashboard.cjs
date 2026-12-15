@@ -74,6 +74,22 @@ async function test() {
   $("rows").querySelector("button").click();
   await wait(() => $("modal").open);
   assert.ok($("content").textContent.includes("Memory"));
+  const gap = w.chart([1,null,3].map((value,i) => ({
+    ts: new Date(i*300000).toISOString(), value
+  })), "%", 300);
+  const sample = w.document.createElement("div");
+  sample.innerHTML = gap;
+  assert.equal(sample.querySelectorAll("circle").length, 2);
+  assert.equal(sample.querySelector(".trend").getAttribute("d").split("M").length, 3);
+  $("period").value = "30";
+  await $("period").onchange();
+  assert.equal($("xlsxDays").value, "30");
+  assert.match($("trendPanel").textContent, /Rata-rata per 60 menit/);
+  assert.ok($("trendPanel").querySelector("circle"));
+  $("period").value = "";
+  await $("period").onchange();
+  assert.match($("trendPanel").textContent, /120 sampel/);
+  console.log("PASS series endpoint, missing data and XLSX time selection");
   assert.match($("sla").textContent, /Ketersediaan terukur/);
   assert.equal($("sla").querySelector("meter").max, 100);
   assert.match(w.slaReport({availability_pct:null, coverage_pct:0, unknown_seconds:86400,
