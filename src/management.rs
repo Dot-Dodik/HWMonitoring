@@ -229,7 +229,7 @@ pub async fn workers(State(a): Shared, Extension(user): Extension<User>) -> Resu
     Ok(Json(row.get(0)))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 pub struct Config {
     site: String,
     host: String,
@@ -239,12 +239,7 @@ pub struct Config {
     id: Option<i64>,
     revision: Option<i64>,
 }
-pub async fn save(
-    State(a): Shared,
-    Extension(user): Extension<User>,
-    Json(c): Json<Config>,
-) -> Result<Json<Value>> {
-    user.require(Role::Admin)?;
+fn validate_config(a: &App, c: &Config) -> Result<()> {
     if !valid_id(&c.site)
         || !valid_id(&c.host)
         || c.alias.len() > 200
@@ -256,6 +251,52 @@ pub async fn save(
     if c.mode != "push" && c.status == "enabled" && a.pull.target(&c.site, &c.host).is_none() {
         return Err(Code::UNPROCESSABLE_ENTITY);
     }
+    Ok(())
+}
+
+pub async fn history(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>> {
+    user.require(Role::Admin)?;
+    let sql = "SELECT coalesce(jsonb_agg(h ORDER BY revision DESC),'[]')
+        FROM host_config_history h WHERE host_id=$1";
+    let row = a.db.query_one(sql, &[&id]).await.map_err(db_err)?;
+    Ok(Json(row.get(0)))
+}
+
+pub async fn apply_group(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Json(changes): Json<Vec<Config>>,
+) -> Result<Json<Value>> {
+    user.require(Role::Admin)?;
+    if !(1..=50).contains(&changes.len()) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let mut ids = std::collections::HashSet::new();
+    for c in &changes {
+        let id = c.id.ok_or(Code::BAD_REQUEST)?;
+        if id <= 0 || c.revision.unwrap_or_default() <= 0 || !ids.insert(id) {
+            return Err(Code::BAD_REQUEST);
+        }
+        validate_config(&a, c)?;
+    }
+    let payload = serde_json::to_value(changes).map_err(|_| Code::BAD_REQUEST)?;
+    let sql = "SELECT apply_host_configs($1)";
+    let row = a.db.query_one(sql, &[&payload]).await.map_err(db_err)?;
+    let updated: Option<Value> = row.get(0);
+    updated.map(Json).ok_or(Code::CONFLICT)
+}
+
+pub async fn save(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Json(c): Json<Config>,
+) -> Result<Json<Value>> {
+    user.require(Role::Admin)?;
+    validate_config(&a, &c)?;
     let row = if let Some(id) = c.id {
         a.db.query_opt(
             "UPDATE monitored_hosts SET alias=$3,mode=$4,status=$5,revision=revision+1
@@ -441,7 +482,7 @@ pub async fn decide(
     Json(d): Json<Decision>,
 ) -> Result<Code> {
     user.require(Role::Admin)?;
-    if !matches!(d.decision.as_str(), "active" | "ignored") {
+    if d.previous == d.decision || !matches!(d.decision.as_str(), "active" | "ignored") {
         return Err(Code::BAD_REQUEST);
     }
     let n =
