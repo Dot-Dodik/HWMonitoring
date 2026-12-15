@@ -210,7 +210,7 @@ async fn main() {
         .expect("migration lock");
         if tx
             .execute(
-                "INSERT INTO rustmon_migrations VALUES (14) ON CONFLICT DO NOTHING",
+                "INSERT INTO rustmon_migrations VALUES (15) ON CONFLICT DO NOTHING",
                 &[],
             )
             .await
