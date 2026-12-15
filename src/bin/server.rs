@@ -418,6 +418,12 @@ async fn main() {
                 .await
                 .expect("bulk schema");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (21) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("host migration") == 1 {
+            tx.batch_execute(include_str!("../host-config.sql"))
+                .await
+                .expect("host revision history");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -500,6 +506,8 @@ async fn main() {
     });
     let router = Router::new()
         .route("/api/hosts", get(management::list).post(management::save))
+        .route("/api/host-changes", post(management::apply_group))
+        .route("/api/hosts/{id}/history", get(management::history))
         .route("/api/hosts/{id}", get(management::inventory))
         .route(
             "/api/hosts/{id}/contacts",
