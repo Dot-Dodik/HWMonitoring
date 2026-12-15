@@ -56,6 +56,22 @@ async function test() {
   $("goNoc").click();
   await wait(() => $("noc").getAttribute("aria-pressed") === "true");
   assert.equal($("crumbPage").textContent, "NOC · Host");
+  assert.equal($("enterWall").hidden, false);
+  $("enterWall").click();
+  assert.ok(w.document.body.classList.contains("wallboard"));
+  assert.equal(w.document.activeElement, $("leaveWall"));
+  assert.match($("wallScope").textContent, /^ci · /);
+  assert.equal($("wallTime").textContent, $("stamp").textContent);
+  await w.refresh();
+  assert.equal($("wallBar").hidden, false);
+  w.document.dispatchEvent(new w.KeyboardEvent("keydown", {key:"Escape"}));
+  assert.equal($("wallBar").hidden, true);
+  assert.equal(w.document.activeElement, $("enterWall"));
+  assert.equal($("scope").value, "ci");
+  $("enterWall").click();
+  $("leaveWall").click();
+  assert.ok(!w.document.body.classList.contains("wallboard"));
+  console.log("PASS DOM NOC wallboard refresh, scope and keyboard exit");
   assert.equal($("summarySite").textContent, "ci");
   assert.ok($("serviceTable").hidden);
   assert.ok($("cards").children.length > 0);
@@ -93,6 +109,9 @@ async function test() {
   console.log("PASS series endpoint, missing data and XLSX time selection");
   assert.match($("sla").textContent, /Ketersediaan terukur/);
   assert.equal($("sla").querySelector("meter").max, 100);
+  assert.equal($("sla").querySelectorAll(".hourTable tbody tr").length, 24);
+  assert.equal($("sla").querySelector("details").open, false);
+  console.log("PASS DOM hourly SLA table");
   assert.match(w.slaReport({availability_pct:null, coverage_pct:0, unknown_seconds:86400,
     up_seconds:0, down_seconds:0, end:0}), /Belum ada data/);
   const oldForm = $("rule");
