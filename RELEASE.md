@@ -1,6 +1,32 @@
-# HWMonitoring 2.0.0
+# HWMonitoring 2.0.1
 
-Versi `2.0.0` mempertahankan
+Versi ini menyertakan mirror Maven Central dan cache Gradle untuk CI Android
+dari main 4321b53. Version code naik ke 20002. Identitas aplikasi tetap
+id.hwmonitoring.agent dan kunci rilis tetap dikelola di luar repositori.
+
+## Roadmap integrasi native
+
+Sumber: [AddOn-cmk-Rust](https://github.com/Dot-Dodik/AddOn-cmk-Rust/tree/bff757373063695896d2898912069d0daee52b55).
+Gunakan server Axum dan PostgreSQL yang sudah ada. Pertahankan izin
+Viewer/Operator/Admin, API agen, port, volume dan topologi Compose.
+Tidak perlu instalasi Checkmk, Livestatus atau RRDTool.
+
+| Target | Ruang lingkup |
+| --- | --- |
+| 2.1 | NOC, status host, filter dan ACK melalui API internal |
+| 2.2 | Cardbook dan kontak PIC, IT Ops, atasan di PostgreSQL |
+| 2.3 | Antrean per kanal dan penerima, WhatsApp, Telegram, SMTP |
+| 2.4 | Eskalasi, jadwal WIB/WITA/WIT, cooldown dan digest |
+| 2.5 | Retensi raw 24 jam, 5 menit 30 hari, jam 1 tahun, hari 5 tahun |
+| 2.6 | XLSX bergrafik dari sampel dan agregasi PostgreSQL |
+| 2.7 | Laporan terjadwal |
+| 2.8 | Optimasi dan pengujian HA, deduplikasi pekerjaan |
+| 2.9 | Audit keamanan dan uji beban sintetis terisolasi |
+| 3.0 | Stabilisasi, validasi upgrade dan kompatibilitas |
+
+## Kompatibilitas
+
+Versi `2.0.1` mempertahankan
 format agen JSON v1 dan v2, nama volume Compose, skema migrasi revisi 13,
 serta paket Linux, Windows dan Android dari seri 1.x.
 
@@ -10,7 +36,7 @@ serta paket Linux, Windows dan Android dari seri 1.x.
   LDAP, webhook, upgrade sintetis dan benchmark 10.000 host harus lulus.
 - `scripts/test-upgrade.py` harus berhasil dua kali untuk basis v1.0.0 dan
   v1.8.0 tanpa kehilangan histori, ACK, aturan atau alias host.
-- `scripts/release-check.py 2.0.0` harus memastikan seluruh identitas
+- `scripts/release-check.py 2.0.1` harus memastikan seluruh identitas
   versi sama, container tetap berjalan sebagai UID 10001 dan repositori
   tidak melacak materi kunci atau signing.
 - APK rilis CI biasa tetap tanpa tanda tangan. Workflow `Android signed release`
