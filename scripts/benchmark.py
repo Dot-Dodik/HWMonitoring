@@ -52,7 +52,52 @@ def cycle(port, token, number):
                                       for p in (50, 95, 99)})), flush=True)
 
 
-def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None):
+def candidate_recovery(folder, env, sql):
+    """Cold restore on an independent database in the disposable loopback cluster."""
+    def manifest():
+        result = {}
+        for table in ("rustmon_migrations", "monitored_hosts", "host_config_history",
+                      "checks", "samples", "host_inventory", "events"):
+            result[table] = sql(f"""SELECT count(*),md5(string_agg(payload, ',' ORDER BY payload))
+                FROM (SELECT to_jsonb(t)::text AS payload FROM public.{table} t) records""")
+        return result
+
+    started = time.monotonic()
+    original = manifest()
+    backup = folder / "candidate.dump"
+    sp.run(["pg_dump", "-Fc", "-f", backup], env=env, check=True)
+    sql("CREATE DATABASE candidate_restore TEMPLATE template0")
+    sp.run(["pg_restore", "--exit-on-error", "--single-transaction",
+            "-d", "candidate_restore", backup], env=env, check=True)
+    env["PGDATABASE"] = "candidate_restore"
+    try:
+        if manifest() != original:
+            raise RuntimeError("candidate restore differs from source")
+        # Only the restored copy receives this probe, so an accidental reconnect
+        # to the original database cannot pass the HTTP test.
+        sql("""INSERT INTO monitored_hosts(site,host) VALUES ('restorelab','marker');
+            INSERT INTO checks(site,host,service,value,state,seen)
+            VALUES ('restorelab','marker','CPU',5,'OK',now());""")
+
+        def probe(port, agent, admin, query, server):
+            for site, count in (("restorelab", 1), ("fixture", 1515)):
+                with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+                    conn.request("GET", "/api/dashboard?site=" + site,
+                                 headers={"Authorization": "Bearer " + admin})
+                    res = conn.getresponse()
+                    if res.status != 200 or json.load(res)["matches"] != count:
+                        raise RuntimeError("restored HTTP inventory mismatch")
+
+        launch(env, sql, probe)
+    finally:
+        env["PGDATABASE"] = "postgres"
+    if manifest() != original:
+        raise RuntimeError("original lab database changed during recovery")
+    print(f"PASS candidate recovery: seven table checksums, isolated marker, original preserved, "
+          f"seconds={time.monotonic()-started:.2f}", flush=True)
+
+
+def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None, restore_candidate=False):
     env = dict(PATH=os.environ["PATH"], LC_ALL="C", PGUSER="postgres", PGHOST=LOCAL,
                PGDATABASE="postgres", PGPORT=str(free_port()), PGPASSWORD=secrets.token_hex(24))
     password = folder / "pw"
@@ -77,6 +122,8 @@ def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None):
         result = None
         for _ in range(starts):
             result = launch(env, sql, exercise)
+        if restore_candidate:
+            candidate_recovery(folder, env, sql)
         if verify_restore:
             # The migrated DB stays intact. Only the disposable cluster is reachable.
             sql("CREATE DATABASE restored TEMPLATE template0")
@@ -94,7 +141,10 @@ def launch(env, sql, exercise):
     admin, agent = secrets.token_hex(24), secrets.token_hex(24)
     operator = secrets.token_hex(24)
     slots = "8" if exercise is operator_lab else "64"
-    url = f"postgresql://postgres:{env['PGPASSWORD']}@{LOCAL}:{env['PGPORT']}/postgres"
+    database = env["PGDATABASE"]
+    if database not in ("postgres", "candidate_restore"):
+        raise RuntimeError("unexpected lab database")
+    url = f"postgresql://postgres:{env['PGPASSWORD']}@{LOCAL}:{env['PGPORT']}/{database}"
     with sp.Popen([SERVER], env=dict(DATABASE_URL=url, ADMIN_TOKEN=admin, AGENT_TOKEN=agent,
                                      OPERATOR_TOKEN=operator, MAX_PENDING_PUSH=slots,
                                      BIND_ADDR=f"{LOCAL}:{port}", POLL_ROLE="central"),
