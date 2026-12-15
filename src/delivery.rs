@@ -195,12 +195,12 @@ async fn contact(
     WITH leased AS (
       UPDATE contact_queue SET attempts=attempts+1,due=now()+interval '30 seconds'
       WHERE id=(SELECT id FROM contact_queue WHERE channel=$1 AND due<=now()
-        ORDER BY due,id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *
+        ORDER BY due,id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *,contact_queue AS job
     )
     SELECT l.id,l.attempts,CASE WHEN h.status='enabled' AND b.revision=l.revision
       THEN b.contacts->l.person->>l.channel END,
-      concat_ws(' ',n.state,c.site,c.host,c.service)
-    FROM leased l JOIN notifications n ON n.id=l.notification JOIN checks c ON c.id=n.check_id
+      contact_message(l.job)
+    FROM leased l
     JOIN host_cardbook b ON b.host_id=l.host_id JOIN monitored_hosts h ON h.id=l.host_id
     "#,
             &[&key],
@@ -209,8 +209,10 @@ async fn contact(
     else {
         return Ok(false);
     };
-    let (id, attempt, to, text): (i64, i32, Option<String>, String) =
+    let (id, attempt, to, text): (i64, i32, Option<String>, Option<String>) =
         (row.get(0), row.get(1), row.get(2), row.get(3));
+    let to = to.filter(|_| text.is_some());
+    let text = text.unwrap_or_default();
     let sent = if let Some(dest) = to.as_deref().filter(|_| attempt <= 5) {
         tokio::time::timeout(
             Duration::from_secs(10),
