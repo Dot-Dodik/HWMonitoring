@@ -194,7 +194,22 @@ async function test() {
   const blank = w.inventoryTree({last_seen:null}, []);
   assert.match(blank, /PENDING/);
   assert.match(blank, /Belum ada data/);
-  console.log("PASS inventory tree and pending host");
+  const fixture = w.document.createElement("div");
+  fixture.innerHTML = w.assetTree({stale:true, received_at:"2026-01-01T00:00:00Z",
+    data:{model:"<b>fixture</b>", memory_kib:8388608, packages:[]}});
+  assert.equal(fixture.querySelector("b"), null);
+  assert.match(fixture.textContent, /STALE/);
+  assert.match(fixture.textContent, /8.00 GiB/);
+  w.document.body.append(fixture);
+  w.bindPackages(Array.from({length:51}, (_,i) => ["package-" + i,"v1"]));
+  assert.equal($("packageList").children.length, 50);
+  $("packageNext").click();
+  assert.equal($("packageList").children.length, 1);
+  $("packageSearch").value = "package-23";
+  $("packageSearch").oninput();
+  assert.equal($("packageList").textContent, "package-23 · v1");
+  fixture.remove();
+  console.log("PASS inventory tree, pending host, package search and pagination");
   // Other discoveries (for example Swap) can still be awaiting approval.
   const extra = () =>
     [...$("inventory").children].find(
