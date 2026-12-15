@@ -62,6 +62,14 @@ def verify_export(data):
             if name.startswith("xl/worksheets/sheet") and name.endswith(".xml"):
                 cells.extend(ElementTree.fromstring(book.read(name)).itertext())
         content = " ".join(cells)
+        if "SLA 24 jam" not in book.read("xl/workbook.xml").decode():
+            raise RuntimeError("missing daily SLA worksheet")
+        hourly = [ElementTree.fromstring(book.read(name)) for name in book.namelist()
+                  if name.startswith("xl/worksheets/sheet") and name.endswith(".xml")
+                  and b"Tanpa data (detik)" in book.read(name)]
+        if len(hourly) != 1 or len(hourly[0].findall(".//{*}row")) != 25:
+            raise RuntimeError("expected hourly header plus 24 rows")
+        print("PASS daily XLSX with 24 SLA rows")
         if "legacy" not in content or "CPU" not in content or "legacy@example.invalid" in content:
             raise RuntimeError("unexpected service or contact in migrated export")
 
@@ -426,6 +434,32 @@ def dashboard_baseline(port, token, admin, sql, server):
     sql("UPDATE samples SET ts=now()-interval '25 hours' WHERE check_id=" + str(card["id"]))
     assert page("site=noclab&noc=true")["health"]["hardware_critical"] == 0
     assert page("site=absent&noc=true")["health"]["infra"] == 0
+    # Uncommitted queue rows cannot be seen by any relay. No external targets.
+    schedule = sql("""BEGIN;
+        SELECT contact_slot('2026-12-18 13:00+00','WIB','08:00',true)='2026-12-21 01:00+00',
+               contact_slot('2026-12-18 13:00+00','WITA','08:00',true)='2026-12-21 00:00+00',
+               contact_slot('2026-12-18 13:00+00','WIT','08:00',true)='2026-12-20 23:00+00';
+        INSERT INTO delivery_channels(singleton,enabled) VALUES(true,ARRAY['email'])
+          ON CONFLICT(singleton) DO UPDATE SET enabled=excluded.enabled;
+        INSERT INTO contact_policy(person,zone,daily_at,weekdays,delay_minutes,cooldown_minutes)
+          VALUES ('pic','WIB','08:00',true,0,0),('it_ops','WITA',NULL,false,0,10),
+                 ('supervisor','WIT',NULL,false,30,0);
+        INSERT INTO host_cardbook(host_id,revision,contacts)
+          SELECT id,1,'{"pic":{"email":"a@example.invalid"},"it_ops":{"email":"b@example.invalid"},
+                       "supervisor":{"email":"c@example.invalid"}}'
+          FROM monitored_hosts WHERE site='noclab' AND host='office';
+        INSERT INTO notifications(check_id,state,ts)
+          SELECT id,'CRIT','2026-12-18 13:00+00' FROM checks WHERE site='noclab' AND host='office';
+        INSERT INTO notifications(check_id,state,ts)
+          SELECT id,'CRIT','2026-12-18 13:01+00' FROM checks WHERE site='noclab' AND host='office';
+        SELECT count(*) FILTER(WHERE person='pic' AND digest_at='2026-12-21 01:00+00'),
+               count(*) FILTER(WHERE person='it_ops'),
+               count(*) FILTER(WHERE person='supervisor' AND escalation AND due=n.ts+interval '30 minutes')
+          FROM contact_queue q JOIN notifications n ON q.notification=n.id
+          JOIN monitored_hosts h ON q.host_id=h.id WHERE h.site='noclab';
+        ROLLBACK;""")
+    assert schedule.splitlines() == ["t|t|t", "1|1|2"], schedule
+    print("PASS WIB/WITA/WIT weekends, digest, cooldown and delayed role with rollback")
     print("PASS NOC classification, scoped totals and stale hardware expiry")
     print("PASS dashboard pagination, state filters, empty scope and ACK")
 
