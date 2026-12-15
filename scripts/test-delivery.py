@@ -89,7 +89,16 @@ def verify_xlsx(check, scheduled=False):
                             assert b"62811111111" not in content
                     chart = ET.fromstring(book.read("xl/charts/chart1.xml"))
                     assert len(chart.findall(".//{*}ser")) == 3
-                    assert b"sample" in book.read("xl/worksheets/sheet2.xml")
+                    manifest = ET.fromstring(book.read("xl/workbook.xml"))
+                    sheets = {node.attrib["name"]: node.attrib["sheetId"]
+                              for node in manifest.findall(".//{*}sheet")}
+                    assert "Data" in sheets and "Grafik" in sheets
+                    assert ("SLA 24 jam" in sheets) == (days == 1)
+                    graph = book.read(f"xl/worksheets/sheet{sheets['Grafik']}.xml")
+                    assert b"sample" in graph
+                    if days == 1:
+                        sla = book.read(f"xl/worksheets/sheet{sheets['SLA 24 jam']}.xml")
+                        assert len(ET.fromstring(sla).findall(".//{*}row")) == 25
         finally:
             conn.close()
 
