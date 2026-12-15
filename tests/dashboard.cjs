@@ -140,6 +140,38 @@ async function test() {
   assert.match(content,/"ci","test-/);
   $("modal").close();
   console.log("PASS DOM site report and inventory");
+  $("status").value = "WARN";
+  $("q").value = "Memory";
+  $("savedViews").click();
+  $("viewName").value = "CI warn";
+  $("viewSave").requestSubmit();
+  assert.match($("viewEntries").textContent, /CI warn/);
+  $("status").value = "";
+  $("q").value = "";
+  $("viewEntries").querySelector("button").click();
+  assert.equal($("scope").value, "ci");
+  assert.equal($("status").value, "WARN");
+  assert.equal($("q").value, "Memory");
+  await wait(() => !$("pageCsv").disabled);
+  w.HTMLAnchorElement.prototype.click = function() {
+    assert.equal(this.download, "hwmonitoring-services-1.csv");
+  };
+  csv = null;
+  $("pageCsv").click();
+  assert.ok(csv);
+  const pageText = await new Promise((resolve, reject) => {
+    const reader = new w.FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsText(csv);
+  });
+  assert.match(pageText, /site,host,service,state,value,unit,seen/);
+  assert.match(pageText, /"Memory","WARN"/);
+  $("savedViews").click();
+  $("viewEntries").querySelector("button:last-child").click();
+  assert.equal($("viewEntries").querySelector("button"), null);
+  $("modal").close();
+  console.log("PASS saved view round-trip and filtered page CSV");
   $("menuSearch").click();
   $("menuFilter").value = "collector";
   $("menuFilter").dispatchEvent(new w.Event("input"));
