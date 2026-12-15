@@ -165,7 +165,43 @@ fn inventory_keeps_installed_packages_only() {
     assert_eq!(packages(sample), Some(vec![("a", "2")]));
 }
 
+fn check_profile(input: impl Read, site: &str, host: &str, revision: i64) -> Result<()> {
+    let mut bytes = Vec::new();
+    input.take(8193).read_to_end(&mut bytes)?;
+    if bytes.len() > 8192 {
+        return Err("profile exceeds 8 KiB".into());
+    }
+    let p: rustmon::bakery::Profile = serde_json::from_slice(&bytes)?;
+    if !p.valid() || p.site != site || p.host != host || p.revision != revision {
+        return Err("invalid profile or unexpected site, host or revision".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn offline_profile_validation() {
+    let data = br#"{"version":1,"site":"lab","host":"node","revision":2,
+        "interval":30,"mode":"push","plugins":["queue"]}"#;
+    assert!(check_profile(&data[..], "lab", "node", 2).is_ok());
+    assert!(check_profile(&data[..], "lab", "node", 3).is_err());
+    assert!(check_profile(&data[..], "lab", "other", 2).is_err());
+    assert!(check_profile(&data[..], "other", "node", 2).is_err());
+    let mut padded = data.to_vec();
+    padded.resize(8193, b' ');
+    assert!(check_profile(&padded[..], "lab", "node", 2).is_err());
+}
+
 fn main() -> Result<()> {
+    if env::args().any(|arg| arg == "--check-profile") {
+        let args: Vec<_> = env::args().collect();
+        if args.len() != 5 || args[1] != "--check-profile" {
+            return Err("usage: agent --check-profile SITE HOST REVISION < profile.json".into());
+        }
+        let revision = args[4].parse()?;
+        check_profile(std::io::stdin().lock(), &args[2], &args[3], revision)?;
+        println!("profile valid");
+        return Ok(());
+    }
     plugins::init()?;
     platform::validate()?;
     if env::args().any(|arg| arg == "--print-report") {
