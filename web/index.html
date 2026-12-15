@@ -1068,54 +1068,37 @@
     function measurement(c) {
       return c.value == null ? "—" : c.value.toFixed(1) + " " + esc(c.unit || "%");
     }
-    function chart(points, unit) {
-      if (!points.length) return "<p>Belum ada sampel.</p>";
-      const values = points.map(p => p.value);
-      const lo = unit === "%" ? 0 : Math.min(...values, 0);
-      const hi = unit === "%" ? 100 : Math.max(...values, 0, lo + 1);
-      const xy = points.map((s, i) => [
-        36 + (i * 468) / Math.max(1, points.length - 1),
-        120 - 100 * (s.value - lo) / (hi - lo),
-      ]);
-      return (
-        '<svg viewBox="0 0 520 150"><g fill="#bcd0db" font-size="11">' +
-        [0, 50, 100]
-          .map(
-            (n) =>
-              '<text x="6" y="' +
-              (124 - n) +
-              '">' +
-              Number((lo + n * (hi - lo) / 100).toPrecision(3)) +
-              '</text><path stroke="' +
-              "#334046" +
-              '" stroke-dasharray="3,4" d="M36 ' +
-              (120 - n) +
-              'H504"/>',
-          )
-          .join("") +
-        '<text x="36" y="140">' +
-        new Date(points[0].ts).toLocaleTimeString() +
-        '</text><text text-anchor="end" x="504" y="140">' +
-        new Date(points.at(-1).ts).toLocaleTimeString() +
-        '</text></g><polyline stroke="#24d693" stroke-width="2" fill="none" points="' +
-        xy.join(" ") +
-        '"/>' +
-        xy
-          .map(
-            ([x, y], i) =>
-              '<circle cx="' +
-              x +
-              '" cy="' +
-              y +
-              '" r="2" fill="#24d693"><title>' +
-              new Date(points[i].ts).toLocaleString() +
-              " · " +
-              measurement({value: points[i].value, unit}) +
-              "</title></circle>",
-          )
-          .join("") +
-        "</svg>"
-      );
+    function chart(points, unit, interval = 0) {
+      const valid = points.filter(p => Number.isFinite(p.value));
+      if (!valid.length) return "<p>Belum ada sampel.</p>";
+      const min = Math.min(...valid.map(p => p.low ?? p.value));
+      const max = Math.max(...valid.map(p => p.high ?? p.value));
+      const lo = Math.min(0, min), hi = Math.max(max, unit === "%" ? 100 : 0, lo + 1);
+      const start = Date.parse(points[0].ts), end = Date.parse(points.at(-1).ts);
+      const label = ts => new Date(ts).toLocaleString("id-ID");
+      let line = "", markers = "", last = null;
+      for (const point of points) {
+        if (!Number.isFinite(point.value)) { last = null; continue; }
+        const ts = Date.parse(point.ts);
+        const x = end > start ? 60 + 440 * (ts - start) / (end - start) : 280;
+        const y = 114 - 100 * (point.value - lo) / (hi - lo);
+        line += (last === null || (!interval && ts - last > 180000) ? "M" : "L") +
+          x.toFixed(2) + " " + y.toFixed(2);
+        last = ts;
+        markers += '<circle cx="' + x + '" cy="' + y + '" r="' + (valid.length > 300 ? 1.4 : 3) +
+          '" fill="#24d693"><title>' + label(ts) + " · " + measurement({...point, unit}) +
+          '</title></circle>';
+      }
+      const axes = [0,50,100].map(n => '<text x="2" y="' + (118-n) + '">' +
+        Number((lo + n*(hi-lo)/100).toPrecision(3)) + '</text><path stroke="#546369" stroke-dasharray="3,4" d="M60 ' +
+        (114-n) + 'H500"/>').join("");
+      return '<svg viewBox="0 0 520 150" role="img" aria-label="Riwayat pengukuran"><g fill="#bcd0db" font-size="11">' +
+        axes + '<text x="60" y="140">' + label(start) + '</text><text text-anchor="end" x="500" y="140">' +
+        label(end) + '</text></g><path class="trend" d="' + line +
+        '" fill="none" stroke="#24d693" stroke-width="2"/>' + markers + '</svg>' +
+        '<p>Min ' + measurement({value:min,unit}) + " · Maks " + measurement({value:max,unit}) +
+        '</p><small>' + (interval ? "Rata-rata per " + interval/60 + " menit" : "Hingga 120 sampel terakhir") +
+        " · Waktu lokal · Jeda menunjukkan data yang tidak tersedia.</small>";
     }
     async function inbox(open = false) {
       try {
@@ -1183,8 +1166,10 @@
           new Date(c.seen).toLocaleString() +
           "</p>" +
           slaReport(d.sla) +
-          chart(d.history || [], c.unit || "%") +
-          "<small>Hingga 120 sampel terakhir dalam satuan yang sama</small>" +
+          '<label>Grafik <select id="period"><option value="">Terbaru</option>' +
+          '<option value="1">24 jam</option><option value="30">30 hari</option>' +
+          '<option value="365">365 hari</option><option value="1825">1.825 hari</option></select></label>' +
+          '<div id="trendPanel" aria-live="polite">' + chart(d.history || [], c.unit || "%") + '</div>' +
           '<p class="row"><select id="xlsxDays" aria-label="Rentang ekspor">' +
           '<option value="1">24 jam</option><option value="30">30 hari</option>' +
           '<option value="365">365 hari</option><option value="1825">1.825 hari</option>' +
@@ -1220,6 +1205,24 @@
           previous.focus();
         }
         if (!$("modal").open) $("modal").showModal();
+        const period = $("period"), panel = $("trendPanel");
+        let version = 0;
+        period.onchange = async () => {
+          const ticket = ++version;
+          if (!period.value) {
+            panel.innerHTML = chart(d.history || [], c.unit || "%");
+            return;
+          }
+          $("xlsxDays").value = period.value;
+          panel.textContent = "Memuat grafik…";
+          try {
+            const series = await api(path + "/series?days=" + period.value);
+            if (ticket === version) panel.innerHTML = chart(series.points, series.unit, series.seconds);
+          } catch (error) {
+            if (ticket === version) panel.textContent = error.message === "API error 404"
+              ? "Belum ada sampel untuk rentang ini." : error.message;
+          }
+        };
         $("xlsx").onclick = $("scheduled").onclick = async e => {
           const button = e.currentTarget, days = $("xlsxDays").value;
           button.disabled = true;
