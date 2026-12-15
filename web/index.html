@@ -541,6 +541,10 @@
     #matrixRows td:nth-child(n+4) { text-align:center; font-variant-numeric:tabular-nums }
     #matrixRows tr:nth-child(even) { background:#263339 }
     #matrixRows small { display:block; color:var(--muted) }
+    #hostServices { max-height:48vh; overflow:auto }
+    #hostServices small { display:block; color:var(--muted); margin-top:5px }
+    #hostServices meter { margin-left:8px; width:82px; accent-color:var(--green) }
+    #serviceFilter { flex:1; min-width:120px }
     #hostServices button { width:100%; text-align:left; margin:3px 0; overflow-wrap:anywhere }
   </style>
 
@@ -1159,11 +1163,12 @@
         <small>OK dan WARN dihitung tersedia, CRIT sebagai gangguan. UNKNOWN dan jeda
         setelah 180 detik tidak masuk perhitungan ketersediaan.</small></section>`;
     }
-    async function detail(id) {
+    async function detail(id, back = null) {
       try {
         const path = "checks/" + id,
           d = await api(path),
           c = d.check;
+        if (back && (!$("modal").open || !$("hostServices"))) return;
         $("content").innerHTML =
           badge(c.state) +
           " &nbsp; " +
@@ -1205,7 +1210,16 @@
                 "</p>",
             )
             .join("");
-        $("modal").showModal();
+        if (back) {
+          const previous = document.createElement("button");
+          previous.id = "backServices";
+          previous.textContent = "← Services of Host";
+          previous.onclick = back;
+          $("content").prepend(previous, document.createElement("hr"));
+          $("modal").scrollTop = 0;
+          previous.focus();
+        }
+        if (!$("modal").open) $("modal").showModal();
         $("xlsx").onclick = $("scheduled").onclick = async e => {
           const button = e.currentTarget, days = $("xlsxDays").value;
           button.disabled = true;
@@ -1349,16 +1363,47 @@
       try {
         const { host, services } = await api("hosts/" + id);
         if (!$("modal").open || !pending.isConnected) return;
-        const active = services.filter(s => s.decision === "active" && (!state || state === s.state));
-        openHostDialog("<small>" + esc(host.site) + " / All Hosts</small><h2>" +
-          esc(host.host) + " · " + (state || "Services") + "</h2><div id=\"hostServices\">" +
-          (active.map(s => '<button data-service="' + Number(s.id) + '">' + badge(s.state) +
-            " " + esc(s.name) + " · " + measurement(s) + "</button>").join("") ||
-            "Tidak ada layanan yang cocok.") + "</div>");
-        $("hostServices").onclick = event => {
-          const row = event.target.closest("button");
-          if (row) detail(row.dataset.service);
-        };
+        const active = services.filter(s => s.decision === "active");
+        let query = "", selected = state || "", offset = 0;
+        function renderServices() {
+          openHostDialog("<small>All Hosts / " + esc(host.site) + " / Services of Host</small><h2>" +
+            esc(host.host) + "</h2>" +
+            '<div class="row"><input id="serviceFilter" type="search" placeholder="Cari layanan…" aria-label="Cari layanan host">' +
+            '<select id="serviceState" aria-label="Status layanan host"><option value="">Semua status</option>' +
+            '<option>OK</option><option>WARN</option><option>CRIT</option><option>UNKNOWN</option></select></div>' +
+            '<p id="serviceCount" aria-live="polite"></p><div id="hostServices"></div>');
+          const field = $("serviceFilter"), select = $("serviceState"), list = $("hostServices");
+          field.value = query;
+          select.value = selected;
+          function filter() {
+            query = field.value;
+            selected = select.value;
+            const term = query.trim().toLowerCase();
+            const matches = active.filter(s => (!selected || s.state === selected) &&
+              s.name.toLowerCase().includes(term));
+            $("serviceCount").textContent = matches.length + " / " + active.length + " layanan aktif";
+            list.innerHTML = matches.map(s => {
+              const meter = s.unit === "%" && Number.isFinite(s.value) && s.value >= 0 && s.value <= 100
+                ? '<meter aria-label="Persentase" min="0" max="100" value="' + s.value + '"></meter>' : "";
+              const seen = s.seen ? new Date(s.seen).toLocaleString("id-ID") : "—";
+              return '<button data-service="' + Number(s.id) + '">' + badge(s.state) +
+                " " + esc(s.name) + " · " + measurement(s) + meter +
+                "<small>Terakhir diperiksa · " + esc(seen) + "</small></button>";
+            }).join("") || "Tidak ada layanan yang cocok.";
+            list.scrollTop = 0;
+          }
+          field.oninput = select.onchange = filter;
+          filter();
+          list.scrollTop = offset;
+          field.focus({preventScroll:true});
+          list.onclick = event => {
+            const row = event.target.closest("button");
+            if (!row) return;
+            offset = list.scrollTop;
+            detail(row.dataset.service, renderServices);
+          };
+        }
+        renderServices();
       } catch (error) {
         if (pending.isConnected) pending.textContent = error.message;
       }
