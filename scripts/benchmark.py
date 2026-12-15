@@ -52,7 +52,7 @@ def cycle(port, token, number):
                                       for p in (50, 95, 99)})), flush=True)
 
 
-def run(folder, exercise=None, prepare=None, starts=1):
+def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None):
     env = dict(PATH=os.environ["PATH"], LC_ALL="C", PGUSER="postgres", PGHOST=LOCAL,
                PGDATABASE="postgres", PGPORT=str(free_port()), PGPASSWORD=secrets.token_hex(24))
     password = folder / "pw"
@@ -71,9 +71,19 @@ def run(folder, exercise=None, prepare=None, starts=1):
 
         if prepare:
             prepare(sql)
+        if verify_restore:
+            backup = folder / "baseline.dump"
+            sp.run(["pg_dump", "-Fc", "-f", backup], env=env, check=True)
         result = None
         for _ in range(starts):
             result = launch(env, sql, exercise)
+        if verify_restore:
+            # The migrated DB stays intact. Only the disposable cluster is reachable.
+            sql("CREATE DATABASE restored TEMPLATE template0")
+            sp.run(["pg_restore", "--exit-on-error", "--single-transaction",
+                    "-d", "restored", backup], env=env, check=True)
+            env["PGDATABASE"] = "restored"
+            verify_restore(sql)
         return result
     finally:
         sp.run(ctl + ["-m", "fast", "stop"], env=env, check=True)
@@ -155,3 +165,4 @@ def launch(env, sql, exercise):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         run(Path(directory))
+
