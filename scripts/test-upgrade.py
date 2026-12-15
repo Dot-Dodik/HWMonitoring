@@ -289,6 +289,36 @@ def setup_check(port, admin, sql):
     print("PASS grouped activation, stale rollback, 20 revisions and discovery conflicts")
 
 
+def poll_window_check(sql):
+    """Exercise real claim SQL in a transaction invisible to other sessions."""
+    claim = (Path(__file__).resolve().parents[1] / "src/claim.sql").read_text()
+    result = sql("""
+        BEGIN;
+        CREATE TEMP TABLE monitored_hosts
+            (LIKE public.monitored_hosts INCLUDING ALL) ON COMMIT DROP;
+        INSERT INTO monitored_hosts(site,host,mode,status,last_seen,next_poll)
+        SELECT 'window', 'node-'||n,
+            CASE WHEN n=1 THEN 'push' WHEN n IN (2,7) THEN 'hybrid' ELSE 'pull' END,
+            CASE WHEN n=3 THEN 'paused' WHEN n=4 THEN 'archived' ELSE 'enabled' END,
+            CASE WHEN n=2 THEN now() ELSE now()-interval '3 minutes' END,
+            CASE WHEN n=5 THEN now()+interval '1 hour' ELSE now()-interval '1 minute' END
+        FROM generate_series(1,10000) n ORDER BY n;
+        CREATE FUNCTION pg_temp.targets() RETURNS text[] LANGUAGE SQL AS $
+            SELECT array_agg('window/node-'||n) FROM generate_series(1,10000) n WHERE n<>6
+        $;
+        PREPARE take_hosts(text[]) AS """ + claim + """;
+        EXECUTE take_hosts(pg_temp.targets());
+        EXECUTE take_hosts(pg_temp.targets());
+        SELECT count(*) FROM monitored_hosts WHERE next_poll=now()+interval '60 seconds';
+        ROLLBACK;
+    """).splitlines()
+    assert result[-1] == "32", result[-1:]
+    for batch, start in enumerate((7, 23)):
+        expected = {f"window|node-{i}|1" for i in range(start, start+16)}
+        assert set(result[16*batch:16*(batch+1)]) == expected, result
+    print("PASS 10000 synthetic candidates, two disjoint poll windows and hybrid eligibility")
+
+
 def dashboard_baseline(port, token, admin, sql, server):
     """Synthetic distribution only. Stale data does not imply a host is down."""
     from time import perf_counter
@@ -340,6 +370,7 @@ def dashboard_baseline(port, token, admin, sql, server):
     acknowledged = page("status=ACK")
     assert acknowledged["matches"] == 1 and acknowledged["rows"][0]["ack"] == "lab"
     setup_check(port, admin, sql)
+    poll_window_check(sql)
     print("PASS dashboard pagination, state filters, empty scope and ACK")
 
 
