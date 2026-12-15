@@ -65,13 +65,13 @@ Migrasi 21 menyimpan hingga 20 revisi sebelumnya per host. Buka riwayat di panel
 | Linux | CPU, memori, disk, uptime, inode, tekanan sumber daya dan unit systemd jika tersedia | Parser dan pemilihan unit, integrasi Compose di lab |
 | Windows | CPU, memori, drive sistem, uptime dan baterai jika tersedia | Perhitungan persentase dan pengambilan sampel native pada runner Windows |
 
-Kedua agen memakai jalur push, pull atau hybrid yang sama. Profil JSON versi 1 dari server berisi identitas, mode, interval, nama plugin dan revisi. Agen masih membaca konfigurasi dari lingkungan. Pembuatan profil belum berarti agen memasangnya.
+Kedua agen memakai jalur push, pull atau hybrid yang sama. Profil JSON versi 1 dari server berisi identitas, mode, interval, nama plugin dan revisi. Saat startup, `AGENT_PROFILE` menunjuk ke file JSON lokal. Modul `plugins::init` memeriksa semua konflik dengan SITE, MONITOR_HOST, AGENT_MODE, AGENT_PROTOCOL dan INTERVAL sebelum menerapkan nilai. Profil yang memilih plugin memerlukan `PLUGIN_DIR`. Tidak ada pengiriman atau pemasangan otomatis.
 
 `scripts/test-upgrade.py` menyimulasikan tiga kelompok pada loopback. Profil kelompok pertama diperiksa, konflik pada kelompok kedua menghentikan proses, dan konfigurasi awal kelompok pertama dipulihkan dengan pemeriksaan revisi. Kelompok ketiga harus tetap utuh. Tidak ada distribusi ke perangkat.
 
-Gunakan `agent --check-profile fixture node-4 2 < profile.json` di shell Linux atau cmd.exe Windows untuk memeriksa profil sintetis. Argumen terakhir adalah revisi yang diharapkan. Pemeriksaan membaca maksimum 8 KiB ditambah satu byte untuk mendeteksi kelebihan ukuran. Proses keluar sebelum inisialisasi plugin, pengumpulan metrik dan koneksi jaringan. Pemeriksaan tidak mengubah konfigurasi maupun memastikan plugin terpasang.
+Gunakan `agent --check-profile fixture node-4 2 < profile.json` di shell Linux atau cmd.exe Windows untuk memeriksa profil sintetis. Argumen terakhir adalah revisi yang diharapkan. Pemeriksaan membaca maksimum 4 KiB ditambah satu byte untuk mendeteksi kelebihan ukuran. Proses keluar sebelum inisialisasi plugin, pengumpulan metrik dan koneksi jaringan. Pemeriksaan tidak mengubah konfigurasi maupun memastikan plugin terpasang.
 
-[CI migrasi dan discovery](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49663516947) lulus pada 756fa0b66c. Periksa CI HEAD secara terpisah untuk pengujian dashboard, simulasi kelompok profil dan validasi agen offline yang ditambahkan sesudahnya.
+[CI migrasi dan discovery](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49663516947) lulus pada 756fa0b66c. [Pengujian dashboard](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49663716119) lulus termasuk pemulihan dan pembatasan peran. [Simulasi profil](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49663939190/job/152969764050) berhasil menghentikan kelompok kedua dan memulihkan kelompok pertama. Periksa CI HEAD untuk batas 4096 byte dan perubahan startup agen.
 
 Berikutnya uji penerapan konfigurasi profil di lab pada kedua platform sebelum melanjutkan v6. Target 10.000 host aktif masih membutuhkan uji v9 selama 24 jam.
 
