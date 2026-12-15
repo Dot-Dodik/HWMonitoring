@@ -173,6 +173,38 @@ async function test() {
   assert.equal($("viewEntries").querySelector("button"), null);
   $("modal").close();
   console.log("PASS saved view round-trip and filtered page CSV");
+  const sendBulk = (key, payload) => fetch(url + "/api/bulk", {
+    method:"POST", headers:{"Authorization":"Bearer " + key,"Content-Type":"application/json"},
+    body:JSON.stringify(payload)
+  });
+  const denied = await sendBulk(process.env.VIEWER_TOKEN, {
+    request_id:"0".repeat(32),action:"ack",note:"not allowed",start:0,minutes:0,
+    targets:[{id:1,changed:"old",revision:0}]
+  });
+  assert.equal(denied.status, 403);
+  assert.equal($("bulkOpen").disabled, true);
+  $("selectPage").click();
+  assert.equal($("bulkOpen").disabled, false);
+  $("bulkOpen").click();
+  $("bulkAction").value = "downtime";
+  $("bulkAction").onchange();
+  $("bulkNote").value = "CI planned maintenance";
+  $("bulkForm").requestSubmit();
+  assert.ok($("bulkList").textContent.includes("Memory"));
+  assert.ok(!$("rows").querySelector(".maintenance"));
+  $("bulkConfirm").click();
+  await wait(() => $("content").textContent.includes("Berhasil") && $("rows").querySelector(".maintenance"));
+  $("modal").close();
+  $("rows").querySelector(".pick").click();
+  $("bulkOpen").click();
+  $("bulkAction").value = "cancel";
+  $("bulkAction").onchange();
+  $("bulkNote").value = "CI end";
+  $("bulkForm").requestSubmit();
+  $("bulkConfirm").click();
+  await wait(() => $("content").textContent.includes("Berhasil") && !$("rows").querySelector(".maintenance"));
+  $("modal").close();
+  console.log("PASS viewer denial, preview, schedule and cancel downtime");
   $("menuSearch").click();
   $("menuFilter").value = "collector";
   $("menuFilter").dispatchEvent(new w.Event("input"));
