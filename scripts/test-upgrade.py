@@ -319,6 +319,38 @@ def poll_window_check(sql):
     print("PASS 10000 synthetic candidates, two disjoint poll windows and hybrid eligibility")
 
 
+def hourly_check(sql):
+    # Keep the query and all samples on a single transaction clock.
+    query = (Path(__file__).resolve().parents[1] / "src/detail.sql").read_text()
+    check = int(sql("SELECT min(id) FROM checks WHERE site='fixture'"))
+    result = sql(f"""
+        BEGIN;
+        CREATE TEMP TABLE samples (LIKE public.samples INCLUDING DEFAULTS) ON COMMIT DROP;
+        INSERT INTO samples(check_id,ts,value,state)
+        SELECT {check},now()-age*interval '1 second',0,state FROM (VALUES
+            (86460,'WARN'), (3660,'CRIT'), (3630,NULL), (3540,'OK'),
+            (3510,'UNKNOWN'), (90,'WARN')) AS times(age,state);
+        PREPARE history(bigint) AS """ + query + f""";
+        EXECUTE history({check});
+        TRUNCATE samples;
+        EXECUTE history({check});
+        ROLLBACK;
+    """)
+    measured, empty = [json.loads(line)["sla"] for line in result.splitlines()]
+    hours = measured["hours"]
+    assert len(hours) == 24 and hours[0]["up_seconds"] == 120
+    assert hours[-2]["down_seconds"] == hours[-1]["down_seconds"] == 60
+    assert hours[-1]["up_seconds"] == 120
+    for field in ("up_seconds", "down_seconds", "unknown_seconds"):
+        assert sum(item[field] for item in hours) == measured[field]
+    assert measured["up_seconds"] == 240 and measured["down_seconds"] == 120
+    assert empty["availability_pct"] is None and empty["unknown_seconds"] == 86400
+    assert len(empty["hours"]) == 24
+    assert all(item["availability_pct"] is None and item["coverage_pct"] == 0
+               for item in empty["hours"])
+    print("PASS hourly SLA boundaries, gaps, replay, empty coverage and daily totals")
+
+
 def dashboard_baseline(port, token, admin, sql, server):
     """Synthetic distribution only. Stale data does not imply a host is down."""
     from time import perf_counter
@@ -371,6 +403,7 @@ def dashboard_baseline(port, token, admin, sql, server):
     assert acknowledged["matches"] == 1 and acknowledged["rows"][0]["ack"] == "lab"
     setup_check(port, admin, sql)
     poll_window_check(sql)
+    hourly_check(sql)
     print("PASS dashboard pagination, state filters, empty scope and ACK")
 
 
