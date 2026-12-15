@@ -440,4 +440,4 @@ if __name__ == "__main__":
                 starts=2, verify_restore=verify_restore if revision == 15 else None)
         print(f"PASS upgrade baseline {name}")
     with tempfile.TemporaryDirectory() as folder:
-        run(Path(folder), dashboard_baseline)
+        run(Path(folder), dashboard_baseline, restore_candidate=True)
