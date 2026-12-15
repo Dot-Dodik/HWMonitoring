@@ -210,7 +210,7 @@ async fn main() {
         .expect("migration lock");
         if tx
             .execute(
-                "INSERT INTO rustmon_migrations VALUES (13) ON CONFLICT DO NOTHING",
+                "INSERT INTO rustmon_migrations VALUES (14) ON CONFLICT DO NOTHING",
                 &[],
             )
             .await
@@ -293,6 +293,10 @@ async fn main() {
     let router = Router::new()
         .route("/api/hosts", get(management::list).post(management::save))
         .route("/api/hosts/{id}", get(management::inventory))
+        .route(
+            "/api/hosts/{id}/contacts",
+            get(management::contacts).post(management::save_contacts),
+        )
         .route("/api/hosts/{id}/profile", post(management::bake))
         .route("/api/hosts/{id}/poll", post(management::poll))
         .route("/api/hosts/{id}/services/{check}", post(management::decide))
