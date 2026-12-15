@@ -495,6 +495,19 @@
     }
     body:not([data-role="admin"]) :is(#addHost, [data-edit], #editHost, #inventory button, .admin-only),
     body[data-role="viewer"] :is(#ack, #undo, #poll, [data-read]) { display: none !important; }
+    #nocHealth:not([hidden]) { margin:12px 0; padding:14px; background:var(--panel);
+      border-left:5px solid var(--line); line-height:1.6; overflow-wrap:anywhere }
+    #nocHealth[data-level="crit"] { border-color:#ff5c66 }
+    #nocHealth[data-level="warn"] { border-color:#efa62a }
+    body.light { background:#eef3f5; color:#172e38; --line:#b5c8cd; --muted:#415e6b;
+      --panel:white; --green:#006d50 }
+    body.light :is(nav,header,article,dialog,select,button,input,textarea,th,td,#sla,#launcher) {
+      color:#172e38; background:#fff; border-color:var(--line) }
+    body.light :is(button:hover,tr[data-i]:hover td,#rail [aria-current]) { background:#d5f3ea; color:#004d38 }
+    body.light :is(small,label) { color:var(--muted) }
+    body.light #rail button:first-child, body.light button.green { background:#006d50; color:white }
+    body.light :is(.err,.error) { color:#9d1e30 }
+    body.light #cards button strong { color:#142c36 }
     body.contrast { --line:#86999f; --muted:#eee; --panel:#101619; background:#050809; color:white }
     body.contrast :is(button,input,select,td) { border-color:var(--line) }
     #panel:not([hidden]) { display:grid; grid-template-columns:minmax(0,1fr); gap:12px }
@@ -628,6 +641,7 @@
           Hosts
         </button>
         <button id="toggleSummary" aria-controls="summary" aria-expanded="false">Ringkasan</button>
+        <button id="light" aria-pressed="false">Tema terang</button>
         <button id="contrast" aria-pressed="false">Kontras tinggi</button>
         <button class="admin-only" id="audit">Audit</button>
         <button id="inbox" onclick="inbox(true)">Notifikasi</button>
@@ -716,6 +730,7 @@
           <button id="pageCsv" disabled>CSV halaman</button>
           <button id="reportsButton" onclick="reports()">Laporan</button><button class="end" onclick="refresh()">Refresh</button>
         </div>
+        <div id="nocHealth" hidden role="status"></div>
         <div class="grid" id="rings"></div>
         <article>
           <h3>
@@ -870,11 +885,28 @@
     document.addEventListener("keydown", e => {
       if (e.key === "Escape" && !document.querySelector("dialog[open]")) wallboard(false);
     });
+    function nocHealth(h) {
+      const bar = $("nocHealth");
+      bar.hidden = !h;
+      if (!h) return;
+      const critical = h.infra_critical || h.hardware_critical;
+      bar.dataset.level = critical ? "crit" : h.infra_stale || h.hardware_warning ? "warn" : "neutral";
+      bar.textContent = [
+        "Semua host di cakupan site · INFRA " + h.infra + " · ENDPOINT " + h.endpoints +
+          " · Belum terklasifikasi " + h.unclassified,
+        "Infrastruktur kritis " + h.infra_critical + " · Data terlambat " + h.infra_stale,
+        "Baterai / penyimpanan · Kritis " + h.hardware_critical + " · Peringatan " + h.hardware_warning
+      ].join("   |   ");
+      bar.title = "Klasifikasi berdasarkan nama host. Data terlambat belum memastikan perangkat mati. Alarm perangkat keras dapat memakai sampel terakhir dalam 24 jam.";
+    }
     function hostCard(c) {
       const health = c.crit ? "CRIT" : c.warn ? "WARN" : c.unknowns ? "UNKNOWN" : "OK";
       return `<button type="button" data-i="${Number(c.id)}">
         <small>${esc(c.site)} · ${c.stale ? "STALE" : "ACTIVE"}</small>
         <strong>${esc(c.host)}</strong>${badge(health)}
+        <small>${esc(c.device_class || "UNCLASSIFIED")}</small>
+        ${c.hardware_critical || c.hardware_warning ? '<b>Perangkat keras · ' +
+          (c.hardware_critical ? 'CRIT' : 'WARN') + (c.stale ? ' · data terakhir' : '') + '</b>' : ''}
         <span>${c.total} layanan · ${c.crit} kritis · ${c.warn} peringatan · ${c.unknowns} tak diketahui</span>
         <small>${esc(c.service)} · ${esc(c.state)}${c.acked ? " · ✓ ACK" : ""} →</small></button>`;
     }
@@ -1008,7 +1040,14 @@
     }
     setSummary(window.innerWidth > 1150);
     $("toggleSummary").onclick = () => setSummary($("summary").hidden);
+    $("light").onclick = () => {
+      document.body.classList.remove("contrast");
+      $("contrast").setAttribute("aria-pressed","false");
+      $("light").setAttribute("aria-pressed", String(document.body.classList.toggle("light")));
+    };
     $("contrast").onclick = () => {
+      document.body.classList.remove("light");
+      $("light").setAttribute("aria-pressed","false");
       $("contrast").setAttribute("aria-pressed", String(document.body.classList.toggle("contrast")));
     };
     $("openProblems").onclick = () => {
@@ -1114,7 +1153,7 @@
         );
         if (ticket !== seq) return;
         viewOwner = JSON.stringify([r.actor, r.role]);
-        const fields = nocMode ? ["site","host","stale","total","crit","warn","unknowns","service","state"] :
+        const fields = nocMode ? ["site","host","stale","total","crit","warn","unknowns","service","state","device_class","hardware_critical","hardware_warning"] :
           ["site","host","service","state","value","unit","seen"];
         const filename = "hwmonitoring-" + (nocMode ? "noc" : "services") + "-" + (page+1) + ".csv";
         $("pageCsv").onclick = () => saveCsv(r.rows, fields, filename);
@@ -1157,6 +1196,7 @@
         $("next").disabled = (page + 1) * 50 >= r.matches;
         $("empty").hidden = r.rows.length > 0;
         $("noc").setAttribute("aria-pressed", String(nocMode));
+        nocHealth(nocMode && r.health);
         $("enterWall").hidden = !nocMode;
         if (!nocMode) wallboard(false);
         $("wallScope").textContent = [site || "Semua site", $("status").value || "Semua status",
