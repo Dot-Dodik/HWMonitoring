@@ -43,7 +43,8 @@ async function test() {
   assert.match($("destinations").textContent, /Tambah host/);
   $("menuClose").click();
   $("menuCustomize").click();
-  $("destinations").querySelector("button").click();
+  Array.from($("destinations").querySelectorAll("button"))
+    .find(b => b.textContent.includes("ringkasan site")).click();
   assert.equal($("summary").hidden, !initial);
   $("toggleSummary").click();
   $("menuMonitor").click();
@@ -209,7 +210,8 @@ async function test() {
   assert.equal($("hostQ").value, "collector");
   console.log("PASS All Hosts search, state counts and filtered drilldown");
   $("menuSetup").click();
-  $("destinations").querySelector("button").click();
+  Array.from($("destinations").querySelectorAll("button"))
+    .find(b => b.textContent === "Host dan discovery").click();
   assert.equal($("goHosts").getAttribute("aria-current"), "page");
   assert.equal($("viewTitle").textContent, "Host management");
   await wait(() => $("hostRows").textContent.includes("collector"));
