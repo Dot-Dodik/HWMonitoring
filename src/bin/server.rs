@@ -120,12 +120,11 @@ async fn dashboard(
     } else {
         include_str!("../dashboard.sql")
     };
-    let mut data: Value = a
-        .db
-        .query_one(query, &[&f.site, &f.status, &f.q, &offset])
-        .await
-        .map_err(db_err)?
-        .get(0);
+    let mut data: Value =
+        a.db.query_one(query, &[&f.site, &f.status, &f.q, &offset])
+            .await
+            .map_err(db_err)?
+            .get(0);
     data["actor"] = Value::from(user.actor);
     data["role"] = Value::from(role);
     Ok(Json(data))
