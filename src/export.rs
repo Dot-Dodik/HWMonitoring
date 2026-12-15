@@ -36,9 +36,18 @@ async fn generate(db: &Client, id: i64, days: i32) -> Result<Vec<u8>> {
     if rows.is_empty() {
         return Err(Code::NOT_FOUND);
     }
+    let detail = if days == 1 {
+        let row = db
+            .query_one(include_str!("detail.sql"), &[&id])
+            .await
+            .map_err(db_err)?;
+        Some(row.get::<_, Value>(0))
+    } else {
+        None
+    };
     let bytes = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        workbook(rows)
+        workbook(rows, detail)
     })
     .await
     .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
@@ -55,7 +64,36 @@ fn attachment(bytes: Vec<u8>) -> Response {
     (headers, bytes).into_response()
 }
 
-fn workbook(data: Vec<tokio_postgres::Row>) -> Vec<u8> {
+fn hourly_sheet(detail: &Value) -> Worksheet {
+    let headings = [
+        "Mulai (ISO 8601)",
+        "Tersedia (detik)",
+        "Gangguan (detik)",
+        "Tanpa data (detik)",
+        "Cakupan (%)",
+        "Ketersediaan (%)",
+    ];
+    let mut rows = vec![headings.map(|s| StyledText(s.into(), 1)).to_vec()];
+    if let Some(hours) = detail["sla"]["hours"].as_array() {
+        for hour in hours {
+            let number = |key: &str| hour[key].as_f64().map_or(Empty, Num);
+            rows.push(vec![
+                Text(hour["start"].as_str().unwrap_or_default().into()),
+                number("up_seconds"),
+                number("down_seconds"),
+                number("unknown_seconds"),
+                number("coverage_pct"),
+                number("availability_pct"),
+            ]);
+        }
+    }
+    Worksheet {
+        name: "SLA 24 jam".into(),
+        rows,
+    }
+}
+
+fn workbook(data: Vec<tokio_postgres::Row>, detail: Option<Value>) -> Vec<u8> {
     let first = &data[0];
     let meta = Worksheet {
         name: "Grafik".into(),
@@ -114,7 +152,11 @@ fn workbook(data: Vec<tokio_postgres::Row>) -> Vec<u8> {
         })
         .to_vec(),
     };
-    xlsx::build_xlsx_bytes(&[sheet], Some((&meta, &[chart])))
+    let mut sheets = vec![sheet];
+    if let Some(detail) = detail {
+        sheets.push(hourly_sheet(&detail));
+    }
+    xlsx::build_xlsx_bytes(&sheets, Some((&meta, &[chart])))
 }
 
 pub async fn latest(
