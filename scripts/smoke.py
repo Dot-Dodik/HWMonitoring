@@ -29,6 +29,14 @@ api('ingest',agent,report,204)
 page=api('dashboard?site=ci&q='+host)
 assert [r['state'] for r in page['rows']]==['CRIT','WARN','OK']
 check=page['rows'][0]
+api('dashboard?noc=true',agent,expect=401)
+noc='dashboard?noc=true&site=ci&q='+host
+cards=api(noc)
+assert cards['matches']==1 and len(cards['rows'])==1
+card=cards['rows'][0]
+assert (card['crit'],card['warn'],card['total'],card['id'])==(1,1,3,check['id'])
+assert api(noc+'&status=WARN')['rows'][0]['state']=='WARN'
+assert api(noc+'&page=1')['rows']==[]
 path='checks/'+str(check['id'])
 ack=dict(note='investigating',changed=check['changed'])
 assert page['role']=='admin'
@@ -36,6 +44,7 @@ if os.getenv('VIEWER_TOKEN') and os.getenv('OPERATOR_TOKEN'):
     viewer,operator=os.environ['VIEWER_TOKEN'],os.environ['OPERATOR_TOKEN']
     for key,role in [(viewer,'viewer'),(operator,'operator')]:
         assert api('dashboard',key)['role']==role
+        assert api(noc,key)['role']==role
         api(path,key)
         api('reports',key)
         api('notifications',key)
@@ -48,6 +57,7 @@ else:
     api(path+'/ack',admin,ack,204)
 api('ingest',agent,report,204)
 assert api(path)['check']['ack']==ack['note']
+assert api(noc+'&status=ACK')['rows'][0]['acked']
 api('ingest',agent,dict(report,cpu=10),204)
 api(path+'/ack',admin,ack,409)
 detail=api(path)

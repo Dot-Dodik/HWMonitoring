@@ -423,7 +423,10 @@
       opacity: 0.4;
       cursor: default;
     }
-    #problems[aria-pressed="true"] { background: #ffca72; color: #182227; }
+    #noc[aria-pressed="true"], #problems[aria-pressed="true"] { background: #ffca72; color: #182227; }
+    #cards:not([hidden]) { display:grid; gap:12px; padding:14px; grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr)); }
+    #cards button { display:grid; gap:7px; text-align:left; white-space:normal; height:auto; overflow-wrap:anywhere; padding:14px; }
+    #cards .badge { justify-self:start; }
     #sla { margin: 16px 0; padding: 14px; background: #152126; border-radius: 8px; }
     #sla strong { display: block; font-size: 21px; margin: 8px 0; }
     #sla meter { width: 100%; height: 15px; }
@@ -577,6 +580,7 @@
             <option value="">All sites</option>
           </select>
           <button id="problems" aria-pressed="false">Masalah</button>
+          <button id="noc" aria-pressed="false">NOC</button>
           <select id="status" aria-label="Status">
             <option value="">All services</option>
             <option>PROBLEM</option>
@@ -595,11 +599,12 @@
         <div class="grid" id="rings"></div>
         <article>
           <h3>
-            Services <small id="matches"></small
+            <span id="viewTitle">Services</span> <small id="matches"></small
             ><button class="end chip" id="prev">← Prev</button
             ><button id="next" class="chip">Next →</button>
           </h3>
-          <div class="scroll">
+          <div id="cards" hidden></div>
+          <div class="scroll" id="serviceTable">
             <table>
               <thead>
                 <tr>
@@ -717,6 +722,25 @@
         );
       if (res.status !== 204) return res.json();
     }
+    // Adapted from Dot-Dodik/AddOn-cmk-Rust cmk-noc (MIT, bff7573).
+    let nocMode = false;
+    function hostCard(c) {
+      const health = c.crit ? "CRIT" : c.warn ? "WARN" : c.unknowns ? "UNKNOWN" : "OK";
+      return `<button type="button" data-i="${Number(c.id)}">
+        <small>${esc(c.site)} · ${c.stale ? "STALE" : "ACTIVE"}</small>
+        <strong>${esc(c.host)}</strong>${badge(health)}
+        <span>${c.total} layanan · ${c.crit} kritis · ${c.warn} peringatan · ${c.unknowns} tak diketahui</span>
+        <small>${esc(c.service)} · ${esc(c.state)}${c.acked ? " · ✓ ACK" : ""} →</small></button>`;
+    }
+    $("cards").onclick = (e) => {
+      const card = e.target.closest("button[data-i]");
+      if (card) detail(card.dataset.i);
+    };
+    $("noc").onclick = () => {
+      nocMode = !nocMode;
+      page = 0;
+      refresh();
+    };
     async function refresh() {
       if ($("monitor").hidden) return;
       const ticket = ++seq;
@@ -727,6 +751,7 @@
             new URLSearchParams({
               site,
               status: $("status").value,
+              noc: nocMode,
               q: $("q").value,
               page,
             }),
@@ -769,6 +794,15 @@
         $("prev").disabled = !page;
         $("next").disabled = (page + 1) * 50 >= r.matches;
         $("empty").hidden = r.rows.length > 0;
+        $("noc").setAttribute("aria-pressed", String(nocMode));
+        $("viewTitle").textContent = nocMode ? "NOC · Host" : "Services";
+        $("cards").hidden = !nocMode;
+        $("serviceTable").hidden = nocMode;
+        $("cards").innerHTML = nocMode ? r.rows.map(hostCard).join("") : "";
+        if (nocMode) {
+          $("rows").replaceChildren();
+          return;
+        }
         $("rows").innerHTML = r.rows
           .map(
             (c) =>
