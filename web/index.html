@@ -681,7 +681,9 @@
             id="q"
             placeholder="Search host or service…"
             aria-label="Search"
-          /><button id="reportsButton" onclick="reports()">Laporan</button><button class="end" onclick="refresh()">Refresh</button>
+          /><button id="savedViews" onclick="savedViews()">Tampilan</button>
+          <button id="pageCsv" disabled>CSV halaman</button>
+          <button id="reportsButton" onclick="reports()">Laporan</button><button class="end" onclick="refresh()">Refresh</button>
         </div>
         <div class="grid" id="rings"></div>
         <article>
@@ -870,6 +872,7 @@
           ["Poll workers", () => showWorkers()],
         ],
         Customize: [
+          ["Tampilan tersimpan", () => savedViews()],
           [($("summary").hidden ? "Tampilkan" : "Sembunyikan") + " ringkasan site",
             () => setSummary($("summary").hidden)],
           [document.body.classList.contains("contrast") ? "Tema gelap standar" : "Kontras tinggi",
@@ -971,8 +974,83 @@
       page = 0;
       refresh();
     };
+    let viewOwner = "";
+    function savedViews() {
+      const key = "rustmon.views.v1/" + viewOwner;
+      openHostDialog('<h2>Tampilan tersimpan</h2>' +
+        '<p>Filter layanan dan NOC tersimpan di browser ini per akun LDAP atau per peran token bersama.</p>' +
+        '<form id="viewSave" class="row"><input required maxlength="60" id="viewName" placeholder="Nama tampilan" aria-label="Nama tampilan">' +
+        '<button class="green">Simpan</button></form><div id="viewEntries"></div>');
+      $("viewSave").hidden = $("monitor").hidden;
+      let views;
+      try {
+        views = JSON.parse(localStorage.getItem(key) || "[]");
+        if (!Array.isArray(views)) throw Error();
+        views = views.filter(v => v && typeof v.name === "string" &&
+          typeof v.q === "string" && typeof v.site === "string" &&
+          typeof v.status === "string" && typeof v.noc === "boolean").slice(0,30);
+      } catch {
+        $("hostError").textContent = "Penyimpanan browser tidak tersedia atau data tidak valid.";
+        $("viewSave").hidden = true;
+        return;
+      }
+      function persist(next) {
+        try {
+          localStorage.setItem(key, JSON.stringify(next));
+        } catch {
+          $("hostError").textContent = "Gagal menulis ke penyimpanan browser.";
+          return;
+        }
+        views = next;
+        $("viewName").value = "";
+        $("hostError").textContent = "";
+        render();
+      }
+      function render() {
+        const root = $("viewEntries");
+        root.textContent = views.length ? "" : "Belum ada tampilan tersimpan.";
+        for (const v of views) {
+          const row = document.createElement("div");
+          row.className = "row";
+          const apply = document.createElement("button");
+          apply.textContent = v.name + " · " + (v.noc ? "NOC" : "Services") + " · " +
+            (v.site || "Semua site") + " · " + (v.status || "Semua status") + " · " + v.q;
+          apply.onclick = () => {
+            if (![...$("scope").options].some(o => o.value === v.site) ||
+                ![...$("status").options].some(o => o.value === v.status)) {
+              $("hostError").textContent = "Site atau status sudah tidak tersedia.";
+              return;
+            }
+            clearTimeout(timer);
+            $("scope").value = v.site;
+            $("status").value = v.status;
+            $("q").value = v.q;
+            page = 0;
+            $("modal").close();
+            navigateTo(v.noc ? "noc" : "services");
+          };
+          const remove = document.createElement("button");
+          remove.textContent = "Hapus";
+          remove.onclick = () => persist(views.filter(entry => entry !== v));
+          row.append(apply, remove);
+          root.append(row);
+        }
+      }
+      $("viewSave").onsubmit = e => {
+        e.preventDefault();
+        const name = $("viewName").value.trim();
+        if (!name || views.some(v => v.name === name) || views.length >= 30) {
+          $("hostError").textContent = "Gunakan nama unik, maksimal 30 tampilan.";
+          return;
+        }
+        persist([...views, {name, site:$("scope").value, status:$("status").value,
+          q:$("q").value, noc:nocMode}]);
+      };
+      render();
+    }
     async function refresh() {
       if ($("monitor").hidden) return;
+      $("pageCsv").disabled = true;
       const ticket = ++seq;
       const site = $("scope").value;
       try {
@@ -987,6 +1065,12 @@
             }),
         );
         if (ticket !== seq) return;
+        viewOwner = JSON.stringify([r.actor, r.role]);
+        const fields = nocMode ? ["site","host","stale","total","crit","warn","unknowns","service","state"] :
+          ["site","host","service","state","value","unit","seen"];
+        const filename = "hwmonitoring-" + (nocMode ? "noc" : "services") + "-" + (page+1) + ".csv";
+        $("pageCsv").onclick = () => saveCsv(r.rows, fields, filename);
+        $("pageCsv").disabled = !r.rows.length;
         document.body.dataset.role = r.role || "viewer";
         $("role").textContent = document.body.dataset.role.toUpperCase() + (r.actor?.startsWith("ldap/") ? " · " + r.actor.slice(5) : "");
         $("login").hidden = true;
@@ -1329,6 +1413,7 @@
       refresh();
     };
     $("q").oninput = () => {
+      $("pageCsv").disabled = true;
       page = 0;
       clearTimeout(timer);
       timer = setTimeout(refresh, 250);
@@ -1504,8 +1589,8 @@
         }
       };
     }
-    function saveCsv(rows) {
-      const keys = ["site","host","alias","status","mode","health","last_seen","active","pending","ignored","samples","ok_pct","last_problem"];
+    function saveCsv(rows, fields, filename) {
+      const keys = fields || ["site","host","alias","status","mode","health","last_seen","active","pending","ignored","samples","ok_pct","last_problem"];
       function quote(value) {
         let text = String(value ?? "");
         if (/^[\s\u0000-\u001f]*[=+@-]/.test(text)) text = "'" + text;
@@ -1514,7 +1599,7 @@
       const lines = [keys.join(","), ...rows.map(r=>keys.map(k=>quote(r[k])).join(","))];
       const link = document.createElement("a");
       link.href = URL.createObjectURL(new Blob(["\ufeff"+lines.join("\r\n")],{type:"text/csv;charset=utf-8"}));
-      link.download = "hwmonitoring-inventory.csv";
+      link.download = filename || "hwmonitoring-inventory.csv";
       link.click();
       setTimeout(()=>URL.revokeObjectURL(link.href), 10000);
     }
