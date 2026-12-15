@@ -404,6 +404,29 @@ def dashboard_baseline(port, token, admin, sql, server):
     setup_check(port, admin, sql)
     poll_window_check(sql)
     hourly_check(sql)
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host)
+        SELECT 'noclab',name FROM unnest(ARRAY['router-01','PC-02','PDA-03','switch-4','office']) name;
+        INSERT INTO checks(site,host,service,value,state,seen) VALUES
+          ('noclab','router-01','CPU',99,'CRIT',now()),
+          ('noclab','PC-02','Health_Battery',0,'UNKNOWN',now()-interval '8 minutes'),
+          ('noclab','PDA-03','Storage_Health',1,'WARN',now()),
+          ('noclab','switch-4','CPU',0,'UNKNOWN',now()-interval '5 minutes'),
+          ('noclab','office','CPU',0,'OK',now());
+        INSERT INTO samples(check_id,ts,value,state)
+          SELECT id,now()-interval '8 minutes',0,'CRIT' FROM checks WHERE site='noclab' AND host='PC-02';
+        COMMIT;""")
+    active = page("site=noclab&noc=true")
+    assert active["health"] == dict(infra=2, endpoints=2, unclassified=1, infra_critical=1,
+                                    infra_stale=1, hardware_critical=1, hardware_warning=1)
+    filtered = page("site=noclab&noc=true&q=PC-02")
+    assert filtered["health"] == active["health"] and filtered["matches"] == 1
+    card = filtered["rows"][0]
+    assert card["device_class"] == "ENDPOINT" and card["hardware_critical"] and card["stale"]
+    sql("UPDATE samples SET ts=now()-interval '25 hours' WHERE check_id=" + str(card["id"]))
+    assert page("site=noclab&noc=true")["health"]["hardware_critical"] == 0
+    assert page("site=absent&noc=true")["health"]["infra"] == 0
+    print("PASS NOC classification, scoped totals and stale hardware expiry")
     print("PASS dashboard pagination, state filters, empty scope and ACK")
 
 
