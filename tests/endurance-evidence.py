@@ -33,6 +33,27 @@ class Evidence(unittest.TestCase):
     def test_parser(self):
         self.assertEqual(self.check()["reports"], 7200000)
 
+    def test_resource_evidence(self):
+        import hashlib
+        binary = self.path.with_name("fixture.bin")
+        binary.write_bytes(b"synthetic-test")
+        self.rows[0].update(server_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+                            metrics_per_host=3, batch=100)
+        for row in self.rows[1:-1]:
+            row.update(server_peak_kib=128, free_bytes=2**31)
+        self.assertEqual(self.check()["server_peak_kib"], 128)
+        self.assertTrue(verify(self.path, binary)["binary_checked"])
+        binary.write_bytes(b"other")
+        with self.assertRaises(ValueError):
+            verify(self.path, binary)
+        self.rows[5]["free_bytes"] = 10
+        with self.assertRaises(ValueError):
+            self.check()
+        self.rows[5]["free_bytes"] = 2**31
+        self.rows[5]["server_peak_kib"] = 64
+        with self.assertRaises(ValueError):
+            self.check()
+
     def test_rejections(self):
         for index, changes in [(0, dict(mode="smoke")), (5, dict(number=4)),
                                (10, dict(elapsed=0)), (50, dict(accepted=1)),
