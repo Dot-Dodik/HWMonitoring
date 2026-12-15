@@ -56,9 +56,24 @@ Untuk mereproduksi jalur API, gunakan lingkungan lab terisolasi dan jalankan scr
 
 ## v5.0 · Setup dan agen
 
-Tahap awal mengubah formulir tambah dan edit host menjadi pratinjau per host. Periksa site, host, revisi, selisih nilai dan dampak sebelum menerapkan. Kembali mempertahankan draf, Batalkan membuangnya. API admin tetap memeriksa revisi saat penyimpanan. Ini belum mencakup penampungan perubahan di server, aktivasi beberapa host sekaligus atau pemulihan konfigurasi setelah diterapkan.
+16 Desember 2026. Admin dapat meninjau selisih konfigurasi sebelum menyimpan. Kembali mempertahankan draf dan Batalkan membuangnya. Draf masih ada di browser. Di daftar host, pilih maksimal 50 host lalu tinjau perubahan status. Server mengunci baris berdasarkan urutan ID dan memeriksa identitas serta revisi seluruh kelompok. Bila satu revisi sudah berubah, muat ulang daftar dan tinjau ulang kelompok. Tidak ada sebagian perubahan yang disimpan.
 
-Uji DOM juga menyimulasikan perubahan oleh admin lain setelah pratinjau dan memeriksa penolakan draf lama. Periksa CI terakhir. Berikutnya validasi pengaturan discovery, pemulihan konfigurasi di lab, dan matriks kompatibilitas agen Linux serta Windows. Uji distribusi simulasi per kelompok dengan pembatalan jika gagal tanpa menyentuh agen produksi.
+Migrasi 21 menyimpan hingga 20 revisi sebelumnya per host. Buka riwayat di panel discovery, pilih revisi, periksa alias, mode dan status, lalu konfirmasi. Pemulihan membuat revisi baru. Riwayat ini tidak memulihkan metrik, kontak, keputusan discovery atau database yang hilang. Discovery menolak keputusan yang sama dan data yang sudah berubah.
+
+| Agen | Pengumpulan di kode Rust | Cakupan validasi |
+| --- | --- | --- |
+| Linux | CPU, memori, disk, uptime, inode, tekanan sumber daya dan unit systemd jika tersedia | Parser dan pemilihan unit, integrasi Compose di lab |
+| Windows | CPU, memori, drive sistem, uptime dan baterai jika tersedia | Perhitungan persentase dan pengambilan sampel native pada runner Windows |
+
+Kedua agen memakai jalur push, pull atau hybrid yang sama. Profil JSON versi 1 dari server berisi identitas, mode, interval, nama plugin dan revisi. Agen masih membaca konfigurasi dari lingkungan. Pembuatan profil belum berarti agen memasangnya.
+
+`scripts/test-upgrade.py` menyimulasikan tiga kelompok pada loopback. Profil kelompok pertama diperiksa, konflik pada kelompok kedua menghentikan proses, dan konfigurasi awal kelompok pertama dipulihkan dengan pemeriksaan revisi. Kelompok ketiga harus tetap utuh. Tidak ada distribusi ke perangkat.
+
+Gunakan `agent --check-profile fixture node-4 2 < profile.json` di shell Linux atau cmd.exe Windows untuk memeriksa profil sintetis. Argumen terakhir adalah revisi yang diharapkan. Pemeriksaan membaca maksimum 8 KiB ditambah satu byte untuk mendeteksi kelebihan ukuran. Proses keluar sebelum inisialisasi plugin, pengumpulan metrik dan koneksi jaringan. Pemeriksaan tidak mengubah konfigurasi maupun memastikan plugin terpasang.
+
+[CI migrasi dan discovery](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49663516947) lulus pada 756fa0b66c. Periksa CI HEAD secara terpisah untuk pengujian dashboard, simulasi kelompok profil dan validasi agen offline yang ditambahkan sesudahnya.
+
+Berikutnya uji penerapan konfigurasi profil di lab pada kedua platform sebelum melanjutkan v6. Target 10.000 host aktif masih membutuhkan uji v9 selama 24 jam.
 
 ## Navigasi v3.2
 
