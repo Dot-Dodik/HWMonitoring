@@ -2,6 +2,9 @@
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from http.client import HTTPConnection
 import json
+import io
+import zipfile
+import xml.etree.ElementTree as ET
 import os
 from pathlib import Path
 import secrets
@@ -63,6 +66,27 @@ def api(path, report=None):
         with_connection.close()
 
 
+def verify_xlsx(check):
+    for days, expected in [(1, 200), (30, 200), (365, 200), (1825, 200), (0, 400)]:
+        conn = HTTPConnection("127.0.0.1", 18085, timeout=4)
+        try:
+            conn.request("GET", f"/api/checks/{check}/xlsx?days={days}",
+                         headers={"Authorization": "Bearer " + env["ADMIN_TOKEN"]})
+            res = conn.getresponse()
+            assert res.status == expected, res.status
+            if expected == 200:
+                with zipfile.ZipFile(io.BytesIO(res.read())) as book:
+                    assert book.testzip() is None
+                    for name in book.namelist():
+                        if name.endswith((".xml", ".rels")):
+                            ET.fromstring(book.read(name))
+                    chart = ET.fromstring(book.read("xl/charts/chart1.xml"))
+                    assert len(chart.findall(".//{*}ser")) == 3
+                    assert b"sample" in book.read("xl/worksheets/sheet2.xml")
+        finally:
+            conn.close()
+
+
 def wait(predicate):
     for _ in range(120):
         try:
@@ -121,6 +145,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Receiver
                         assert api("delivery") == dict(channel="lab", sent=2, pending=0, failed=0)
                         sql(Path(__file__).with_name("test-policy.sql").read_text())
                         sql(Path(__file__).with_name("test-retention.sql").read_text())
+                        verify_xlsx(sql("SELECT min(id) FROM checks WHERE host='sample'"))
                 finally:
                     proc.terminate()
         assert len(received) == 3 and received[0] == received[1]

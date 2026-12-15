@@ -1,4 +1,23 @@
-# HWMonitoring · RustMon 2.5.0
+# HWMonitoring · RustMon 2.6.0
+
+## Ekspor Excel per layanan
+
+Buka detail layanan, pilih rentang dan tekan **Unduh XLSX**. Viewer,
+Operator dan Admin dapat menggunakan `GET /api/checks/{id}/xlsx?days=30`
+dengan token dashboard. Rentang 1, 30, 365 dan 1825 hari memakai interval
+5 menit, 1 jam, 1 hari dan 1 hari. Setiap interval diberi label waktu
+mulai UTC. Interval pertama dan terakhir bisa parsial. Agregat yang
+dimulai sebelum batas rentang tidak dihitung.
+
+Lembar Data memuat rata-rata tertimbang, minimum, maksimum, jumlah
+pengukuran dan jumlah sampel CRIT dalam satuan layanan saat ini.
+Interval kosong di antara pengukuran tetap kosong. Lembar Grafik
+menampilkan tiga seri Excel asli. Tanpa pengukuran API mengembalikan
+404. Maksimal dua ekspor bersamaan per replika, selebihnya mendapat 429.
+
+Generator OOXML diadaptasi dari `crates/cmk-exporter/src/xlsx.rs`
+milik Dot-Dodik/AddOn-cmk-Rust (bff7573, MIT, lihat LICENSE-cmk-exporter).
+Sumbernya sampel dan agregat PostgreSQL dalam satu query.
 
 ## Cardbook
 
@@ -683,7 +702,7 @@ host, token, sertifikat privat atau kunci bersama paket.
 ### Linux
 
 Di direktori unduhan jalankan `sha256sum -c *.deb.sha256`, kemudian
-`sudo apt install ./hwmonitoring-agent-2.5.0-linux-amd64.deb`.
+`sudo apt install ./hwmonitoring-agent-2.6.0-linux-amd64.deb`.
 Paket menempatkan biner di /usr/bin dan tidak menyalakan layanan otomatis.
 Siapkan /etc/hwmonitoring/agent.env secara privat sesuai bagian agen Linux.
 Jika pernah memasang unit secara manual, periksa lokasi executable di unit
