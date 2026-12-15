@@ -67,6 +67,58 @@ fn db_err(e: tokio_postgres::Error) -> Code {
     eprintln!("postgres: {e:?}");
     Code::SERVICE_UNAVAILABLE
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InventoryReport {
+    site: String,
+    host: String,
+    model: Option<String>,
+    cpu: Option<String>,
+    memory_kib: Option<i64>,
+    os: Option<String>,
+    packages: Option<Vec<(String, String)>>,
+}
+
+async fn inventory_push(
+    State(a): Shared,
+    h: HeaderMap,
+    Json(r): Json<InventoryReport>,
+) -> Result<Code> {
+    authorize(&h, &a.agent)?;
+    let valid = |s: &str| !s.trim().is_empty() && s.len() <= 256 && !s.contains(char::is_control);
+    let fields = [&r.model, &r.cpu, &r.os];
+    let bad_field = |v: &Option<String>| v.as_deref().is_some_and(|s| !valid(s));
+    let empty = fields.iter().all(|v| v.is_none());
+    if !valid(&r.site)
+        || !valid(&r.host)
+        || fields.into_iter().any(bad_field)
+        || r.memory_kib.is_some_and(|v| v <= 0)
+        || r.packages.as_ref().is_some_and(|items| {
+            items.len() > 4096 || items.iter().any(|(n, v)| !valid(n) || !valid(v))
+        })
+        || (empty && r.memory_kib.is_none() && r.packages.is_none())
+    {
+        return Err(Code::UNPROCESSABLE_ENTITY);
+    }
+    let data = serde_json::json!({
+        "model": r.model, "cpu": r.cpu, "memory_kib": r.memory_kib,
+        "os": r.os, "packages": r.packages
+    });
+    let sql = "INSERT INTO host_inventory(host_id, data)
+        SELECT id, $3 FROM monitored_hosts WHERE site=$1 AND host=$2
+        AND status='enabled' AND mode IN ('push','hybrid')
+        ON CONFLICT(host_id) DO UPDATE SET data=excluded.data, received_at=now()";
+    let db = &a.db;
+    let saved = db
+        .execute(sql, &[&r.site, &r.host, &data])
+        .await
+        .map_err(db_err)?;
+    if saved == 0 {
+        return Err(Code::NOT_FOUND);
+    }
+    Ok(Code::NO_CONTENT)
+}
+
 async fn ingest(State(a): Shared, h: HeaderMap, Json(r): Json<WireReport>) -> Result<Code> {
     store_push(&a, h, r, false).await
 }
@@ -270,6 +322,16 @@ async fn main() {
                 .await
                 .expect("schema");
         }
+        tx.batch_execute(
+            "CREATE TABLE IF NOT EXISTS host_inventory(
+                host_id bigint PRIMARY KEY REFERENCES monitored_hosts(id) ON DELETE CASCADE,
+                received_at timestamptz NOT NULL DEFAULT now(),
+                data jsonb NOT NULL
+            );
+            INSERT INTO rustmon_migrations VALUES (19) ON CONFLICT DO NOTHING;",
+        )
+        .await
+        .expect("inventory migration");
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -377,6 +439,10 @@ async fn main() {
             get(|| async { Html(include_str!("../../web/index.html")) }),
         )
         .route("/healthz", get(health))
+        .route(
+            "/api/inventory",
+            post(inventory_push).layer(DefaultBodyLimit::max(262144)),
+        )
         .route("/api/ingest", post(ingest))
         .route("/api/replay", post(replay))
         .layer(DefaultBodyLimit::max(16384))
