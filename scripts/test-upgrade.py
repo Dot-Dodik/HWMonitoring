@@ -87,7 +87,7 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19)") != "3":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20)") != "4":
         raise RuntimeError("missing migrations")
     if revision == 15:
         verify_export(request("checks/1/xlsx?days=1", admin))
@@ -148,6 +148,65 @@ def inventory_check(port, token, admin, sql):
     print("PASS inventory validation, isolation, replacement and freshness")
 
 
+def bulk_check(port, admin, sql):
+    def call(payload=None, status=200):
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("POST" if payload else "GET", "/api/bulk",
+                         json.dumps(payload) if payload else None,
+                         {"Authorization": "Bearer " + admin, "Content-Type": "application/json"})
+            response = conn.getresponse()
+            assert response.status == status, (response.status, response.read())
+            if status == 200:
+                return json.load(response)
+
+    def target(service):
+        return json.loads(sql("SELECT json_build_object('id',id,'changed',changed,"
+                              "'revision',downtime_revision) FROM checks "
+                              f"WHERE service='service-{service}'"))
+
+    ok, warn = target(1), target(1340)
+    req = dict(action="ack", start=0, minutes=0, note="lab",
+               targets=[ok, warn], request_id="a"*32)
+    call(dict(req, targets=[warn, warn]), 400)
+    call(dict(req, targets=[]), 400)
+    call(dict(req, targets=[warn]*51), 400)
+    result = call(req)
+    assert {r["id"]: r["result"] for r in result} == {ok["id"]: "ok", warn["id"]: "applied"}
+    assert call(req) == result and len(call()) == 1
+    call(dict(req, note="conflict"), 409)
+    assert call(dict(req, targets=[warn], request_id="b"*32))[0]["result"] == "acknowledged"
+
+    maintenance = dict(req, action="downtime", minutes=60, targets=[ok], request_id="c"*32)
+    call(dict(maintenance, minutes=0), 400)
+    call(dict(maintenance, minutes=10081), 400)
+    assert call(maintenance)[0]["result"] == "applied"
+    assert call(maintenance)[0]["result"] == "applied"
+    assert target(1)["revision"] == 1
+    assert call(dict(maintenance, request_id="d"*32, targets=[target(1)]))[0]["result"] == "overlap"
+    check_id = ok["id"]
+    count = f"SELECT count(*) FROM notifications WHERE check_id={check_id}"
+    before = sql(count)
+    sql(f"UPDATE checks SET state='CRIT',changed=now() WHERE id={check_id}")
+    assert sql(count) == before
+    assert sql(f"SELECT count(*) FROM events WHERE state='CRIT' AND check_id={check_id}") != "0"
+    assert call(dict(req, targets=[ok], request_id="e"*32))[0]["result"] == "stale"
+    cancel = dict(req, action="cancel", targets=[target(1)], request_id="f"*32)
+    assert call(cancel)[0]["result"] == "applied"
+    assert call(dict(cancel, request_id="1"*32))[0]["result"] == "stale"
+    sql(f"UPDATE checks SET state='OK',changed=now() WHERE id={check_id}")
+    assert int(sql(count)) == int(before) + 1
+    future = int(sql("SELECT extract(epoch FROM now())::bigint + 3600"))
+    scheduled = dict(maintenance, targets=[target(1)], start=future, request_id="2"*32)
+    assert call(scheduled)[0]["result"] == "applied"
+    sql(f"UPDATE checks SET state='WARN',changed=now() WHERE id={check_id}")
+    assert int(sql(count)) == int(before) + 2
+    sql(f"UPDATE checks SET downtime_start=1,downtime_end=2 WHERE id={check_id}")
+    sql(f"UPDATE checks SET state='OK',changed=now() WHERE id={check_id}")
+    assert int(sql(count)) == int(before) + 3
+    assert call()[0]["action"] == "downtime"
+    print("PASS bulk actions, idempotency, audit, stale targets and downtime boundaries")
+
+
 def dashboard_baseline(port, token, admin, sql, server):
     """Synthetic distribution only. Stale data does not imply a host is down."""
     from time import perf_counter
@@ -179,6 +238,7 @@ def dashboard_baseline(port, token, admin, sql, server):
                 data["matches"], len(data["rows"])) != (68, 44, 1515, expected, count, min(50, count)):
                 raise RuntimeError(f"unexpected dashboard totals for {query}")
         print(f"PASS dashboard {query or 'ALL'} n=20 p95={sorted(timings)[18]:.2f}ms")
+    bulk_check(port, admin, sql)
 
 
 if __name__ == "__main__":
