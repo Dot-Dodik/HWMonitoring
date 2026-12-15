@@ -1,4 +1,4 @@
-# Upgrade 1 · Catatan serah terima v3.0–v3.6
+# Upgrade 1 · Catatan serah terima v3.0–v3.7
 
 Cabang [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) masih kandidat. Checkmk Ultimate menjadi acuan fitur. Target jangka panjang adalah 10.000 host pada satu server. Seluruh pengujian dilakukan di lab tanpa perubahan ke OMV produksi. Jangan menjalankan benchmark di sana.
 
@@ -6,7 +6,20 @@ Cabang [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) masih kandida
 
 [CI validasi v3.3–3.5](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49545966252) lulus untuk All Hosts, pencarian dan jumlah layanan per status, filter layanan per host, navigasi kembali dan grafik historis. Endpoint GET /api/checks/{id}/series?days=30 berbagi kueri agregasi dengan XLSX. Rentang yang tersedia 1, 30, 365 dan 1825 hari. Panel All Hosts menampilkan kesegaran laporan, bukan status ping.
 
-**v3.6 sedang dikerjakan.** Setup → Host dan discovery → Discovery menampilkan pohon layanan yang dikelompokkan berdasarkan nama metrik. Periksa CI terbaru. Snapshot v2 hanya memuat metrik numerik. Berikutnya rancang data inventaris opsional terstruktur untuk perangkat keras dan paket perangkat lunak, kompatibilitas agen lama, penyimpanan per host, pengujian pembaruan dan penandaan data kedaluwarsa. Jangan menganggap kelompok metrik sebagai bukti model atau paket terpasang. Setelah v3.6 lanjutkan v3.7 filter tersimpan dan laporan per peran.
+## Inventaris v3.6
+
+Skema 19 menambahkan tabel host_inventory setelah migrasi 18. Satu snapshot terbaru disimpan per ID host. Protokol metrik v1 dan v2 tetap. Validasi di lab menggunakan scripts/test-upgrade.py dengan PostgreSQL sementara, termasuk pergantian snapshot dan status kedaluwarsa.
+
+- Untuk pengujian di Ubuntu atau Debian/OMV, gunakan agen Linux native pada mesin lab dengan SITE, MONITOR_HOST, SERVER_ADDR dan AGENT_TOKEN yang sudah disetel. Aktifkan hanya bila diinginkan dengan `HW_INVENTORY=1 agent --once`. Secara default tidak ada pengiriman inventaris.
+- Agen push/hybrid mengirim setelah laporan metrik berhasil, lalu setiap 24 jam selama proses hidup. Kegagalan inventaris dicoba lagi setelah satu jam dan tidak menggagalkan laporan metrik. Periksa hasil inventaris di UI secara terpisah. Agen dalam kontainer hanya melihat lingkungan yang tersedia di kontainer.
+- POST /api/inventory menerima host push/hybrid yang aktif. Model, CPU, RAM dalam KiB, OS dan daftar pasangan nama/versi paket bersifat opsional. Sumber paket adalah status dpkg. Jika lebih dari 4.096 paket atau laporan melampaui 256 KiB, daftar paket dihilangkan. Data yang hilang berbeda dari daftar kosong. Paket mungkin sensitif, gunakan hanya pada jaringan lab tepercaya. Token agen masih dibagi dan belum mengikat identitas per perangkat.
+- Setup → Host dan discovery → Discovery → Inventaris. Waktu penerimaan inventaris memiliki indikator STALE setelah 48 jam, terpisah dari laporan metrik. Kelompok layanan tetap tersedia meski inventaris kosong. Daftar paket bisa dicari dan dibagi per 50 baris. Pengumpulan otomatis Windows, Android dan pull-only belum tersedia.
+
+## Tampilan tersimpan dan laporan v3.7
+
+Customize → Tampilan tersimpan menyimpan hingga 30 kombinasi site, status, pencarian dan mode Services/NOC pada browser yang sama. Nama akun LDAP atau peran token menentukan ruang penyimpanan lokal. Pengguna dengan peran token sama di profil browser yang sama berbagi filter. Tidak ada token yang disimpan. Hapus filter dari dialog bila memakai mesin bersama.
+
+CSV halaman memuat hanya baris hasil terakhir yang tampil, maksimal 50 baris. Laporan site dan ekspor seluruh inventaris tetap terpisah. Belum ada sinkronisasi lintas browser atau pembatasan site per pengguna. Uji hak akses Viewer, Operator dan Admin sebelum menambah cakupan laporan. Tahap selanjutnya v3.8 mencakup pratinjau pilihan, ACK dan downtime massal dengan audit dan pencegahan duplikasi. Periksa CI terbaru sebelum melanjutkan.
 
 ## Navigasi v3.2
 
