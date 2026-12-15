@@ -187,6 +187,14 @@ async function test() {
   collector.querySelector("button").click();
   await wait(() => $("modal").open && $("inventory"));
   assert.ok($("inventory").textContent.includes("CPU.iowait"));
+  assert.match($("inventoryTree").textContent, /Prosesor/);
+  assert.match($("inventoryTree").textContent, /CPU.iowait/);
+  assert.equal($("inventoryTree").querySelectorAll("details strong").length,
+    $("inventory").rows.length);
+  const blank = w.inventoryTree({last_seen:null}, []);
+  assert.match(blank, /PENDING/);
+  assert.match(blank, /Belum ada data/);
+  console.log("PASS inventory tree and pending host");
   // Other discoveries (for example Swap) can still be awaiting approval.
   const extra = () =>
     [...$("inventory").children].find(
