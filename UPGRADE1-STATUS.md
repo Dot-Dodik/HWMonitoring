@@ -1,6 +1,56 @@
-# Upgrade 1 · Catatan serah terima v3.0–v8.0
+# Upgrade 1 · Catatan serah terima v3.0–v10.0
 
 Cabang [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) masih kandidat. Checkmk Ultimate menjadi acuan fitur. Target jangka panjang adalah 10.000 host pada satu server. Seluruh pengujian dilakukan di lab tanpa perubahan ke OMV produksi. Jangan menjalankan benchmark di sana.
+
+## Sebelum uji fisik · 16 Desember 2026
+
+**Status kandidat masih di lab.** Ketiga workflow GitHub Actions pada SHA yang sama harus lulus. Periksa langkah uji NOC, XLSX, eskalasi dan pemulihan di Rust and Compose. Keterbatasan yang masih terbuka ada di matriks di bawah. Angka 10.000 host dalam pengujian SQL dan putaran singkat tidak membuktikan kapasitas berkelanjutan.
+
+### v8 · NOC, eskalasi dan laporan
+
+- NOC merangkum seluruh host dengan layanan aktif dalam site pilihan, termasuk host di luar halaman dan pencarian. Kelas berasal dari token nama yang dipisah titik, garis bawah atau tanda hubung. Contohnya `router-01`, `srv01`, `PDA-03` dan `PC-02`. INFRA diprioritaskan bila dua pola cocok. Nama yang belum dikenali menjadi UNCLASSIFIED. Verifikasi klasifikasi sebelum menggunakan ringkasan.
+- Endpoint yang terlambat melapor tidak menaikkan hitungan kritis jaringan. Ketika layanan perangkat keras UNKNOWN dan datanya lebih tua dari 180 detik, NOC memakai sampel OK, WARN atau CRIT terakhir dalam 24 jam untuk Battery, Health_Battery, Health_Storage dan Storage_Health. Ini tidak menyimpulkan bahwa host mati. [Uji SQL](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49675206504/job/153009642231) dan [uji tampilan](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49675141217/job/153009419299) lulus.
+- Tema terang dan kontras tinggi saling bergantian. Detail layanan menyediakan XLSX harian dengan lembar SLA per jam. Ketersediaan kosong bila cakupan nol. Durasi dan cakupan berasal dari kueri SLA yang sama dengan dashboard, dihitung pada waktu permintaan ekspor.
+- Uji kebijakan PIC, IT Ops dan supervisor memakai alamat sintetis di transaksi yang dibatalkan. Tidak ada koneksi SMTP, Telegram atau WhatsApp dari skenario ini.
+
+### v9 · Uji ketahanan berkelanjutan
+
+Gunakan satu lab Linux x86_64 terisolasi, tanpa layanan produksi, sebagai pengguna biasa. Siapkan Git dengan riwayat lengkap cabang PR, toolchain Rust 1.88.0 dan dependensi Cargo lokal, Python 3.11+, PostgreSQL 16 beserta utilitas klien dan server di PATH. Siapkan ruang untuk 21,6 juta sampel, WAL, indeks dan dump. Hindari suspend, pembaruan otomatis dan dua benchmark bersamaan. Jangan memakai berkas konfigurasi atau cadangan produksi.
+
+Dari root checkout bersih, simpan bukti per percobaan di direktori baru. Perintah ini tidak menyalakan stack Compose atau mengirim data ke luar lab.
+
+```bash
+set -euo pipefail
+test "$(git branch --show-current)" = native-stabilization-v30
+test -z "$(git status --porcelain)"
+test "$(id -u)" -ne 0
+export PATH="/usr/lib/postgresql/16/bin:$PATH"
+export CARGO_TARGET_DIR="$PWD/target"
+for tool in initdb pg_ctl pg_dump pg_restore psql python3 cargo; do command -v "$tool"; done
+mkdir -p target
+proof=$(mktemp -d "$PWD/target/evidence.XXXXXXXX")
+echo "$proof"
+git rev-parse HEAD > "$proof/commit.txt"
+cargo +1.88.0 test --offline --locked --lib --bin agent --bin server
+cargo +1.88.0 build --offline --locked --release --bin server --bin agent
+sha256sum target/release/{server,agent} > "$proof/build.sha256"
+python3 tests/endurance-evidence.py
+python3 scripts/test-upgrade.py | tee "$proof/recovery.log"
+python3 scripts/benchmark.py | tee "$proof/benchmark.log"
+python3 scripts/endurance.py smoke > "$proof/smoke.jsonl"
+python3 scripts/endurance.py 24h > "$proof/endurance.jsonl"
+sha256sum -c "$proof/build.sha256"
+test "$(git rev-parse HEAD)" = "$(cat "$proof/commit.txt")"
+python3 scripts/verify-endurance.py "$proof/endurance.jsonl" target/release/server | tee "$proof/result.json"
+```
+
+Acara akhir harus menunjukkan 720 putaran, 7.200.000 laporan dan sedikitnya 86.400 detik. Pastikan `binary_checked` bernilai true. Pemeriksa memeriksa hash binary server, kontinuitas waktu, latensi, sisa disk dan puncak RSS proses server. RSS tidak mencakup PostgreSQL atau sistem operasi. Mode 24h memakai tiga metrik per host dengan pengiriman bertahap, bukan 10.000 koneksi serentak. Jangan menyambung dua log. Jika percobaan gagal, simpan bukti, perbaiki penyebabnya dan ulangi dari awal.
+
+### v10 · Instalasi dan pemulihan kandidat
+
+`scripts/test-upgrade.py` menjalankan server dari build lokal dengan basis data sementara dan port loopback dinamis. Uji pemulihan membaca dump buatan lab ke database baru, membandingkan tujuh tabel sebelum startup, memeriksa penanda khusus salinan dan 1.515 layanan melalui API, lalu memastikan sumber tidak berubah. Cari `PASS candidate recovery`. Pemulihan dump versi lama diuji terpisah. Ini belum membuktikan pemulihan seluruh mesin, konfigurasi rahasia atau volume Compose.
+
+Hentikan evaluasi bila ada CI gagal, checksum berbeda, alarm keliru, laporan hilang, atau bukti ketahanan belum lengkap. Sebelum beralih ke uji fisik, tinjau ukuran basis data, latensi serta penggunaan memori terhadap kapasitas mesin tujuan. Mesin produksi dan agen aktif tetap di luar cakupan.
 
 ## Progres v3.3–3.6
 
@@ -89,7 +139,7 @@ Detail layanan menampilkan 24 interval satu jam terakhir dengan urutan terbaru d
 
 NOC → Wallboard menyembunyikan navigasi dan mempertahankan site, filter, halaman, waktu pembaruan dan kontrol halaman. Keluar lewat tombol atau Esc ketika dialog tertutup. Pembaruan tetap mengikuti interval dashboard 15 detik. Mode ini hanya mengubah tampilan dan mempertahankan izin akun. Uji DOM mencakup 24 baris SLA serta fokus, refresh dan keluar dari Wallboard.
 
-Periksa tiga workflow di HEAD untuk hasil akhir. Berikutnya lanjutkan matriks AddOn, terutama klasifikasi host, alarm baterai, tema terang, laporan dan kebijakan eskalasi sintetis. Kesetaraan penuh, benchmark v9 dan pemulihan v10 belum terbukti.
+Periksa tiga workflow di HEAD untuk hasil akhir. Lanjutkan perbandingan matriks AddOn dan kumpulkan bukti beban serta pemulihan. Kesetaraan penuh, benchmark v9 dan pemulihan v10 belum terbukti.
 
 ## Navigasi v3.2
 
@@ -120,7 +170,7 @@ Acuan [README AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust) dan implementa
 | Area | Tersedia di kandidat | Skenario yang masih harus dibuktikan |
 |---|---|---|
 | NOC | Kartu per host, pencarian, akses detail dan ACK | Bandingkan urutan, klasifikasi infrastruktur 24 jam dan endpoint, alarm baterai serta penyimpanan saat offline. |
-| Navigasi | Menu NOC, laporan, tema gelap dan kontras tinggi | Validasi wallboard pada layar besar, tambahkan tema terang dan pintasan ekspor sesuai konteks. |
+| Navigasi | Menu NOC, laporan, tema gelap dan kontras tinggi | Validasi wallboard dan tema terang pada layar besar, tambahkan pintasan ekspor sesuai konteks. |
 | Cardbook | Kontak per host, revisi dan hak akses | Uji konflik edit dan tindakan manual per PIC tanpa pengiriman eksternal. |
 | Eskalasi | Kebijakan, antrean, digest dan kanal email, WhatsApp, Telegram | Bandingkan jadwal WIB/WITA/WIT, akhir pekan, cooldown dan eskalasi per peran dengan penerima simulasi. |
 | Excel | XLSX per layanan, jadwal, grafik dan empat rentang waktu | Bandingkan tujuh cakupan, 14 preset, data offline, SLA, histori dan loss/latency multi-target. Periksa nilai, zona waktu dan grafik. |
