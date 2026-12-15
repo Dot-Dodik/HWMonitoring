@@ -1,5 +1,8 @@
 """Start the release server twice against supported disposable databases."""
 import json
+import io
+import zipfile
+from xml.etree import ElementTree
 import tempfile
 from pathlib import Path
 from contextlib import closing
@@ -35,6 +38,34 @@ def seed(sql, commit, revision):
             COMMIT;""")
 
 
+def verify_restore(sql):
+    result = sql("""SELECT (SELECT max(revision) FROM rustmon_migrations),
+        h.alias,c.ack,c.rule_warn,c.rule_crit,s.value,b.revision,
+        b.contacts->'pic'->>'email',q.attempts,
+        (SELECT count(*) FROM monitored_hosts)
+        FROM monitored_hosts h JOIN checks c USING(site,host)
+        JOIN samples s ON s.check_id=c.id
+        JOIN host_cardbook b ON b.host_id=h.id
+        JOIN contact_queue q ON q.host_id=h.id AND q.revision=b.revision
+        WHERE c.service='CPU' AND h.host='legacy'""")
+    if result != "15|Before upgrade|investigating|70|90|95|7|legacy@example.invalid|2|1":
+        raise RuntimeError("restored v2.3 snapshot differs from seed")
+    print("PASS v2.3 database restore after two starts")
+
+
+def verify_export(data):
+    with zipfile.ZipFile(io.BytesIO(data)) as book:
+        if book.testzip() is not None:
+            raise RuntimeError("invalid export CRC")
+        cells = []
+        for name in book.namelist():
+            if name.startswith("xl/worksheets/sheet") and name.endswith(".xml"):
+                cells.extend(ElementTree.fromstring(book.read(name)).itertext())
+        content = " ".join(cells)
+        if "legacy" not in content or "CPU" not in content or "legacy@example.invalid" in content:
+            raise RuntimeError("unexpected service or contact in migrated export")
+
+
 def verify(port, token, admin, sql, server, revision):
     def request(path, key, payload=None):
         with closing(HTTPConnection(LOCAL, port, timeout=8)) as c:
@@ -45,6 +76,8 @@ def verify(port, token, admin, sql, server, revision):
             if res.status != (204 if payload else 200):
                 raise RuntimeError(f"{path} returned {res.status}")
             if not payload:
+                if "/xlsx?" in path:
+                    return res.read()
                 return json.load(res)
 
     item = request("checks/1", admin)
@@ -57,6 +90,7 @@ def verify(port, token, admin, sql, server, revision):
     if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18)") != "2":
         raise RuntimeError("missing migrations")
     if revision == 15:
+        verify_export(request("checks/1/xlsx?days=1", admin))
         saved = sql("""SELECT b.revision,b.contacts->'pic'->>'email',q.attempts,
             q.digest_at IS NULL AND q.items IS NULL AND NOT q.escalation,
             contact_message(q) FROM contact_queue q JOIN host_cardbook b USING(host_id)
@@ -87,5 +121,6 @@ if __name__ == "__main__":
                 lambda port, token, admin, sql, server, rev=revision:
                     verify(port, token, admin, sql, server, rev),
                 prepare=lambda sql, base=commit, rev=revision: seed(sql, base, rev),
-                starts=2)
+                starts=2, verify_restore=verify_restore if revision == 15 else None)
         print(f"PASS upgrade baseline {name}")
+
