@@ -292,13 +292,40 @@ async function test() {
   $("addHost").click();
   $("siteName").value = "ui";
   $("hostName").value = "ui-test-01";
+  $("alias").value = "<b>preview</b>";
   $("hostForm").requestSubmit();
+  assert.equal($("hostPreview").hidden, false);
+  assert.equal($("hostDiff").querySelector("b"), null);
+  assert.match($("hostDiff").textContent, /preview/);
+  $("reviseHost").click();
+  assert.equal($("hostName").value, "ui-test-01");
+  $("alias").value = "Lab";
+  $("hostForm").requestSubmit();
+  $("discardHost").click();
+  assert.equal($("modal").open, false);
+  const lookupHost = await fetch(url + "/api/hosts?site=ui&q=ui-test-01", {
+    headers: {"Authorization":"Bearer " + process.env.ADMIN_TOKEN}
+  });
+  assert.equal(lookupHost.status, 200);
+  assert.deepEqual(await lookupHost.json(), []);
+  $("addHost").click();
+  $("siteName").value = "ui";
+  $("hostName").value = "ui-test-01";
+  $("hostForm").requestSubmit();
+  $("applyHost").click();
+  assert.equal($("applyHost").disabled, true);
   await wait(
     () => $("editHost") && $("content").textContent.includes("ui-test-01"),
   );
   $("editHost").click();
+  $("hostForm").requestSubmit();
+  assert.match($("hostError").textContent, /Tidak ada perubahan/);
   $("managedStatus").value = "archived";
   $("hostForm").requestSubmit();
+  assert.equal($("hostDiff").rows.length, 1);
+  assert.match($("hostImpact").textContent, /dinonaktifkan/);
+  $("applyHost").click();
+  console.log("PASS host preview, discard without write and explicit apply");
   await wait(() => $("hostRows").textContent.includes("archived"));
   console.log("PASS DOM host management and service discovery");
   if (process.env.GITHUB_ACTIONS === "true" && process.env.TEST_PULL === "1") {
