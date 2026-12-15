@@ -553,6 +553,9 @@
     #bulkForm label { display:block; margin:12px 0 }
     #bulkForm :is(select,input) { max-width:100% }
     .maintenance { display:block; color:#ffcd68; margin-top:5px }
+    #hostRows .hostPick { width:18px; height:18px; vertical-align:middle; accent-color:var(--green) }
+    #hostRows tr:has(.hostPick:checked) { background:#164b40 }
+    #groupPreview { max-height:40vh; overflow:auto }
   </style>
 
   <main>
@@ -629,6 +632,7 @@
             <option>archived</option></select
           ><button onclick="hosts()">Refresh</button
           ><button id="workers" onclick="showWorkers()">Poll workers</button
+          ><button id="groupHost" class="admin-only" disabled>Ubah status · 0</button
           ><button class="green end" id="addHost" onclick="editHost()">
             + Add host
           </button>
@@ -1640,13 +1644,16 @@
           $("matrixRows").innerHTML = result.slice(0, 50).map(matrixRow).join("");
           return;
         }
+        const retained = new Set(pickedHosts().map(h => h.id + "/" + h.revision));
+        hostPageRows = result.slice(0,50);
         $("hostRows").innerHTML = result
           .slice(0, 50)
           .map(
             (h) =>
-              `<tr data-i="${h.id}"><td><strong>${esc(h.host)}</strong><br><small>${esc(h.alias)}</small></td><td>${esc(h.site)}</td><td>${h.mode.toUpperCase()}</td><td>${h.status} · ${h.freshness}</td><td>${h.active}</td><td>${h.pending}</td><td>${h.vanished}</td><td><button class="chip active">Discovery</button> <button class="chip" data-edit>Edit</button></td></tr>`,
+              `<tr data-i="${h.id}"><td><strong>${esc(h.host)}</strong><br><small>${esc(h.alias)}</small></td><td>${esc(h.site)}</td><td>${h.mode.toUpperCase()}</td><td>${h.status} · ${h.freshness}</td><td>${h.active}</td><td>${h.pending}</td><td>${h.vanished}</td><td><button class="chip active">Discovery</button> <button class="chip" data-edit>Edit</button> <input type="checkbox" class="admin-only hostPick" aria-label="Pilih host ${Number(h.id)}" ${retained.has(h.id + "/" + h.revision) ? "checked" : ""}></td></tr>`,
           )
           .join("");
+        syncGroup();
       } catch (e) {
         hostError(e);
       }
@@ -1656,7 +1663,7 @@
       $("hostMatrix").hidden = !matrixMode;
       $("hostAdminTable").hidden = matrixMode;
       $("hostHeading").textContent = matrixMode ? "All Hosts" : "Host management";
-      for (const id of ["addHost","workers","hostStatus"]) $(id).hidden = matrixMode;
+      for (const id of ["addHost","workers","hostStatus","groupHost"]) $(id).hidden = matrixMode;
       $("monitor").hidden = on;
       $("hostView").hidden = !on;
       syncLocation(on);
@@ -1943,7 +1950,7 @@
  ${["admin","operator"].includes(document.body.dataset.role) ? '<button id="bookOpen">Cardbook</button>' : ""}
  <p>Last report · ${h.last_seen ? new Date(h.last_seen).toLocaleString() : "Belum ada laporan"}</p>
  ${inventoryTree(h, services, inventory)}
- <div class="row"><button id="reloadHost">Refresh</button><button id="editHost">Edit host</button>${active && h.mode !== "push" ? '<button id="poll" class="green">Pull now</button>' : ""}</div>
+ <div class="row"><button id="reloadHost">Refresh</button><button id="editHost">Edit host</button><button id="configHistory" class="admin-only">Riwayat konfigurasi</button>${active && h.mode !== "push" ? '<button id="poll" class="green">Pull now</button>' : ""}</div>
  ${active ? '<details class="admin-only"><summary>Agent Bakery · Linux / Windows</summary><p>Unduh profil JSON tanpa token. Nama plugin dipisahkan koma.</p><form id="bake"><label>Interval push (detik)<input type="number" required min="5" max="120" id="bakeInterval" value="60"></label><label>Plugin lokal<input id="bakePlugins" placeholder="queue, orders"></label><button class="green">Unduh profil</button></form></details>' : ""}
  <p class="muted">${active ? "Service tambahan memerlukan persetujuan. Vanished berarti tidak muncul dalam dua laporan lengkap." : "Aktifkan host untuk mengelola service."}</p>
  <div class="scroll"><table><thead><tr><th>Service</th><th>Discovery</th><th>Last value</th><th>Action</th></tr></thead>
@@ -1971,6 +1978,34 @@
         bindPackages(inventory?.data.packages);
         $("reloadHost").onclick = () => discover(id);
         $("editHost").onclick = () => editHost(h);
+        $("configHistory").onclick = async event => {
+          const trigger = event.currentTarget;
+          trigger.disabled = true;
+          try {
+            const revisions = await api(path + "/history");
+            if (!trigger.isConnected || !$("modal").open) return;
+            openHostDialog("<h2>Riwayat · " + esc(h.site) + " / " + esc(h.host) + "</h2>" +
+              "<p>Pemulihan membuat revisi baru. Data pengukuran, kontak dan keputusan discovery tetap.</p>" +
+              (revisions.map((r,i) => '<article class="pad"><strong>Revisi ' + Number(r.revision) +
+                '</strong> · ' + new Date(r.replaced_at).toLocaleString("id-ID") +
+                '<p>' + esc(r.alias || "—") + " · " + esc(r.mode) + " · " + esc(r.status) + '</p>' +
+                '<button data-restore="' + i + '">Tinjau pemulihan</button></article>').join("") ||
+                "<p>Belum ada revisi lama.</p>") + '<button id="backToHost">Kembali ke host</button>');
+            $("backToHost").onclick = () => discover(id);
+            for (const button of $("content").querySelectorAll("[data-restore]")) {
+              button.onclick = () => {
+                const r = revisions[Number(button.dataset.restore)];
+                editHost(h);
+                $("alias").value = r.alias;
+                $("mode").value = r.mode;
+                $("managedStatus").value = r.status;
+                $("hostForm").requestSubmit();
+              };
+            }
+          } catch (err) {
+            if (trigger.isConnected) { trigger.disabled = false; hostError(err); }
+          }
+        };
         const update = async (url, body, b) => {
           b.disabled = true;
           try {
@@ -2003,7 +2038,57 @@
         hostError(e);
       }
     }
+    let hostPageRows = [];
+    function pickedHosts() {
+      const ids = new Set(Array.from($("hostRows").querySelectorAll(".hostPick:checked"),
+        box => Number(box.closest("tr").dataset.i)));
+      return hostPageRows.filter(h => ids.has(h.id));
+    }
+    function syncGroup() {
+      const count = pickedHosts().length;
+      $("groupHost").disabled = !count;
+      $("groupHost").textContent = "Ubah status · " + count;
+    }
+    $("hostRows").onchange = syncGroup;
+    $("groupHost").onclick = () => {
+      const selected = pickedHosts();
+      if (!selected.length) return;
+      openHostDialog('<h2>Perubahan status host</h2><label>Status tujuan ' +
+        '<select id="groupStatus"><option value="">Pilih status</option><option value="enabled">Enabled</option>' +
+        '<option value="paused">Paused</option><option value="archived">Archived</option></select></label>' +
+        '<p>Host dengan status yang sama dilewati. Konflik revisi membatalkan seluruh perubahan.</p>' +
+        '<div id="groupPreview"></div><button id="applyGroup" class="green" disabled>Terapkan</button>');
+      const select = $("groupStatus"), preview = $("groupPreview"), button = $("applyGroup");
+      const error = $("hostError");
+      let changes = [];
+      select.onchange = () => {
+        const status = select.value;
+        const targets = selected.filter(h => status && h.status !== status);
+        changes = targets.map(({id,site,host,alias,mode,revision}) =>
+          ({id,site,host,alias,mode,revision,status}));
+        preview.innerHTML = targets.map(h => "<p>" + esc(h.site) + " / " + esc(h.host) +
+          " · " + esc(h.status) + " → " + esc(status) + "</p>").join("") +
+          (targets.length && status !== "enabled" ? "<p>Pemantauan berhenti. Riwayat tetap tersimpan.</p>" : "");
+        button.textContent = "Terapkan · " + targets.length;
+        button.disabled = !targets.length;
+      };
+      button.onclick = async () => {
+        if (!changes.length || button.disabled) return;
+        select.disabled = button.disabled = true;
+        try {
+          const saved = await api("host-changes", changes);
+          if (preview.isConnected && $("modal").open) {
+            openHostDialog("<h2>Status diperbarui</h2><p>" + saved.length + " host berhasil diperbarui.</p>");
+          }
+          if (!$("hostView").hidden) await hosts();
+        } catch (err) {
+          error.textContent = err.message;
+          select.disabled = button.disabled = false;
+        }
+      };
+    };
     $("hostRows").onclick = (e) => {
+      if (e.target.closest(".hostPick")) return;
       const tr = e.target.closest("tr");
       if (tr) discover(tr.dataset.i, e.target.hasAttribute("data-edit"));
     };
