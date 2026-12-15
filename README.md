@@ -1,4 +1,4 @@
-# HWMonitoring · RustMon 2.4.0
+# HWMonitoring · RustMon 2.5.0
 
 ## Cardbook
 
@@ -103,7 +103,19 @@ Collector membaca CPU selama satu detik dari /proc/stat, memori dari MemAvailabl
 
 CPU, memori dan disk memakai ambang bawaan 80% WARN dan 95% CRIT. Mesin menerapkan perubahan langsung. Jika tidak ada laporan selama 180 detik, pemeriksaan berkala setiap 15 detik menandai status UNKNOWN. Nilai yang ditampilkan tetap observasi terakhir. ACTIVE menandakan laporan masih baru dan tidak memastikan semua service OK. Identitas unik terdiri dari site, host dan service. Gunakan nama host berbeda per site. Filter pencarian dan status hanya mengubah tabel. Statistik atas mengikuti site yang dipilih.
 
-Retensi sampel 24 jam dan riwayat event 30 hari, dibersihkan per jam. Grafik menampilkan maksimal 120 sampel dengan jarak horizontal seragam per observasi. Tabel menampilkan 50 service per halaman. Ringkasan site belum melakukan replikasi antarserver.
+Sampel mentah tersedia selama 24 jam. Setelah itu pekerja pemeliharaan
+memindahkan data ke tabel PostgreSQL `sample_rollups` secara bertahap.
+Usia dihitung sejak pengukuran. Resolusi 5 menit berlaku hingga 30 hari,
+1 jam hingga 1 tahun dan 1 hari hingga 5 tahun. Batas interval mengikuti UTC.
+Hanya interval yang seluruhnya melewati ambang yang dipindah atau dihapus.
+Setiap 15 detik pekerja menangani hingga 25.000 baris per tingkat, sehingga
+retensi bisa lebih panjang saat ada penumpukan. Pemindahan bersifat atomik.
+Riwayat yang sudah dihapus versi lama tidak dapat dipulihkan.
+
+Hitung rata-rata dengan `sum(total)/sum(observations)` per layanan dan
+satuan. Kolom `low` dan `high` menyimpan ekstrem. Status lama tanpa
+penilaian menggunakan `UNRATED`. Laporan 24 jam tetap memakai data mentah.
+Riwayat event disimpan 30 hari dan dibersihkan per jam. Grafik menampilkan maksimal 120 sampel dengan jarak horizontal seragam per observasi. Tabel menampilkan 50 service per halaman. Ringkasan site belum melakukan replikasi antarserver.
 
 ## Host Management dan Service Discovery
 
@@ -671,7 +683,7 @@ host, token, sertifikat privat atau kunci bersama paket.
 ### Linux
 
 Di direktori unduhan jalankan `sha256sum -c *.deb.sha256`, kemudian
-`sudo apt install ./hwmonitoring-agent-2.4.0-linux-amd64.deb`.
+`sudo apt install ./hwmonitoring-agent-2.5.0-linux-amd64.deb`.
 Paket menempatkan biner di /usr/bin dan tidak menyalakan layanan otomatis.
 Siapkan /etc/hwmonitoring/agent.env secara privat sesuai bagian agen Linux.
 Jika pernah memasang unit secara manual, periksa lokasi executable di unit

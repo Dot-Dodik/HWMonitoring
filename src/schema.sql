@@ -240,3 +240,61 @@ CREATE OR REPLACE FUNCTION contact_message(job contact_queue) RETURNS text LANGU
      CASE WHEN count(*)>12 THEN ' | +' || (count(*)-12) || ' lainnya' ELSE '' END END
  FROM ranked
 $$;
+-- v2.5. Migrate each observation between tiers, preserving weighted statistics.
+CREATE TABLE IF NOT EXISTS sample_rollups(
+ check_id bigint NOT NULL REFERENCES checks,
+ unit text NOT NULL, state text NOT NULL,
+ resolution integer NOT NULL CHECK(resolution IN (300,3600,86400)),
+ bucket timestamptz NOT NULL,
+ observations bigint NOT NULL CHECK(observations>0),
+ total numeric NOT NULL, low double precision NOT NULL, high double precision NOT NULL,
+ PRIMARY KEY(check_id,resolution,bucket,unit,state));
+CREATE INDEX IF NOT EXISTS rollup_expiry ON sample_rollups(resolution,bucket);
+
+-- One bounded batch per source tier. DELETE RETURNING and the matching insert
+-- commit together. A failed batch leaves its input intact.
+CREATE OR REPLACE FUNCTION compact_samples() RETURNS void LANGUAGE plpgsql
+SET timezone='UTC' AS $$
+DECLARE
+ tier integer;
+ target integer;
+ cutoff timestamptz;
+BEGIN
+ WITH picked AS (
+   SELECT ctid FROM samples WHERE ts<now()-interval '24 hours'
+   LIMIT 25000 FOR UPDATE SKIP LOCKED
+ ), moved AS (
+   DELETE FROM samples s USING picked p WHERE s.ctid=p.ctid
+   RETURNING s.check_id,s.unit,coalesce(s.state,'UNRATED') AS state,s.ts,s.value
+ )
+ INSERT INTO sample_rollups AS r
+ SELECT check_id,unit,state,300,date_bin(interval '5 minutes',ts,timestamptz 'epoch'),
+        count(*),sum(value::numeric),min(value),max(value)
+ FROM moved GROUP BY 1,2,3,5
+ ON CONFLICT(check_id,resolution,bucket,unit,state) DO UPDATE SET
+ observations=r.observations+excluded.observations,total=r.total+excluded.total,
+ low=least(r.low,excluded.low),high=greatest(r.high,excluded.high);
+
+ FOREACH tier IN ARRAY ARRAY[300,3600] LOOP
+   target := CASE WHEN tier=300 THEN 3600 ELSE 86400 END;
+   cutoff := now() - CASE WHEN tier=300 THEN interval '30 days' ELSE interval '1 year' END;
+   WITH picked AS (
+     SELECT ctid FROM sample_rollups WHERE resolution=tier AND bucket<=cutoff-make_interval(secs=>tier)
+     ORDER BY bucket LIMIT 25000 FOR UPDATE SKIP LOCKED
+   ), moved AS (
+     DELETE FROM sample_rollups s USING picked p WHERE s.ctid=p.ctid RETURNING s.*
+   )
+   INSERT INTO sample_rollups AS r
+   SELECT check_id,unit,state,target,date_bin(make_interval(secs=>target),bucket,timestamptz 'epoch'),
+          sum(observations)::bigint,sum(total),min(low),max(high)
+   FROM moved GROUP BY 1,2,3,5
+   ON CONFLICT(check_id,resolution,bucket,unit,state) DO UPDATE SET
+   observations=r.observations+excluded.observations,total=r.total+excluded.total,
+   low=least(r.low,excluded.low),high=greatest(r.high,excluded.high);
+ END LOOP;
+
+ DELETE FROM sample_rollups WHERE ctid IN (
+   SELECT ctid FROM sample_rollups WHERE resolution=86400
+     AND bucket<=now()-interval '5 years'-interval '1 day'
+   ORDER BY bucket LIMIT 25000 FOR UPDATE SKIP LOCKED);
+END $$;

@@ -210,7 +210,7 @@ async fn main() {
         .expect("migration lock");
         if tx
             .execute(
-                "INSERT INTO rustmon_migrations VALUES (16) ON CONFLICT DO NOTHING",
+                "INSERT INTO rustmon_migrations VALUES (17) ON CONFLICT DO NOTHING",
                 &[],
             )
             .await
@@ -283,8 +283,11 @@ async fn main() {
         let mut ticks = 0;
         loop {
             if let Err(e)=maintenance.execute("UPDATE checks SET state='UNKNOWN',changed=now(),ack='' WHERE decision='active' AND EXISTS(SELECT 1 FROM monitored_hosts h WHERE h.site=checks.site AND h.host=checks.host AND h.status='enabled') AND seen<now()-interval '180 seconds' AND state<>'UNKNOWN'",&[]).await{db_err(e);}
+            if let Err(e) = maintenance.batch_execute("SELECT compact_samples()").await {
+                db_err(e);
+            }
             if ticks == 0 {
-                if let Err(e)=maintenance.batch_execute("DELETE FROM directory_sessions WHERE expires<=now(); DELETE FROM access_audit WHERE ts<now()-interval '90 days'; DELETE FROM samples WHERE ts<now()-interval '24 hours'; DELETE FROM events WHERE ts<now()-interval '30 days'; DELETE FROM notifications WHERE ts<now()-interval '30 days'").await{db_err(e);}
+                if let Err(e)=maintenance.batch_execute("DELETE FROM directory_sessions WHERE expires<=now(); DELETE FROM access_audit WHERE ts<now()-interval '90 days'; DELETE FROM events WHERE ts<now()-interval '30 days'; DELETE FROM notifications WHERE ts<now()-interval '30 days'").await{db_err(e);}
             }
             ticks = (ticks + 1) % 240;
             tokio::time::sleep(Duration::from_secs(15)).await;
