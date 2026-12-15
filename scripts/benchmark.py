@@ -131,6 +131,19 @@ def launch(env, sql, exercise):
                     if res.status != 200 or json.load(res)[key] != expected:
                         raise RuntimeError(path)
                     print(path, expected, round(time.perf_counter()-start, 3), "seconds")
+            sql(Path(__file__).with_name("test-native-load.sql").read_text())
+            checks = sql("SELECT id FROM checks WHERE service='CPU' ORDER BY id LIMIT 16")
+            started = time.perf_counter()
+            for check in checks.splitlines():
+                with closing(HTTPConnection(LOCAL, port, timeout=30)) as conn:
+                    conn.request("GET", f"/api/checks/{check}/xlsx?days=30",
+                                 headers={"Authorization": "Bearer " + admin})
+                    response = conn.getresponse()
+                    if response.status != 200 or not response.read().startswith(b"PK"):
+                        raise RuntimeError("native XLSX benchmark")
+            if len(checks.splitlines()) != 16:
+                raise RuntimeError("missing CPU series")
+            print("PASS 16 sequential workbooks in", round(time.perf_counter()-started, 3), "seconds")
         finally:
             server.terminate()
             try:

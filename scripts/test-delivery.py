@@ -77,11 +77,16 @@ def verify_xlsx(check, scheduled=False):
             res = conn.getresponse()
             assert res.status == expected, res.status
             if expected == 200:
+                assert "no-store" in res.getheader("Cache-Control", "")
+                assert res.getheader("Content-Disposition", "").startswith("attachment")
                 with zipfile.ZipFile(io.BytesIO(res.read())) as book:
                     assert book.testzip() is None
                     for name in book.namelist():
                         if name.endswith((".xml", ".rels")):
-                            ET.fromstring(book.read(name))
+                            content = book.read(name)
+                            ET.fromstring(content)
+                            assert b"pic@example.invalid" not in content
+                            assert b"62811111111" not in content
                     chart = ET.fromstring(book.read("xl/charts/chart1.xml"))
                     assert len(chart.findall(".//{*}ser")) == 3
                     assert b"sample" in book.read("xl/worksheets/sheet2.xml")
