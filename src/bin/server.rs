@@ -264,6 +264,74 @@ async fn ack(
     }
     Ok(Code::NO_CONTENT)
 }
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct BulkTarget {
+    id: i64,
+    changed: String,
+    revision: i64,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct BulkRequest {
+    request_id: String,
+    action: String,
+    note: String,
+    minutes: i32,
+    start: i64,
+    targets: Vec<BulkTarget>,
+}
+
+async fn bulk(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Json(mut payload): Json<BulkRequest>,
+) -> Result<Json<Value>> {
+    user.require(Role::Operator)?;
+    let mut ids = std::collections::HashSet::new();
+    let valid_time = if payload.action == "downtime" {
+        (1..=10080).contains(&payload.minutes) && payload.start >= 0
+    } else {
+        payload.minutes == 0 && payload.start == 0
+    };
+    payload.note = payload.note.trim().to_owned();
+    if !matches!(payload.action.as_str(), "ack" | "downtime" | "cancel")
+        || !valid_time
+        || !(1..=50).contains(&payload.targets.len())
+        || !(16..=64).contains(&payload.request_id.len())
+        || !payload.request_id.bytes().all(|b| b.is_ascii_hexdigit())
+        || payload.note.is_empty()
+        || payload.note.len() > 500
+        || payload.note.contains(char::is_control)
+    {
+        return Err(Code::BAD_REQUEST);
+    }
+    for target in &payload.targets {
+        if target.id <= 0 || target.changed.len() > 64 || !ids.insert(target.id) {
+            return Err(Code::BAD_REQUEST);
+        }
+    }
+    let body = serde_json::to_value(payload).map_err(|_| Code::BAD_REQUEST)?;
+    let sql = "SELECT apply_bulk($1,$2)";
+    let db = &a.db;
+    let row = db
+        .query_one(sql, &[&user.actor, &body])
+        .await
+        .map_err(db_err)?;
+    let result: Option<Value> = row.get(0);
+    result.map(Json).ok_or(Code::CONFLICT)
+}
+
+async fn bulk_history(State(a): Shared, Extension(user): Extension<User>) -> Result<Json<Value>> {
+    user.require(Role::Admin)?;
+    let sql = "SELECT coalesce(jsonb_agg(t ORDER BY created DESC),'[]') FROM
+        (SELECT actor,created,payload->>'action' AS action,payload->>'note' AS note,outcome
+        FROM bulk_actions ORDER BY created DESC LIMIT 100)t";
+    let row = a.db.query_one(sql, &[]).await.map_err(db_err)?;
+    Ok(Json(row.get(0)))
+}
+
 async fn health(State(a): Shared) -> Result<Code> {
     let writable: bool =
         a.db.query_one(
@@ -332,6 +400,12 @@ async fn main() {
         )
         .await
         .expect("inventory migration");
+        let revision = "INSERT INTO rustmon_migrations VALUES (20) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("bulk migration") == 1 {
+            tx.batch_execute(include_str!("../bulk.sql"))
+                .await
+                .expect("bulk schema");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -418,6 +492,7 @@ async fn main() {
         .route("/api/workers", get(management::workers))
         .route("/api/reports", get(management::reporting))
         .route("/api/dashboard", get(dashboard))
+        .route("/api/bulk", get(bulk_history).post(bulk))
         .route("/api/checks/{id}", get(detail))
         .route("/api/checks/{id}/series", get(series))
         .route("/api/checks/{id}/xlsx", get(export::download))
