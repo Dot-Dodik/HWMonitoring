@@ -27,9 +27,23 @@ async function test() {
   $("key").value = process.env.ADMIN_TOKEN;
   $("signin").requestSubmit();
   await wait(() => !$("panel").hidden);
+  const ids = Array.from(w.document.querySelectorAll("[id]"), e => e.id);
+  assert.equal(new Set(ids).size, ids.length);
+  assert.equal($("goMonitor").getAttribute("aria-current"), "page");
+  assert.equal($("summarySite").textContent, "Semua site");
+  const initial = $("summary").hidden;
+  $("toggleSummary").click();
+  assert.equal($("summary").hidden, !initial);
+  assert.equal($("toggleSummary").getAttribute("aria-expanded"), String(initial));
+  $("toggleSummary").click();
+  $("contrast").click();
+  assert.ok(w.document.body.classList.contains("contrast"));
+  $("contrast").click();
   $("scope").value = "ci";
-  $("noc").click();
+  $("goNoc").click();
   await wait(() => $("noc").getAttribute("aria-pressed") === "true");
+  assert.equal($("crumbPage").textContent, "NOC · Host");
+  assert.equal($("summarySite").textContent, "ci");
   assert.ok($("serviceTable").hidden);
   assert.ok($("cards").children.length > 0);
   $("cards").querySelector("button").click();
@@ -99,6 +113,8 @@ async function test() {
   $("modal").close();
   console.log("PASS DOM site report and inventory");
   $("showHosts").click();
+  assert.equal($("goHosts").getAttribute("aria-current"), "page");
+  assert.equal($("viewTitle").textContent, "Host management");
   await wait(() => $("hostRows").textContent.includes("collector"));
   const collector = [...$("hostRows").children].find(
     (tr) => tr.cells[0].textContent.trim() === "collector",
