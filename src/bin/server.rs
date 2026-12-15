@@ -28,6 +28,8 @@ struct App {
     pull: management::Pull,
     db: Client,
     writers: ingestion::Writers,
+    push_slots: Arc<tokio::sync::Semaphore>,
+    views: [tokio::sync::OnceCell<tokio_postgres::Statement>; 2],
     agent: String,
     admin: String,
     viewer: Option<String>,
@@ -120,12 +122,12 @@ async fn inventory_push(
 }
 
 async fn ingest(State(a): Shared, h: HeaderMap, Json(r): Json<WireReport>) -> Result<Code> {
-    store_push(&a, h, r, false).await
+    store_push(a, h, r, false).await
 }
 async fn replay(State(a): Shared, h: HeaderMap, Json(r): Json<WireReport>) -> Result<Code> {
-    store_push(&a, h, r, true).await
+    store_push(a, h, r, true).await
 }
-async fn store_push(a: &App, h: HeaderMap, r: WireReport, replay: bool) -> Result<Code> {
+async fn store_push(a: Arc<App>, h: HeaderMap, r: WireReport, replay: bool) -> Result<Code> {
     authorize(&h, &a.agent)?;
     let stamp = if let Some(v) = h.get("x-hw-sample-ms") {
         let ms = v
@@ -146,14 +148,19 @@ async fn store_push(a: &App, h: HeaderMap, r: WireReport, replay: bool) -> Resul
     } else {
         None
     };
-    management::store(
-        a,
-        r.normalize().ok_or(Code::BAD_REQUEST)?,
-        None,
-        stamp,
-        replay,
-    )
+    let report = r.normalize().ok_or(Code::BAD_REQUEST)?;
+    let permit = a
+        .push_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Code::TOO_MANY_REQUESTS)?;
+    // A disconnected HTTP client must not free a slot while its SQL is still queued.
+    tokio::spawn(async move {
+        let _permit = permit;
+        management::store(&a, report, None, stamp, replay).await
+    })
     .await
+    .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -171,11 +178,16 @@ async fn dashboard(
 ) -> Result<Json<Value>> {
     let role = user.require(Role::Viewer)?;
     let offset = i64::from(f.page) * 50;
-    let query = if f.noc {
+    let sql = if f.noc {
         include_str!("../noc.sql")
     } else {
         include_str!("../dashboard.sql")
     };
+    // Reuse the statement on its owning connection, never cache monitoring results.
+    let query = a.views[usize::from(f.noc)]
+        .get_or_try_init(|| a.db.prepare(sql))
+        .await
+        .map_err(db_err)?;
     let mut data: Value =
         a.db.query_one(query, &[&f.site, &f.status, &f.q, &offset])
             .await
@@ -432,7 +444,14 @@ async fn main() {
     let viewer = optional("VIEWER_TOKEN");
     let operator = optional("OPERATOR_TOKEN");
     assert!(viewer.is_none() || viewer != operator, "duplicate role key");
+    let limit = std::env::var("MAX_PENDING_PUSH")
+        .unwrap_or_else(|_| "64".into())
+        .parse::<usize>()
+        .expect("MAX_PENDING_PUSH must be numeric");
+    assert!((1..=1024).contains(&limit), "invalid MAX_PENDING_PUSH");
     let a = Arc::new(App {
+        push_slots: Arc::new(tokio::sync::Semaphore::new(limit)),
+        views: Default::default(),
         directory: identity::Directory::load(),
         viewer,
         operator,
