@@ -56,7 +56,16 @@ async function test() {
   $("goNoc").click();
   await wait(() => $("noc").getAttribute("aria-pressed") === "true");
   assert.equal($("crumbPage").textContent, "NOC · Host");
+  assert.equal($("nocHealth").hidden, false);
+  assert.match($("nocHealth").textContent, /INFRA .*ENDPOINT/);
+  $("light").click();
+  assert.ok(w.document.body.classList.contains("light"));
+  $("contrast").click();
+  assert.equal($("light").getAttribute("aria-pressed"), "false");
+  assert.ok(!w.document.body.classList.contains("light"));
+  $("contrast").click();
   assert.equal($("enterWall").hidden, false);
+  console.log("PASS NOC health banner and independent theme options");
   $("enterWall").click();
   assert.ok(w.document.body.classList.contains("wallboard"));
   assert.equal(w.document.activeElement, $("leaveWall"));
