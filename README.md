@@ -1,4 +1,4 @@
-# HWMonitoring · RustMon 2.6.0
+# HWMonitoring · RustMon 2.7.0
 
 ## Ekspor Excel per layanan
 
@@ -18,6 +18,33 @@ menampilkan tiga seri Excel asli. Tanpa pengukuran API mengembalikan
 Generator OOXML diadaptasi dari `crates/cmk-exporter/src/xlsx.rs`
 milik Dot-Dodik/AddOn-cmk-Rust (bff7573, MIT, lihat LICENSE-cmk-exporter).
 Sumbernya sampel dan agregat PostgreSQL dalam satu query.
+
+### Laporan terjadwal
+
+Migrasi 18 membuat tabel kosong. Administrator PostgreSQL dapat menjadwalkan
+satu laporan per pasangan layanan dan rentang. Contoh untuk CPU pada hari
+kerja pukul 08.00 WIB dengan riwayat 30 hari.
+
+```sql
+INSERT INTO report_schedule(check_id,days,zone,daily_at,weekdays)
+SELECT id,30,'WIB','08:00',true FROM checks
+WHERE site='lab' AND host='sample' AND service='CPU'
+ON CONFLICT(check_id,days) DO UPDATE SET zone=excluded.zone,
+ daily_at=excluded.daily_at,weekdays=excluded.weekdays;
+```
+
+Gunakan WIB, WITA atau WIT. Perubahan jadwal menghapus hasil lama dan
+menjadwalkan ulang. Hapus baris untuk berhenti dan menghapus file.
+Server menyimpan satu XLSX sukses terakhir per jadwal di PostgreSQL.
+Pilih rentang yang sama di detail layanan lalu tekan **Hasil terjadwal**
+atau gunakan `GET /api/checks/{id}/scheduled?days=30`. Hak akses sama
+dengan ekspor langsung. Tidak ada pengiriman keluar.
+
+Pekerja mengklaim satu jadwal selama dua menit. Jadwal yang terlewat
+dijalankan sekali dengan rentang relatif terhadap waktu pembuatan.
+Jika gagal, hasil sukses terakhir dipertahankan. Pekerja mencoba kembali
+dua kali dengan jeda lima menit lalu kembali ke jadwal harian. Periksa
+`generated_at`, `due` dan `failures` di tabel untuk melihat status.
 
 ## Cardbook
 
@@ -702,7 +729,7 @@ host, token, sertifikat privat atau kunci bersama paket.
 ### Linux
 
 Di direktori unduhan jalankan `sha256sum -c *.deb.sha256`, kemudian
-`sudo apt install ./hwmonitoring-agent-2.6.0-linux-amd64.deb`.
+`sudo apt install ./hwmonitoring-agent-2.7.0-linux-amd64.deb`.
 Paket menempatkan biner di /usr/bin dan tidak menyalakan layanan otomatis.
 Siapkan /etc/hwmonitoring/agent.env secara privat sesuai bagian agen Linux.
 Jika pernah memasang unit secara manual, periksa lokasi executable di unit

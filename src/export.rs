@@ -17,7 +17,11 @@ pub async fn download(
     Query(period): Query<Period>,
 ) -> Result<Response> {
     user.require(Role::Viewer)?;
-    let seconds: i32 = match period.days {
+    Ok(attachment(generate(&a.db, id, period.days).await?))
+}
+
+async fn generate(db: &Client, id: i64, days: i32) -> Result<Vec<u8>> {
+    let seconds: i32 = match days {
         1 => 300,
         30 => 3600,
         365 | 1825 => 86400,
@@ -25,10 +29,10 @@ pub async fn download(
     };
     let permit = EXPORTS.try_acquire().map_err(|_| Code::TOO_MANY_REQUESTS)?;
     let sql = include_str!("export.sql");
-    let rows =
-        a.db.query(sql, &[&id, &period.days, &seconds])
-            .await
-            .map_err(db_err)?;
+    let rows = db
+        .query(sql, &[&id, &days, &seconds])
+        .await
+        .map_err(db_err)?;
     if rows.is_empty() {
         return Err(Code::NOT_FOUND);
     }
@@ -38,13 +42,17 @@ pub async fn download(
     })
     .await
     .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+    Ok(bytes)
+}
+
+fn attachment(bytes: Vec<u8>) -> Response {
     let mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     let headers = [
         ("content-type", mime),
         ("content-disposition", "attachment; filename=rustmon.xlsx"),
         ("cache-control", "private, no-store"),
     ];
-    Ok((headers, bytes).into_response())
+    (headers, bytes).into_response()
 }
 
 fn workbook(data: Vec<tokio_postgres::Row>) -> Vec<u8> {
@@ -107,4 +115,53 @@ fn workbook(data: Vec<tokio_postgres::Row>) -> Vec<u8> {
         .to_vec(),
     };
     xlsx::build_xlsx_bytes(&[sheet], Some((&meta, &[chart])))
+}
+
+pub async fn latest(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Path(id): Path<i64>,
+    Query(period): Query<Period>,
+) -> Result<Response> {
+    user.require(Role::Viewer)?;
+    let sql = "SELECT workbook FROM report_schedule
+        WHERE check_id=$1 AND days=$2 AND workbook IS NOT NULL";
+    let row = a
+        .db
+        .query_opt(sql, &[&id, &period.days])
+        .await
+        .map_err(db_err)?
+        .ok_or(Code::NOT_FOUND)?;
+    Ok(attachment(row.get(0)))
+}
+
+async fn run_one(db: &Client) -> std::result::Result<bool, tokio_postgres::Error> {
+    let claim = include_str!("claim-report.sql");
+    let Some(row) = db.query_opt(claim, &[]).await? else {
+        return Ok(false);
+    };
+    let id: i64 = row.get(0);
+    let generation: i64 = row.get(3);
+    let result = generate(db, row.get(1), row.get(2)).await.ok();
+    let save = include_str!("save-report.sql");
+    db.execute(save, &[&id, &generation, &result]).await?;
+    Ok(true)
+}
+
+pub async fn schedule() {
+    loop {
+        let db = ingestion::connect().await;
+        loop {
+            match run_one(&db).await {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(e) => {
+                    db_err(e);
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
 }

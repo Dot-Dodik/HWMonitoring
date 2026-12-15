@@ -214,7 +214,7 @@ async fn main() {
         .expect("migration lock");
         if tx
             .execute(
-                "INSERT INTO rustmon_migrations VALUES (17) ON CONFLICT DO NOTHING",
+                "INSERT INTO rustmon_migrations VALUES (18) ON CONFLICT DO NOTHING",
                 &[],
             )
             .await
@@ -265,6 +265,7 @@ async fn main() {
         return management::schedule(a, name).await;
     }
     delivery::start(a.clone()).await;
+    tokio::spawn(export::schedule());
     if role == "embedded" {
         tokio::spawn(management::schedule(a.clone(), name));
     }
@@ -312,6 +313,7 @@ async fn main() {
         .route("/api/dashboard", get(dashboard))
         .route("/api/checks/{id}", get(detail))
         .route("/api/checks/{id}/xlsx", get(export::download))
+        .route("/api/checks/{id}/scheduled", get(export::latest))
         .route("/api/checks/{id}/ack", post(ack))
         .route("/api/checks/{id}/rule", post(rules::save))
         .route("/api/notifications", get(rules::list))
