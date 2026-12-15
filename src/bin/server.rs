@@ -102,6 +102,7 @@ async fn store_push(a: &App, h: HeaderMap, r: WireReport, replay: bool) -> Resul
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Filter {
+    noc: bool,
     site: String,
     status: String,
     q: String,
@@ -114,11 +115,14 @@ async fn dashboard(
 ) -> Result<Json<Value>> {
     let role = user.require(Role::Viewer)?;
     let offset = i64::from(f.page) * 50;
-    let mut data: Value =
-        a.db.query_one(
-            include_str!("../dashboard.sql"),
-            &[&f.site, &f.status, &f.q, &offset],
-        )
+    let query = if f.noc {
+        include_str!("../noc.sql")
+    } else {
+        include_str!("../dashboard.sql")
+    };
+    let mut data: Value = a
+        .db
+        .query_one(query, &[&f.site, &f.status, &f.q, &offset])
         .await
         .map_err(db_err)?
         .get(0);
