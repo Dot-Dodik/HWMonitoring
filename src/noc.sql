@@ -2,6 +2,11 @@
 -- Site totals stay independent of filters. One matching service opens detail/ACK.
 WITH scoped AS (
  SELECT c.id,c.site,c.host,c.service,c.state,c.seen,c.ack<>'' AS acked,
+   CASE WHEN lower(c.service) IN ('battery','health_battery','storage_health','health_storage')
+     THEN CASE WHEN c.state='UNKNOWN' AND c.seen<now()-interval '180 seconds'
+       THEN (SELECT s.state FROM samples s WHERE s.check_id=c.id AND s.state IN ('OK','WARN','CRIT')
+             AND s.ts>=now()-interval '24 hours' AND s.ts<=now() ORDER BY s.ts DESC LIMIT 1)
+       ELSE c.state END END AS hardware,
    CASE c.state WHEN 'CRIT' THEN 0 WHEN 'WARN' THEN 1 WHEN 'UNKNOWN' THEN 2 ELSE 3 END AS priority
  FROM checks c JOIN monitored_hosts h USING(site,host)
  WHERE h.status='enabled' AND c.decision='active' AND ($1='' OR c.site=$1)
@@ -9,6 +14,11 @@ WITH scoped AS (
  SELECT site,host,max(seen)<now()-interval '180 seconds' AS stale,
    count(*) AS total,count(*) FILTER(WHERE state='CRIT') AS crit,
    count(*) FILTER(WHERE state='WARN') AS warn,count(*) FILTER(WHERE state='UNKNOWN') AS unknowns,
+   coalesce(bool_or(hardware='CRIT'),false) AS hardware_critical,
+   coalesce(bool_or(hardware='WARN'),false) AS hardware_warning,
+   CASE WHEN lower(host) ~ '(^|[._-])(mikrotik|router|ruijie|reyee|unifi|omada|switch|firewall|server|srv|ap|sw|fw)[0-9]*([._-]|$)' THEN 'INFRA'
+        WHEN lower(host) ~ '(^|[._-])(pc|laptop|pda|desktop|notebook)[0-9]*([._-]|$)' THEN 'ENDPOINT'
+        ELSE 'UNCLASSIFIED' END AS device_class,
    min(priority) AS tier
  FROM scoped GROUP BY site,host
 ), focus AS (
@@ -25,6 +35,15 @@ WITH scoped AS (
 SELECT jsonb_build_object(
  'sites',(SELECT coalesce(jsonb_agg(DISTINCT site),'[]') FROM monitored_hosts WHERE status='enabled'),
  'hosts',(SELECT count(*) FROM devices),'stale',(SELECT count(*) FROM devices WHERE stale),
+ 'health',(SELECT jsonb_build_object(
+   'infra',count(*) FILTER(WHERE device_class='INFRA'),
+   'endpoints',count(*) FILTER(WHERE device_class='ENDPOINT'),
+   'unclassified',count(*) FILTER(WHERE device_class='UNCLASSIFIED'),
+   'infra_critical',count(*) FILTER(WHERE device_class='INFRA' AND crit>0),
+   'infra_stale',count(*) FILTER(WHERE device_class='INFRA' AND stale),
+   'hardware_critical',count(*) FILTER(WHERE hardware_critical),
+   'hardware_warning',count(*) FILTER(WHERE hardware_warning AND NOT hardware_critical)
+ ) FROM devices),
  'services',(SELECT count(*) FROM scoped),
  'states',(SELECT coalesce(jsonb_object_agg(state,n),'{}') FROM (SELECT state,count(*) n FROM scoped GROUP BY state) a),
  'matches',(SELECT count(*) FROM cards),
