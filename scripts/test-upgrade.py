@@ -114,6 +114,38 @@ def verify(port, token, admin, sql, server, revision):
     print("PASS legacy data, ACK, rule, alias and v1/v2 ingestion")
 
 
+def dashboard_baseline(port, token, admin, sql, server):
+    """Synthetic distribution only. Stale data does not imply a host is down."""
+    from time import perf_counter
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host)
+        SELECT 'fixture','node-'||n FROM generate_series(1,68) AS n;
+        INSERT INTO checks(site,host,service,value,state,seen)
+        SELECT 'fixture','node-'||h,'service-'||n,n,
+          CASE WHEN n<=1339 THEN 'OK' WHEN n<=1407 THEN 'WARN'
+               WHEN n<=1505 THEN 'CRIT' ELSE 'UNKNOWN' END,
+          CASE WHEN h<=24 THEN now() ELSE now()-interval '10 minutes' END
+        FROM (SELECT n,1+(n-1)%68 AS h FROM generate_series(1,1515) AS n) AS fixture;
+        COMMIT;""")
+    expected = dict(OK=1339, WARN=68, CRIT=98, UNKNOWN=10)
+    for query, count in [("", 1515), ("PROBLEM", 176), *expected.items()]:
+        timings = []
+        for _ in range(20):
+            start = perf_counter()
+            with closing(HTTPConnection(LOCAL, port, timeout=8)) as conn:
+                conn.request("GET", "/api/dashboard?site=fixture&status=" + query,
+                             headers={"Authorization": "Bearer " + admin})
+                response = conn.getresponse()
+                if response.status != 200:
+                    raise RuntimeError(f"dashboard returned {response.status}")
+                data = json.load(response)
+            timings.append(1000 * (perf_counter() - start))
+            if (data["hosts"], data["stale"], data["services"], data["states"],
+                data["matches"], len(data["rows"])) != (68, 44, 1515, expected, count, min(50, count)):
+                raise RuntimeError(f"unexpected dashboard totals for {query}")
+        print(f"PASS dashboard {query or 'ALL'} n=20 p95={sorted(timings)[18]:.2f}ms")
+
+
 if __name__ == "__main__":
     for name, commit, revision in BASELINES:
         with tempfile.TemporaryDirectory() as directory:
@@ -123,4 +155,5 @@ if __name__ == "__main__":
                 prepare=lambda sql, base=commit, rev=revision: seed(sql, base, rev),
                 starts=2, verify_restore=verify_restore if revision == 15 else None)
         print(f"PASS upgrade baseline {name}")
-
+    with tempfile.TemporaryDirectory() as folder:
+        run(Path(folder), dashboard_baseline)
