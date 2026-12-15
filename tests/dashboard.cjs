@@ -28,6 +28,15 @@ async function test() {
   $("signin").requestSubmit();
   await wait(() => !$("panel").hidden);
   $("scope").value = "ci";
+  $("noc").click();
+  await wait(() => $("noc").getAttribute("aria-pressed") === "true");
+  assert.ok($("serviceTable").hidden);
+  assert.ok($("cards").children.length > 0);
+  $("cards").querySelector("button").click();
+  await wait(() => $("modal").open);
+  $("modal").close();
+  $("noc").click();
+  await wait(() => !$("serviceTable").hidden);
   $("problems").click();
   await wait(() => $("problems").getAttribute("aria-pressed") === "true");
   assert.equal($("status").value, "PROBLEM");
