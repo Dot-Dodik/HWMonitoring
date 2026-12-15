@@ -25,11 +25,10 @@ pub async fn download(
     };
     let permit = EXPORTS.try_acquire().map_err(|_| Code::TOO_MANY_REQUESTS)?;
     let sql = include_str!("export.sql");
-    let rows = a
-        .db
-        .query(sql, &[&id, &period.days, &seconds])
-        .await
-        .map_err(db_err)?;
+    let rows =
+        a.db.query(sql, &[&id, &period.days, &seconds])
+            .await
+            .map_err(db_err)?;
     if rows.is_empty() {
         return Err(Code::NOT_FOUND);
     }

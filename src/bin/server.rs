@@ -44,10 +44,10 @@ enum Role {
 mod delivery;
 #[path = "../export.rs"]
 mod export;
-#[path = "../xlsx.rs"]
-mod xlsx;
 #[path = "../identity.rs"]
 mod identity;
+#[path = "../xlsx.rs"]
+mod xlsx;
 use axum::Extension;
 use identity::User;
 
