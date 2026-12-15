@@ -1,4 +1,18 @@
-# HWMonitoring · RustMon 2.0.1
+# HWMonitoring · RustMon 2.1.0
+
+## NOC Command Center
+
+Pilih **NOC** pada dashboard untuk menampilkan hingga 50 host per halaman.
+Mode ini mengadaptasi kartu dan prioritas layanan dari
+[cmk-noc milik Dot-Dodik](https://github.com/Dot-Dodik/AddOn-cmk-Rust/tree/bff757373063695896d2898912069d0daee52b55/crates/cmk-noc)
+(MIT). Data berasal dari PostgreSQL lokal melalui `GET /api/dashboard?noc=true`.
+Tidak ada koneksi ke Checkmk atau port tambahan.
+
+Host dengan data lebih lama dari 180 detik tampil dahulu, kemudian prioritas
+CRIT, WARN, UNKNOWN, OK. Filter memilih layanan yang dibuka saat kartu diklik.
+Jumlah layanan dan status kartu tetap mencakup semua layanan aktif host.
+Viewer dapat membaca detail. Operator dan Admin juga dapat melakukan ACK.
+Klik NOC lagi untuk kembali ke daftar layanan.
 
 Monitoring untuk lab privat dengan agen Linux, Windows dan Android. Gunakan direktori yang berisi compose.yaml sebagai root proyek. Implementasi independen ini belum setara Checkmk Enterprise.
 
@@ -600,7 +614,7 @@ host, token, sertifikat privat atau kunci bersama paket.
 ### Linux
 
 Di direktori unduhan jalankan `sha256sum -c *.deb.sha256`, kemudian
-`sudo apt install ./hwmonitoring-agent-2.0.1-linux-amd64.deb`.
+`sudo apt install ./hwmonitoring-agent-2.1.0-linux-amd64.deb`.
 Paket menempatkan biner di /usr/bin dan tidak menyalakan layanan otomatis.
 Siapkan /etc/hwmonitoring/agent.env secara privat sesuai bagian agen Linux.
 Jika pernah memasang unit secara manual, periksa lokasi executable di unit
