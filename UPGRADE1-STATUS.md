@@ -1,4 +1,4 @@
-# Upgrade 1 · Catatan serah terima v3.0–v3.7
+# Upgrade 1 · Catatan serah terima v3.0–v3.9
 
 Cabang [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) masih kandidat. Checkmk Ultimate menjadi acuan fitur. Target jangka panjang adalah 10.000 host pada satu server. Seluruh pengujian dilakukan di lab tanpa perubahan ke OMV produksi. Jangan menjalankan benchmark di sana.
 
@@ -19,7 +19,23 @@ Skema 19 menambahkan tabel host_inventory setelah migrasi 18. Satu snapshot terb
 
 Customize → Tampilan tersimpan menyimpan hingga 30 kombinasi site, status, pencarian dan mode Services/NOC pada browser yang sama. Nama akun LDAP atau peran token menentukan ruang penyimpanan lokal. Pengguna dengan peran token sama di profil browser yang sama berbagi filter. Tidak ada token yang disimpan. Hapus filter dari dialog bila memakai mesin bersama.
 
-CSV halaman memuat hanya baris hasil terakhir yang tampil, maksimal 50 baris. Laporan site dan ekspor seluruh inventaris tetap terpisah. Belum ada sinkronisasi lintas browser atau pembatasan site per pengguna. Uji hak akses Viewer, Operator dan Admin sebelum menambah cakupan laporan. Tahap selanjutnya v3.8 mencakup pratinjau pilihan, ACK dan downtime massal dengan audit dan pencegahan duplikasi. Periksa CI terbaru sebelum melanjutkan.
+CSV halaman memuat hanya baris hasil terakhir yang tampil, maksimal 50 baris. Laporan site dan ekspor seluruh inventaris tetap terpisah. Belum ada sinkronisasi lintas browser atau pembatasan site per pengguna. Uji hak akses Viewer, Operator dan Admin sebelum menambah cakupan laporan. Periksa CI terbaru sebelum melanjutkan.
+
+## Aksi massal v3.8
+
+Skema 20 menambahkan src/bulk.sql. Uji migrasi di lab setelah skema 19. Jangan menggabungkan cabang atau menerapkan perubahan ke produksi.
+
+- Operator atau Admin memilih maksimal 50 layanan pada halaman aktif, menentukan aksi dan alasan, meninjau daftar lalu mengonfirmasi. Pilihan tidak mencakup seluruh halaman hasil. Viewer tidak boleh melakukan aksi.
+- ACK melewati layanan OK atau yang sudah diakui. Downtime dimulai sekarang atau pada waktu lokal pilihan sampai setahun ke depan, selama 1 menit sampai 7 hari. Satu layanan hanya dapat memiliki satu jadwal aktif atau mendatang. Batalkan jadwal sebelum menggantinya.
+- Downtime menahan pembuatan notifikasi baru selama interval. Tidak ada pengiriman ulang otomatis saat interval berakhir. Antrean yang sudah ada, evaluasi status, histori dan SLA tetap berjalan. Jadwal tidak berlaku untuk seluruh host secara otomatis.
+- POST /api/bulk menerapkan perubahan dengan pemeriksaan versi per layanan. Setiap hasil menyebut ID layanan dan status tindakan. Kunci permintaan yang sama per pelaku dengan muatan identik mengembalikan hasil lama. Konflik isi ditolak. Gunakan tombol yang sama untuk mencoba kembali jika koneksi terputus.
+- Admin dapat membuka Setup → Riwayat aksi massal untuk melihat 100 aksi terakhir. Tabel bulk_actions menyimpan muatan dan hasil. Jangan menaruh informasi rahasia dalam alasan. Retensi audit dan kebijakan pembersihan kunci permintaan masih perlu ditentukan.
+
+## Optimasi v3.9 dan pekerjaan berikutnya
+
+Kueri dashboard hanya membawa kolom filter sebelum paginasi dan memuat detail untuk maksimal 50 baris. Uji regresi meliputi halaman kedua, site kosong, pencarian tanpa membedakan kapitalisasi, filter ACK dan data downtime. Periksa job isolated-benchmark untuk angka aktual. Perbandingan antar-runner hanya indikatif.
+
+Berikutnya ukur kueri bersamaan dengan ingest, penggunaan memori dan disk, serta waktu pemulihan antrean saat database melambat. Uji cache hanya jika ada manfaat terukur dan buktikan invalidasi ketika status berubah. Lanjutkan v4 dengan simulasi 1.000 host dan uji alur operator. Target 10.000 host selama 24 jam tetap belum dibuktikan.
 
 ## Navigasi v3.2
 
