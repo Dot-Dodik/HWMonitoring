@@ -214,8 +214,10 @@ def setup_check(port, admin, sql):
                          None if body is None else json.dumps(body),
                          {"Authorization": "Bearer " + admin, "Content-Type": "application/json"})
             response = conn.getresponse()
-            assert response.status == code, (path, response.status, response.read())
-            if code == 200:
+            if code is None and response.status == 409:
+                return None
+            assert response.status == (code or 200), (path, response.status, response.read())
+            if response.status == 200:
                 return json.load(response)
 
     def config(index):
@@ -253,6 +255,37 @@ def setup_check(port, admin, sql):
     call(service, decision, 204)
     call(service, decision, 409)
     call(service, dict(decision, previous="ignored", decision="active"), 204)
+    # Lab only. Simulate a competing administrator before the second batch.
+    batches = [[dict(config(i), alias="pilot", status="enabled") for i in (n, n+1)]
+               for n in (4, 6, 8)]
+    call("hosts", dict(batches[1][1], alias="concurrent"))
+    undo = []
+    recipe = dict(revision=2, interval=30, plugins=["queue"])
+    for batch in batches:
+        applied = call(endpoint, batch, code=None)
+        if applied is None:
+            break
+        assert sorted(row["id"] for row in applied) == sorted(item["id"] for item in batch)
+        for item in batch:
+            path = "hosts/" + str(item["id"])
+            old = call(path + "/history")[0]
+            undo.append(dict(item, alias=old["alias"], mode=old["mode"],
+                             status=old["status"], revision=old["revision"] + 1))
+            call(path + "/profile", dict(recipe, plugins=["queue", "queue"]), 400)
+            assert call(path + "/profile", recipe) == dict(
+                recipe, version=1, site="fixture", host=item["host"], mode="push")
+    assert len(undo) == 2
+    assert len(call(endpoint, undo)) == 2
+    for item in undo:
+        path = "hosts/" + str(item["id"])
+        call(path + "/profile", recipe, 409)
+        current = call(path)["host"]
+        assert current["revision"] == 3
+        assert all(current[key] == item[key] for key in ("alias", "mode", "status"))
+    assert call("hosts/" + str(batches[1][1]["id"]))["host"]["alias"] == "concurrent"
+    for item in [batches[1][0], *batches[2]]:
+        assert call("hosts/" + str(item["id"]) + "/history") == []
+    print("PASS profile batches stop on conflict and restore pilot settings")
     print("PASS grouped activation, stale rollback, 20 revisions and discovery conflicts")
 
 
