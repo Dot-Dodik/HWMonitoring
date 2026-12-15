@@ -183,22 +183,30 @@ CREATE UNIQUE INDEX IF NOT EXISTS contact_digest
  WHERE digest_at IS NOT NULL AND attempts=0;
 CREATE INDEX IF NOT EXISTS notification_check_id ON notifications(check_id,id DESC);
 
-CREATE OR REPLACE FUNCTION queue_contacts() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION queue_contacts() RETURNS trigger LANGUAGE plpgsql SET jit=off AS $$
+DECLARE
+ book host_cardbook%ROWTYPE;
+ channels_enabled text[];
 BEGIN
+ SELECT enabled INTO channels_enabled FROM delivery_channels WHERE singleton;
+ IF coalesce(cardinality(channels_enabled),0)=0 THEN RETURN NEW; END IF;
+ SELECT b.* INTO book FROM checks c JOIN monitored_hosts h USING(site,host)
+ JOIN host_cardbook b ON b.host_id=h.id
+ WHERE c.id=NEW.check_id AND h.status='enabled';
+ IF NOT FOUND OR book.contacts='{}'::jsonb THEN RETURN NEW; END IF;
+
  -- Choose the earliest eligible role when several roles share a destination.
  WITH targets AS (
-   SELECT b.host_id,b.revision,k,p.key AS person,
+   SELECT book.host_id AS host_id,book.revision AS revision,k,p.key AS person,
      CASE WHEN k='whatsapp' THEN ltrim(p.value->>k,'+') ELSE p.value->>k END AS dest,
      coalesce(r.delay_minutes,0)>0 AS delayed, r.daily_at IS NOT NULL AS daily,
      contact_slot(NEW.ts+make_interval(mins=>coalesce(r.delay_minutes,0)),
                   r.zone,r.daily_at,r.weekdays) AS slot,
      coalesce(r.cooldown_minutes,0) AS cooldown
-   FROM checks c JOIN monitored_hosts h USING(site,host)
-   JOIN host_cardbook b ON b.host_id=h.id
-   CROSS JOIN delivery_channels d CROSS JOIN LATERAL unnest(d.enabled) AS channels(k)
-   CROSS JOIN LATERAL jsonb_each(b.contacts) p
+   FROM unnest(channels_enabled) AS channels(k)
+   CROSS JOIN jsonb_each(book.contacts) p
    LEFT JOIN contact_policy r ON r.person=p.key
-   WHERE c.id=NEW.check_id AND h.status='enabled' AND p.value->>k <> ''
+   WHERE p.value->>k <> ''
      AND (NEW.state<>'OK' OR coalesce(r.delay_minutes,0)=0)
  ), chosen AS (
    SELECT DISTINCT ON (k,dest) * FROM targets ORDER BY k,dest,slot,delayed,person
