@@ -87,7 +87,7 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18)") != "2":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19)") != "3":
         raise RuntimeError("missing migrations")
     if revision == 15:
         verify_export(request("checks/1/xlsx?days=1", admin))
@@ -114,6 +114,40 @@ def verify(port, token, admin, sql, server, revision):
     print("PASS legacy data, ACK, rule, alias and v1/v2 ingestion")
 
 
+def inventory_check(port, token, admin, sql):
+    def call(body=None, key=token, status=204):
+        path = "/api/inventory" if body else "/api/hosts/" + host_id
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("POST" if body else "GET", path, json.dumps(body) if body else None,
+                         {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+            res = conn.getresponse()
+            assert res.status == status, (path, status, res.status)
+            if status == 200:
+                return json.load(res)["inventory"]
+
+    host_id = sql("SELECT id FROM monitored_hosts WHERE site='fixture' AND host='node-1'")
+    assert call(None, admin, 200) is None
+    packages = [[f"sample-{n}", "1.0"] for n in range(1200)]
+    report = dict(site="fixture", host="node-1", cpu="Lab CPU", memory_kib=8388608,
+                  os="Linux", packages=packages)
+    call(report, "invalid", 401)
+    call(dict(report, site="other"), status=404)
+    call(dict(report, memory_kib=-1), status=422)
+    call(dict(report, packages=[["pkg", ""]]), status=422)
+    call(report)
+    inv = call(None, admin, 200)
+    assert not inv["stale"] and inv["data"]["packages"] == packages
+    sql("UPDATE host_inventory SET received_at=now()-interval '49 hours'")
+    assert call(None, admin, 200)["stale"]
+    call(dict(report, packages=[], model="Lab workstation"))
+    updated = call(None, admin, 200)
+    assert updated["data"]["packages"] == [] and not updated["stale"]
+    assert updated["data"]["model"] == "Lab workstation"
+    assert sql("SELECT count(*) FROM host_inventory") == "1"
+    assert sql("SELECT count(*) FROM checks") == "1515"
+    print("PASS inventory validation, isolation, replacement and freshness")
+
+
 def dashboard_baseline(port, token, admin, sql, server):
     """Synthetic distribution only. Stale data does not imply a host is down."""
     from time import perf_counter
@@ -127,6 +161,7 @@ def dashboard_baseline(port, token, admin, sql, server):
           CASE WHEN h<=24 THEN now() ELSE now()-interval '10 minutes' END
         FROM (SELECT n,1+(n-1)%68 AS h FROM generate_series(1,1515) AS n) AS fixture;
         COMMIT;""")
+    inventory_check(port, token, admin, sql)
     expected = dict(OK=1339, WARN=68, CRIT=98, UNKNOWN=10)
     for query, count in [("", 1515), ("PROBLEM", 176), *expected.items()]:
         timings = []
