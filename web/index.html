@@ -499,6 +499,15 @@
     body.contrast :is(button,input,select,td) { border-color:var(--line) }
     #panel:not([hidden]) { display:grid; grid-template-columns:minmax(0,1fr); gap:12px }
     #workspace { min-width:0 }
+    body.wallboard main:has(#panel:not([hidden])) { padding:12px; max-width:none }
+    body.wallboard #panel:not([hidden]) { grid-template-columns:minmax(0,1fr) }
+    body.wallboard #rail, body.wallboard #summary, body.wallboard #crumbs,
+    body.wallboard #workspace > header, body.wallboard #monitor > .row,
+    body.wallboard #rings { display:none }
+    body.wallboard #cards button { font-size:1.1rem }
+    #wallBar:not([hidden]) { display:flex; gap:12px; flex-wrap:wrap; align-items:center;
+      background:var(--panel); padding:12px; border-bottom:2px solid var(--green) }
+    #wallScope { overflow-wrap:anywhere; flex:1; min-width:120px }
     #rail { overflow:auto }
     #rail button { min-height:52px; font-weight:bold }
     #rail button:first-child { font-size:17px; letter-spacing:1px }
@@ -679,12 +688,17 @@
         </article>
       </section>
       <section id="monitor">
+        <div id="wallBar" hidden>
+          <strong>NOC</strong><span id="wallScope"></span><span id="wallTime"></span>
+          <button id="leaveWall">Keluar Wallboard · Esc</button>
+        </div>
         <div class="row">
           <select id="scope" aria-label="Site">
             <option value="">All sites</option>
           </select>
           <button id="problems" aria-pressed="false">Masalah</button>
           <button id="noc" aria-pressed="false">NOC</button>
+          <button id="enterWall" hidden aria-controls="wallBar">Wallboard</button>
           <select id="status" aria-label="Status">
             <option value="">All services</option>
             <option>PROBLEM</option>
@@ -844,6 +858,18 @@
     }
     // Adapted from Dot-Dodik/AddOn-cmk-Rust cmk-noc (MIT, bff7573).
     let nocMode = false;
+    function wallboard(open) {
+      if (open && (!nocMode || $("monitor").hidden || $("cards").hidden)) return;
+      if (open === document.body.classList.contains("wallboard")) return;
+      document.body.classList.toggle("wallboard", open);
+      $("wallBar").hidden = !open;
+      (open ? $("leaveWall") : $("enterWall")).focus();
+    }
+    $("enterWall").onclick = () => wallboard(true);
+    $("leaveWall").onclick = () => wallboard(false);
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape" && !document.querySelector("dialog[open]")) wallboard(false);
+    });
     function hostCard(c) {
       const health = c.crit ? "CRIT" : c.warn ? "WARN" : c.unknowns ? "UNKNOWN" : "OK";
       return `<button type="button" data-i="${Number(c.id)}">
@@ -1131,6 +1157,11 @@
         $("next").disabled = (page + 1) * 50 >= r.matches;
         $("empty").hidden = r.rows.length > 0;
         $("noc").setAttribute("aria-pressed", String(nocMode));
+        $("enterWall").hidden = !nocMode;
+        if (!nocMode) wallboard(false);
+        $("wallScope").textContent = [site || "Semua site", $("status").value || "Semua status",
+          $("q").value, "Halaman " + (page + 1)].filter(Boolean).join(" · ");
+        $("wallTime").textContent = $("stamp").textContent;
         $("summarySite").textContent = site || "Semua site";
         $("summaryHosts").textContent = (r.hosts - r.stale) + " / " + r.hosts;
         $("summaryProblems").textContent = String(r.services - (r.states.OK || 0));
@@ -1677,6 +1708,7 @@
       }
     }
     function showHosts(on, matrix = false) {
+      wallboard(false);
       matrixMode = on && matrix;
       $("hostMatrix").hidden = !matrixMode;
       $("hostAdminTable").hidden = matrixMode;
