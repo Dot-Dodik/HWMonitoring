@@ -1685,29 +1685,76 @@
  <div class="hostFields"><label>Mode<select id="mode"><option value="push">Push</option><option value="pull">Pull</option><option value="hybrid">Hybrid</option></select></label>
  <label>Status<select id="managedStatus"><option value="enabled">Enabled</option><option value="paused">Paused</option><option value="archived">Archived</option></select></label></div>
  <p class="muted">Gunakan mode yang sama di agen. Pull memerlukan target terdaftar di server. Pause dan arsip menghentikan monitoring tanpa menghapus riwayat.</p>
- <button class="green">Save host</button></form>`);
+ <button class="green">Tinjau perubahan</button></form>
+ <section id="hostPreview" hidden>
+ <h3>Pratinjau perubahan</h3>
+ <p id="hostTarget"></p>
+ <div class="scroll"><table><thead><tr><th>Pengaturan</th><th>Sebelum</th><th>Sesudah</th></tr></thead>
+ <tbody id="hostDiff"></tbody></table></div>
+ <p id="hostImpact"></p>
+ <div class="row"><button id="reviseHost">Kembali</button>
+ <button id="discardHost">Batalkan</button>
+ <button id="applyHost" class="green">Terapkan perubahan</button></div>
+ </section>`);
       $("siteName").value = h.site;
       $("hostName").value = h.host;
       $("siteName").readOnly = $("hostName").readOnly = !!h.id;
       $("alias").value = h.alias;
       $("mode").value = h.mode;
       $("managedStatus").value = h.status;
-      $("hostForm").onsubmit = async (e) => {
+      const form = $("hostForm"), preview = $("hostPreview"), error = $("hostError");
+      const revise = $("reviseHost"), discard = $("discardHost"), apply = $("applyHost");
+      let draft = null;
+      revise.onclick = () => {
+        draft = null;
+        preview.hidden = true;
+        form.hidden = false;
+        error.textContent = "";
+        $("alias").focus();
+      };
+      discard.onclick = () => {
+        draft = null;
+        $("modal").close();
+      };
+      form.onsubmit = e => {
         e.preventDefault();
+        if (form.hidden) return;
+        draft = {
+          id: h.id, revision: h.revision, site: $("siteName").value.trim(),
+          host: $("hostName").value.trim(), alias: $("alias").value.trim(),
+          mode: $("mode").value, status: $("managedStatus").value,
+        };
+        const fields = [["alias","Alias"],["mode","Mode"],["status","Status"]]
+          .filter(([key]) => !h.id || h[key] !== draft[key]);
+        if (!fields.length) {
+          error.textContent = "Tidak ada perubahan.";
+          return;
+        }
+        error.textContent = "";
+        $("hostTarget").textContent = draft.site + " / " + draft.host +
+          (h.id ? " · revisi " + h.revision : " · host baru");
+        $("hostDiff").innerHTML = fields.map(([key,label]) =>
+          "<tr><td>" + label + "</td><td>" + esc(h.id ? h[key] || "—" : "—") +
+          "</td><td>" + esc(draft[key] || "—") + "</td></tr>").join("");
+        $("hostImpact").textContent = draft.status !== "enabled"
+          ? "Pemantauan dinonaktifkan. Riwayat tetap disimpan."
+          : draft.mode === "push" ? "Pemantauan aktif. Server menunggu laporan agen."
+          : "Pemantauan aktif. Pastikan target pull terdaftar dan mode agen sesuai.";
+        form.hidden = true;
+        preview.hidden = false;
+        revise.focus();
+      };
+      apply.onclick = async () => {
+        if (!draft || apply.disabled) return;
+        apply.disabled = revise.disabled = discard.disabled = true;
         try {
-          const row = await api("hosts", {
-            id: h.id,
-            revision: h.revision,
-            site: $("siteName").value.trim(),
-            host: $("hostName").value.trim(),
-            alias: $("alias").value.trim(),
-            mode: $("mode").value,
-            status: $("managedStatus").value,
-          });
-          await hosts();
-          await discover(row.id);
+          const row = await api("hosts", draft);
+          draft = null;
+          if (!$("hostView").hidden) await hosts();
+          if (preview.isConnected && $("modal").open) await discover(row.id);
         } catch (err) {
-          hostError(err);
+          error.textContent = err.message;
+          apply.disabled = revise.disabled = discard.disabled = false;
         }
       };
     }
