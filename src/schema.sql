@@ -138,3 +138,27 @@ CREATE TABLE IF NOT EXISTS host_cardbook(
  host_id bigint PRIMARY KEY REFERENCES monitored_hosts(id) ON DELETE CASCADE,
  revision bigint NOT NULL DEFAULT 1,
  contacts jsonb NOT NULL CHECK(jsonb_typeof(contacts)='object'));
+
+CREATE TABLE IF NOT EXISTS delivery_channels(
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), enabled text[] NOT NULL);
+CREATE TABLE IF NOT EXISTS contact_queue(
+ id bigserial PRIMARY KEY, notification bigint NOT NULL REFERENCES notifications ON DELETE CASCADE,
+ host_id bigint NOT NULL REFERENCES host_cardbook ON DELETE CASCADE,
+ revision bigint NOT NULL, channel text NOT NULL, person text NOT NULL,
+ attempts integer NOT NULL DEFAULT 0, due timestamptz DEFAULT now(), delivered timestamptz,
+ UNIQUE(notification,channel,person));
+CREATE INDEX IF NOT EXISTS contact_due ON contact_queue(channel,due,id) WHERE due IS NOT NULL;
+CREATE OR REPLACE FUNCTION queue_contacts() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ INSERT INTO contact_queue(notification,host_id,revision,channel,person)
+ SELECT NEW.id,b.host_id,b.revision,k,min(p.key)
+ FROM checks c JOIN monitored_hosts h USING(site,host)
+ JOIN host_cardbook b ON b.host_id=h.id
+ CROSS JOIN delivery_channels d CROSS JOIN LATERAL unnest(d.enabled) AS channels(k)
+ CROSS JOIN LATERAL jsonb_each(b.contacts) p
+ WHERE c.id=NEW.check_id AND h.status='enabled' AND p.value->>k <> ''
+ GROUP BY b.host_id,b.revision,k,CASE WHEN k='whatsapp' THEN ltrim(p.value->>k,'+') ELSE p.value->>k END;
+ RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS notify_contacts ON notifications;
+CREATE TRIGGER notify_contacts AFTER INSERT ON notifications FOR EACH ROW EXECUTE FUNCTION queue_contacts();

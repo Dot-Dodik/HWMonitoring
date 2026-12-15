@@ -350,6 +350,11 @@ fn valid_person(person: &Value) -> bool {
                                 })
                         }))
             }
+            "telegram_chat_id" => {
+                s.is_empty()
+                    || s.parse::<i64>()
+                        .is_ok_and(|id| id != 0 && id.to_string() == s)
+            }
             "whatsapp" => {
                 let digits = s.strip_prefix('+').unwrap_or(s);
                 s.is_empty()

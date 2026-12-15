@@ -1,10 +1,25 @@
-# HWMonitoring · RustMon 2.2.0
+# HWMonitoring · RustMon 2.3.0
 
 ## Cardbook
 
 Buka Hosts → detail host → Cardbook. Operator dan Admin dapat membaca
 kontak PIC, IT Ops dan atasan. Hanya Admin dapat mengganti profil.
-Nomor WhatsApp memakai kode negara. Tidak ada pengiriman pesan.
+Nomor WhatsApp memakai kode negara. Kanal baru nonaktif secara default.
+Adaptasi notifier Dot-Dodik/AddOn-cmk-Rust (MIT, bff7573). Untuk setiap
+transisi baru pada host aktif, semua peran menerima pesan sesuai kontak.
+Gunakan konfigurasi yang sama pada semua replika. Simpan URL di luar Git.
+
+- WHATSAPP_URL menerima POST HTTPS JSON phone dan message.
+- TELEGRAM_URL adalah URL HTTPS Bot API lengkap hingga /sendMessage
+  dengan chat_id numerik dari telegram_chat_id dan text.
+- SMTP_URL memakai smtps://host:465 untuk relay tepercaya tanpa login.
+  Isi SMTP_FROM dengan alamat pengirim. HTTP dan SMTP tanpa TLS hanya
+  untuk mock 127.0.0.1.
+
+Antrean contact_queue memisahkan tiap tujuan unik per kanal, dengan
+lease 30 detik dan maksimal lima percobaan. Perubahan revisi Cardbook
+membatalkan pekerjaan lama saat diklaim. Pengiriman dapat berulang jika
+proses mati setelah tujuan menerima pesan. Webhook lama tetap independen.
 Model peran mengadaptasi HostContactProfile dari Dot-Dodik/AddOn-cmk-Rust
 (MIT, bff7573). Data berada pada tabel host_cardbook, terpisah dari inventaris.
 GET dan POST /api/hosts/{id}/contacts menggunakan revision dan contacts.
@@ -625,7 +640,7 @@ host, token, sertifikat privat atau kunci bersama paket.
 ### Linux
 
 Di direktori unduhan jalankan `sha256sum -c *.deb.sha256`, kemudian
-`sudo apt install ./hwmonitoring-agent-2.2.0-linux-amd64.deb`.
+`sudo apt install ./hwmonitoring-agent-2.3.0-linux-amd64.deb`.
 Paket menempatkan biner di /usr/bin dan tidak menyalakan layanan otomatis.
 Siapkan /etc/hwmonitoring/agent.env secara privat sesuai bagian agen Linux.
 Jika pernah memasang unit secara manual, periksa lokasi executable di unit

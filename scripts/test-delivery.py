@@ -8,14 +8,41 @@ import secrets
 import subprocess as sp
 import tempfile
 import threading
+import socketserver
 import time
 
 received = []
+contacts = []
+mail = []
+
+
+class Relay(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.connection.settimeout(5)
+        self.wfile.write(b"220 localhost ready\r\n")
+        for line in self.rfile:
+            if line.startswith(b"QUIT"):
+                self.wfile.write(b"221 Bye\r\n")
+                break
+            if line.startswith(b"DATA"):
+                self.wfile.write(b"354 Continue\r\n")
+                body = []
+                for part in self.rfile:
+                    if part == b".\r\n":
+                        break
+                    body.append(part)
+                mail.append(b"".join(body))
+            self.wfile.write(b"250 OK\r\n")
 
 
 class Receiver(BaseHTTPRequestHandler):
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path != "/events":
+            contacts.append((self.path, self.headers["Idempotency-Key"], data))
+            self.send_response(503 if self.path == "/wa" and sum(x[0] == "/wa" for x in contacts) == 1 else 200)
+            self.end_headers()
+            return
         received.append((self.headers["Idempotency-Key"], data))
         self.send_response(503 if len(received) == 1 else 204)
         self.end_headers()
@@ -48,6 +75,8 @@ def wait(predicate):
 
 
 with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Receiver) as mock:
+    relay = socketserver.TCPServer(("127.0.0.1", 0), Relay)
+    threading.Thread(target=relay.serve_forever, daemon=True).start()
     threading.Thread(target=mock.serve_forever, daemon=True).start()
     db = Path(tmp) / "db"
     sp.run(["initdb", "-D", db, "-A", "trust", "-U", "postgres"], check=True, stdout=sp.DEVNULL)
@@ -55,6 +84,10 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Receiver
     sp.run(ctl + ["-l", Path(tmp) / "log", "-o", "-p 55647 -k '' -h 127.0.0.1", "start"], check=True)
     try:
         env = dict(PATH=os.environ["PATH"], WEBHOOK_ID="lab",
+                   WHATSAPP_URL=f"http://127.0.0.1:{mock.server_port}/wa",
+                   TELEGRAM_URL=f"http://127.0.0.1:{mock.server_port}/tg",
+                   SMTP_URL=f"smtp://127.0.0.1:{relay.server_address[1]}",
+                   SMTP_FROM="alerts@example.invalid",
                    WEBHOOK_URL=f"http://127.0.0.1:{mock.server_port}/events",
                    ADMIN_TOKEN=secrets.token_hex(24), AGENT_TOKEN=secrets.token_hex(24),
                    DATABASE_URL="postgresql://postgres@127.0.0.1:55647/postgres",
@@ -71,7 +104,19 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Receiver
                         assert api("delivery")["pending"] == 1
                     else:
                         wait(lambda: api("delivery")["sent"] == 1)
+                        def sql(query):
+                            return sp.check_output(["psql", env["DATABASE_URL"], "-XAt", "-v", "ON_ERROR_STOP=1", "-c", query], text=True).strip()
+                        sql("""INSERT INTO host_cardbook(host_id,contacts)
+                            SELECT id,'{"pic":{"whatsapp":"+62811111111","email":"pic@example.invalid"},
+                             "it_ops":{"telegram_chat_id":"-123"},
+                             "supervisor":{"whatsapp":"62811111111","telegram_chat_id":"456"}}'
+                            FROM monitored_hosts WHERE site='lab' AND host='sample'""")
                         api("ingest", dict(critical, cpu=10))
+                        wait(lambda: sql("SELECT count(delivered) FROM contact_queue") == "4")
+                        assert len(mail) == 1 and b"To: pic@example.invalid" in mail[0]
+                        wa = [x for x in contacts if x[0] == "/wa"]
+                        assert len(wa) == 2 and wa[0] == wa[1] and "OK" in wa[0][2]["message"]
+                        assert sorted(x[2]["chat_id"] for x in contacts if x[0] == "/tg") == ["-123", "456"]
                         wait(lambda: api("delivery")["sent"] == 2)
                         assert api("delivery") == dict(channel="lab", sent=2, pending=0, failed=0)
                 finally:
@@ -84,3 +129,5 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Receiver
     finally:
         sp.run(ctl + ["-m", "fast", "stop"], check=True)
         mock.shutdown()
+        relay.shutdown()
+        relay.server_close()
