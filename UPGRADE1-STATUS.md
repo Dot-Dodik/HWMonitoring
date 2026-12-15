@@ -1,4 +1,4 @@
-# Upgrade 1 · Catatan serah terima v3.0–v5.0
+# Upgrade 1 · Catatan serah terima v3.0–v8.0
 
 Cabang [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) masih kandidat. Checkmk Ultimate menjadi acuan fitur. Target jangka panjang adalah 10.000 host pada satu server. Seluruh pengujian dilakukan di lab tanpa perubahan ke OMV produksi. Jangan menjalankan benchmark di sana.
 
@@ -73,7 +73,23 @@ Gunakan `agent --check-profile fixture node-4 2 < profile.json` di shell Linux a
 
 [CI migrasi dan discovery](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49663516947) lulus pada 756fa0b66c. [Pengujian dashboard](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49663716119) lulus termasuk pemulihan dan pembatasan peran. [Simulasi profil](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49663939190/job/152969764050) berhasil menghentikan kelompok kedua dan memulihkan kelompok pertama. Periksa CI HEAD untuk batas 4096 byte dan perubahan startup agen.
 
-Berikutnya uji penerapan konfigurasi profil di lab pada kedua platform sebelum melanjutkan v6. Target 10.000 host aktif masih membutuhkan uji v9 selama 24 jam.
+[Linux](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49668546448) dan [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49668546417) lulus uji startup profil lokal dalam proses anak terpisah untuk push, pull dan hybrid. Konflik interval dan direktori plugin yang belum ditetapkan ditolak sebelum konfigurasi diterapkan. Tidak ada agen produksi yang digunakan.
+
+## v6 · Penjadwal Rust
+
+16 Desember 2026. Worker mengambil maksimal 16 host per kueri PostgreSQL dan mengisi kembali slot saat tersisa 16 tugas atau kurang. Batas serentak tetap 32 per worker, termasuk semaphore yang dipakai polling manual. [Uji Rust](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49668891463) menahan satu host lambat dan memeriksa pengisian ulang beserta jumlah hasil sukses dan gagal. Jika kelompok terakhir tidak penuh, worker menyelesaikan tugas yang tersisa dahulu. Ukuran kelompok lebih kecil berpotensi meningkatkan jumlah kueri. Dampaknya terhadap throughput perlu diukur.
+
+Skenario SQL pada `scripts/test-upgrade.py` menyiapkan tabel sementara berisi 10.000 kandidat, lalu menguji dua pengambilan berurutan, masing-masing 16 host, dengan status dan mode berbeda. Kesalahan pembatas fungsi SQL pada uji awal diperbaiki di 8533081e49. Ini belum mengukur 10.000 host aktif, persaingan beberapa worker, atau ketahanan 24 jam.
+
+## v7 · Histori SLA
+
+Detail layanan menampilkan 24 interval satu jam terakhir dengan urutan terbaru dahulu dan waktu lokal browser. API menambahkan `sla.hours` berurutan dari yang terlama. Setiap interval mengikuti waktu permintaan. Durasi OK dan WARN, CRIT, serta waktu tanpa data ditampilkan terpisah. Perhitungan mengabaikan replay tanpa status dan memotong sampel setelah 180 detik. Cakupan nol menghasilkan ketersediaan null. Uji SQL memakai jam transaksi tetap untuk memeriksa pemotongan batas, gangguan lintas jam, jeda dan jumlah harian. Rentang SLA lebih panjang dari data mentah masih memerlukan desain retensi.
+
+## v8 · Integrasi AddOn
+
+NOC → Wallboard menyembunyikan navigasi dan mempertahankan site, filter, halaman, waktu pembaruan dan kontrol halaman. Keluar lewat tombol atau Esc ketika dialog tertutup. Pembaruan tetap mengikuti interval dashboard 15 detik. Mode ini hanya mengubah tampilan dan mempertahankan izin akun. Uji DOM mencakup 24 baris SLA serta fokus, refresh dan keluar dari Wallboard.
+
+Periksa tiga workflow di HEAD untuk hasil akhir. Berikutnya lanjutkan matriks AddOn, terutama klasifikasi host, alarm baterai, tema terang, laporan dan kebijakan eskalasi sintetis. Kesetaraan penuh, benchmark v9 dan pemulihan v10 belum terbukti.
 
 ## Navigasi v3.2
 
@@ -104,7 +120,7 @@ Acuan [README AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust) dan implementa
 | Area | Tersedia di kandidat | Skenario yang masih harus dibuktikan |
 |---|---|---|
 | NOC | Kartu per host, pencarian, akses detail dan ACK | Bandingkan urutan, klasifikasi infrastruktur 24 jam dan endpoint, alarm baterai serta penyimpanan saat offline. |
-| Navigasi | Menu NOC, laporan, tema gelap dan kontras tinggi | Tambahkan mode wallboard, tema terang dan pintasan ekspor sesuai konteks. |
+| Navigasi | Menu NOC, laporan, tema gelap dan kontras tinggi | Validasi wallboard pada layar besar, tambahkan tema terang dan pintasan ekspor sesuai konteks. |
 | Cardbook | Kontak per host, revisi dan hak akses | Uji konflik edit dan tindakan manual per PIC tanpa pengiriman eksternal. |
 | Eskalasi | Kebijakan, antrean, digest dan kanal email, WhatsApp, Telegram | Bandingkan jadwal WIB/WITA/WIT, akhir pekan, cooldown dan eskalasi per peran dengan penerima simulasi. |
 | Excel | XLSX per layanan, jadwal, grafik dan empat rentang waktu | Bandingkan tujuh cakupan, 14 preset, data offline, SLA, histori dan loss/latency multi-target. Periksa nilai, zona waktu dan grafik. |
