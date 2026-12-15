@@ -352,6 +352,39 @@ async function test() {
   $("applyHost").click();
   console.log("PASS host preview, discard, explicit apply and stale admin rejection");
   await wait(() => $("hostRows").textContent.includes("archived"));
+  await wait(() => $("configHistory") && $("modal").open);
+  $("configHistory").click();
+  await wait(() => $("content").querySelector("[data-restore]"));
+  $("content").querySelector("[data-restore]").click();
+  assert.equal($("hostPreview").hidden, false);
+  assert.match($("hostDiff").textContent, /archived.*enabled/);
+  assert.equal((await currentHost()).status, "archived");
+  $("applyHost").click();
+  await wait(() => $("configHistory") && $("hostRows").textContent.includes("Other admin"));
+  const restoredHost = await currentHost();
+  assert.equal(restoredHost.status, "enabled");
+  assert.equal(restoredHost.alias, "Other admin");
+  assert.equal(restoredHost.revision, other.revision + 2);
+  $("modal").close();
+  const pickHost = () => $("hostRows").querySelector('tr[data-i="' + id + '"] .hostPick');
+  pickHost().click();
+  $("groupHost").click();
+  assert.equal($("applyGroup").disabled, true);
+  $("groupStatus").value = "paused";
+  $("groupStatus").onchange();
+  assert.match($("groupPreview").textContent, /enabled → paused/);
+  $("applyGroup").click();
+  await wait(() => $("content").textContent.includes("1 host berhasil diperbarui"));
+  assert.equal((await currentHost()).status, "paused");
+  $("modal").close();
+  for (const role of ["VIEWER_TOKEN","OPERATOR_TOKEN"]) {
+    const headers = {Authorization:"Bearer " + process.env[role], "Content-Type":"application/json"};
+    const history = await fetch(url + "/api/hosts/" + id + "/history", {headers});
+    assert.equal(history.status, 403);
+    const group = await fetch(url + "/api/host-changes", {method:"POST",headers,body:"[]"});
+    assert.equal(group.status, 403);
+  }
+  console.log("PASS DOM host restore, grouped preview and admin-only endpoints");
   console.log("PASS DOM host management and service discovery");
   if (process.env.GITHUB_ACTIONS === "true" && process.env.TEST_PULL === "1") {
     await fleetWalk(url, dom.window, $, wait);
