@@ -533,6 +533,15 @@
       #rail { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)) }
       #rail button { min-width:0; font-size:clamp(9px,2.55vw,12px); padding-inline:0; overflow-wrap:anywhere }
     }
+    #hostView h3 { flex-wrap:wrap }
+    #hostMatrix td { padding:4px 8px }
+    #hostMatrix button { padding:5px 9px; font-weight:bold; border:0; background:transparent }
+    #hostMatrix button[data-state] { color:#101619; width:100%; min-width:48px }
+    #hostMatrix button:hover { text-decoration:underline }
+    #matrixRows td:nth-child(n+4) { text-align:center; font-variant-numeric:tabular-nums }
+    #matrixRows tr:nth-child(even) { background:#263339 }
+    #matrixRows small { display:block; color:var(--muted) }
+    #hostServices button { width:100%; text-align:left; margin:3px 0; overflow-wrap:anywhere }
   </style>
 
   <main>
@@ -615,11 +624,20 @@
         </div>
         <article>
           <h3>
-            Host management <small id="hostPage"></small
+            <span id="hostHeading">Host management</span> <small id="hostPage"></small
             ><button class="end chip" id="hostPrev">← Prev</button
             ><button class="chip" id="hostNext">Next →</button>
           </h3>
-          <div class="scroll">
+          <div class="scroll" id="hostMatrix" hidden>
+            <table aria-label="Layanan aktif per host">
+              <thead><tr><th>Laporan</th><th>Host</th><th>Site</th>
+                <th>OK</th><th>WARN</th><th>CRIT</th><th>UNKNOWN</th><th>Total</th>
+              </tr></thead>
+              <tbody id="matrixRows"></tbody>
+            </table>
+            <p class="pad muted">STALE berarti laporan terakhir lebih dari 180 detik lalu. PENDING berarti belum ada laporan. Pilih angka untuk melihat layanan.</p>
+          </div>
+          <div class="scroll" id="hostAdminTable">
             <table>
               <thead>
                 <tr>
@@ -821,12 +839,13 @@
       navigateTo("services");
       $("q").focus();
     }
-    function searchHosts(value) {
+    let matrixMode = false;
+    function searchHosts(value, matrix = false) {
       clearTimeout(hTimer);
       $("hostQ").value = value;
       $("hostStatus").value = "";
       hPage = 0;
-      navigateTo("hosts");
+      navigateTo(matrix ? "matrix" : "hosts");
       $("hostQ").focus();
     }
     function paintMenu() {
@@ -835,6 +854,7 @@
       root.replaceChildren();
       const groups = {
         Monitor: [
+          ["All Hosts · Host Search", () => searchHosts("", true)],
           ["Semua layanan", () => searchServices("")],
           ["Masalah layanan", () => searchServices("", "PROBLEM")],
           ["NOC Command Center", () => navigateTo("noc")],
@@ -859,7 +879,7 @@
       if (menuGroup === "Search") {
         groups.Objek = [
           ["Cari layanan di site terpilih · " + value, () => searchServices(value)],
-          ["Cari host di semua site · " + value, () => searchHosts(value)],
+          ["Cari host di semua site · " + value, () => searchHosts(value, true)],
         ];
       }
       for (const [group, entries] of Object.entries(groups)) {
@@ -908,7 +928,7 @@
       }
     });
     function syncLocation(hostsOpen) {
-      const name = hostsOpen ? "Host management" : nocMode ? "NOC · Host" : "Services";
+      const name = hostsOpen ? (matrixMode ? "All Hosts" : "Host management") : nocMode ? "NOC · Host" : "Services";
       $("viewTitle").textContent = $("crumbPage").textContent = name;
       const current = hostsOpen ? "goHosts" : nocMode ? "goNoc" : "goMonitor";
       for (const id of ["goMonitor", "goHosts", "goNoc"]) {
@@ -917,11 +937,15 @@
       }
     }
     function navigateTo(view) {
-      if (view !== "hosts") {
+      if (view === "matrix" || view === "hosts") {
+        matrixMode = view === "matrix";
+        hPage = 0;
+        $("hostStatus").value = "";
+      } else {
         if (nocMode !== (view === "noc")) page = 0;
         nocMode = view === "noc";
       }
-      showHosts(view === "hosts");
+      showHosts(view === "hosts" || view === "matrix", matrixMode);
     }
     function setSummary(open) {
       $("summary").hidden = !open;
@@ -1302,6 +1326,43 @@
       const alert = $("modal").open ? $("hostError") : $("error");
       if (alert) alert.textContent = e.message;
     };
+    function matrixRow(h) {
+      const totals = ["OK","CRIT","WARN","UNKNOWN"];
+      const cells = ["OK","WARN","CRIT","UNKNOWN"].map(state => {
+        const count = h.states[state];
+        if (!count) return '<td class="muted">0</td>';
+        return '<td><button data-state="' + state + '" style="background:' +
+          colors[totals.indexOf(state)] + '" aria-label="' + state + ' ' + count +
+          '">' + count + '</button></td>';
+      }).join("");
+      return '<tr data-host="' + Number(h.id) + '"><td>' + esc(h.freshness.toUpperCase()) +
+        '</td><td><button>' + esc(h.host) + '</button><small>' + esc(h.alias) +
+        '</small></td><td>' + esc(h.site) + '</td>' + cells + '<td>' + h.active + '</td></tr>';
+    }
+    $("matrixRows").onclick = async e => {
+      const button = e.target.closest("button");
+      if (!button) return;
+      const state = button.dataset.state;
+      const id = button.closest("tr").dataset.host;
+      openHostDialog("<p>Memuat layanan…</p>");
+      const pending = $("content").firstElementChild;
+      try {
+        const { host, services } = await api("hosts/" + id);
+        if (!$("modal").open || !pending.isConnected) return;
+        const active = services.filter(s => s.decision === "active" && (!state || state === s.state));
+        openHostDialog("<small>" + esc(host.site) + " / All Hosts</small><h2>" +
+          esc(host.host) + " · " + (state || "Services") + "</h2><div id=\"hostServices\">" +
+          (active.map(s => '<button data-service="' + Number(s.id) + '">' + badge(s.state) +
+            " " + esc(s.name) + " · " + measurement(s) + "</button>").join("") ||
+            "Tidak ada layanan yang cocok.") + "</div>");
+        $("hostServices").onclick = event => {
+          const row = event.target.closest("button");
+          if (row) detail(row.dataset.service);
+        };
+      } catch (error) {
+        if (pending.isConnected) pending.textContent = error.message;
+      }
+    };
     async function hosts() {
       const ticket = ++hSeq;
       try {
@@ -1309,7 +1370,7 @@
           "hosts?" +
             new URLSearchParams({
               q: $("hostQ").value,
-              status: $("hostStatus").value,
+              status: matrixMode ? "enabled" : $("hostStatus").value,
               page: hPage,
             }),
         );
@@ -1319,6 +1380,11 @@
         $("hostPrev").disabled = hPage === 0;
         $("hostNext").disabled = result.length < 51;
         $("hostPage").textContent = "Page " + (hPage + 1);
+        $("hostEmpty").hidden = result.length > 0;
+        if (matrixMode) {
+          $("matrixRows").innerHTML = result.slice(0, 50).map(matrixRow).join("");
+          return;
+        }
         $("hostRows").innerHTML = result
           .slice(0, 50)
           .map(
@@ -1326,12 +1392,16 @@
               `<tr data-i="${h.id}"><td><strong>${esc(h.host)}</strong><br><small>${esc(h.alias)}</small></td><td>${esc(h.site)}</td><td>${h.mode.toUpperCase()}</td><td>${h.status} · ${h.freshness}</td><td>${h.active}</td><td>${h.pending}</td><td>${h.vanished}</td><td><button class="chip active">Discovery</button> <button class="chip" data-edit>Edit</button></td></tr>`,
           )
           .join("");
-        $("hostEmpty").hidden = result.length > 0;
       } catch (e) {
         hostError(e);
       }
     }
-    function showHosts(on) {
+    function showHosts(on, matrix = false) {
+      matrixMode = on && matrix;
+      $("hostMatrix").hidden = !matrixMode;
+      $("hostAdminTable").hidden = matrixMode;
+      $("hostHeading").textContent = matrixMode ? "All Hosts" : "Host management";
+      for (const id of ["addHost","workers","hostStatus"]) $(id).hidden = matrixMode;
       $("monitor").hidden = on;
       $("hostView").hidden = !on;
       syncLocation(on);
