@@ -1,6 +1,12 @@
-# Upgrade 1 · Catatan serah terima v3.0–v3.2
+# Upgrade 1 · Catatan serah terima v3.0–v3.6
 
 Cabang [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) masih kandidat. Checkmk Ultimate menjadi acuan fitur. Target jangka panjang adalah 10.000 host pada satu server. Seluruh pengujian dilakukan di lab tanpa perubahan ke OMV produksi. Jangan menjalankan benchmark di sana.
+
+## Progres v3.3–3.6
+
+[CI validasi v3.3–3.5](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49545966252) lulus untuk All Hosts, pencarian dan jumlah layanan per status, filter layanan per host, navigasi kembali dan grafik historis. Endpoint GET /api/checks/{id}/series?days=30 berbagi kueri agregasi dengan XLSX. Rentang yang tersedia 1, 30, 365 dan 1825 hari. Panel All Hosts menampilkan kesegaran laporan, bukan status ping.
+
+**v3.6 sedang dikerjakan.** Setup → Host dan discovery → Discovery menampilkan pohon layanan yang dikelompokkan berdasarkan nama metrik. Periksa CI terbaru. Snapshot v2 hanya memuat metrik numerik. Berikutnya rancang data inventaris opsional terstruktur untuk perangkat keras dan paket perangkat lunak, kompatibilitas agen lama, penyimpanan per host, pengujian pembaruan dan penandaan data kedaluwarsa. Jangan menganggap kelompok metrik sebagai bukti model atau paket terpasang. Setelah v3.6 lanjutkan v3.7 filter tersimpan dan laporan per peran.
 
 ## Navigasi v3.2
 
@@ -22,7 +28,7 @@ Perubahan hanya di cabang pengembangan. Jangan merge, deploy atau mengakses Chec
 3. Periksa hasil dua startup, ACK, histori, Cardbook, antrean dan XLSX. Pengujian memulihkan dump skema 15 ke database lain setelah dua startup v3.0. Uji ini belum membuktikan rollback seluruh aplikasi dengan image lama.
 4. Simpan keluaran p95 enam filter dari log CI. Fixture berisi 68 host sintetis, 1.515 layanan (1.339 OK, 68 WARN, 98 CRIT, 10 UNKNOWN). Ada 44 host dengan data lama. STALE bukan bukti DOWN. Setiap filter diuji 20 kali melalui HTTP lokal, satu permintaan per waktu. Ini uji regresi kecil, bukan benchmark kapasitas.
 5. Uji antarmuka melalui tests/dashboard.cjs dalam Compose sementara. Periksa juga secara visual pada lebar 390, 1024 dan 1440 piksel. Uji keyboard, ringkasan site, tombol kembali dari Hosts, kontras dan pemeliharaan filter. Panel memakai waktu pembaruan dashboard terakhir.
-6. Periksa hasil Chrome headless pada tiga lebar di log tests/dashboard.cjs. Uji ini memakai fixture lokal dan memeriksa posisi, fokus serta navigasi. Tinjauan visual manual, rollback image lama dan pencatatan CPU, RAM serta I/O masih perlu dituntaskan. Tahap selanjutnya adalah All Hosts dan Host Search v3.3 dengan agregasi per host dan paginasi server.
+6. Periksa hasil Chrome headless pada tiga lebar di log tests/dashboard.cjs. Uji ini memakai fixture lokal dan memeriksa posisi, fokus serta navigasi. Tinjauan visual manual, rollback image lama dan pencatatan CPU, RAM serta I/O masih perlu dituntaskan.
 
 ## Matriks fungsi awal
 
