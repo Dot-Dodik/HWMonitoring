@@ -6,6 +6,9 @@ use rustmon::valid_id;
 use std::collections::HashMap;
 use tokio::{net::TcpStream, time::timeout};
 
+const POLL_CAPACITY: usize = 32;
+const CLAIM_SIZE: usize = POLL_CAPACITY / 2;
+
 pub struct Pull {
     targets: HashMap<String, String>,
     token: String,
@@ -60,7 +63,7 @@ impl Pull {
         Self {
             targets,
             token,
-            slots: Arc::new(tokio::sync::Semaphore::new(32)),
+            slots: Arc::new(tokio::sync::Semaphore::new(POLL_CAPACITY)),
         }
     }
     pub fn verify_separation(&self, agent: &str, admin: &str) {
@@ -169,6 +172,42 @@ async fn collect(a: &App, site: &str, host: &str, revision: i64) -> Result<Code>
     }
     store(a, report, Some(revision), None, false).await
 }
+// Refill a half-empty window without waiting for its slowest host.
+async fn drain_to(tasks: &mut tokio::task::JoinSet<bool>, remaining: usize) -> (i64, i64) {
+    let (mut good, mut bad) = (0, 0);
+    while tasks.len() > remaining {
+        if matches!(tasks.join_next().await, Some(Ok(true))) {
+            good += 1;
+        } else {
+            bad += 1;
+        }
+    }
+    (good, bad)
+}
+
+#[tokio::test]
+async fn slow_host_does_not_block_refill() {
+    let limit = format!("LIMIT {CLAIM_SIZE} FOR UPDATE SKIP LOCKED");
+    assert!(include_str!("claim.sql").contains(&limit));
+    let mut tasks = tokio::task::JoinSet::new();
+    let (release, held) = tokio::sync::oneshot::channel();
+    tasks.spawn(async move { held.await.is_ok() });
+    for _ in 1..POLL_CAPACITY {
+        tasks.spawn(async { true });
+    }
+    let refill = drain_to(&mut tasks, POLL_CAPACITY - CLAIM_SIZE);
+    let counts = timeout(Duration::from_secs(2), refill).await.unwrap();
+    assert_eq!(counts, (CLAIM_SIZE as i64, 0));
+    for _ in 0..CLAIM_SIZE {
+        tasks.spawn(async { false });
+    }
+    assert_eq!(tasks.len(), POLL_CAPACITY);
+    release.send(()).unwrap();
+    let counts = drain_to(&mut tasks, 0).await;
+    let successes = (POLL_CAPACITY - CLAIM_SIZE) as i64;
+    assert_eq!(counts, (successes, CLAIM_SIZE as i64));
+}
+
 pub async fn schedule(a: Arc<App>, name: String) {
     let targets: Vec<_> = a.pull.targets.keys().cloned().collect();
     let mut sites: Vec<_> = targets
@@ -177,6 +216,7 @@ pub async fn schedule(a: Arc<App>, name: String) {
         .collect();
     sites.sort_unstable();
     sites.dedup();
+    let mut tasks = tokio::task::JoinSet::new();
     let (mut good, mut bad) = (0i64, 0i64);
     loop {
         if let Err(e)=a.db.execute("INSERT INTO poll_workers(name,sites,heartbeat,succeeded,failed)
@@ -196,8 +236,7 @@ pub async fn schedule(a: Arc<App>, name: String) {
                 continue;
             }
         };
-        let full = rows.len() == 32;
-        let mut tasks = tokio::task::JoinSet::new();
+        let full = rows.len() == CLAIM_SIZE;
         for row in rows {
             let a = a.clone();
             tasks.spawn(async move {
@@ -211,13 +250,8 @@ pub async fn schedule(a: Arc<App>, name: String) {
                 true
             });
         }
-        while let Some(done) = tasks.join_next().await {
-            if matches!(done, Ok(true)) {
-                good += 1
-            } else {
-                bad += 1
-            }
-        }
+        let remaining = if full { POLL_CAPACITY - CLAIM_SIZE } else { 0 };
+        (good, bad) = drain_to(&mut tasks, remaining).await;
         if !full && good + bad == 0 {
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
