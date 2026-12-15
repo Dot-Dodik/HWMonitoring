@@ -303,9 +303,9 @@ def poll_window_check(sql):
             CASE WHEN n=2 THEN now() ELSE now()-interval '3 minutes' END,
             CASE WHEN n=5 THEN now()+interval '1 hour' ELSE now()-interval '1 minute' END
         FROM generate_series(1,10000) n ORDER BY n;
-        CREATE FUNCTION pg_temp.targets() RETURNS text[] LANGUAGE SQL AS $
+        CREATE FUNCTION pg_temp.targets() RETURNS text[] LANGUAGE SQL AS $targets$
             SELECT array_agg('window/node-'||n) FROM generate_series(1,10000) n WHERE n<>6
-        $;
+        $targets$;
         PREPARE take_hosts(text[]) AS """ + claim + """;
         EXECUTE take_hosts(pg_temp.targets());
         EXECUTE take_hosts(pg_temp.targets());
