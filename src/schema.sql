@@ -133,3 +133,8 @@ BEGIN
 END $$;
 DROP TRIGGER IF EXISTS queue_delivery ON notifications;
 CREATE TRIGGER queue_delivery AFTER INSERT ON notifications FOR EACH ROW EXECUTE FUNCTION queue_webhook();
+
+CREATE TABLE IF NOT EXISTS host_cardbook(
+ host_id bigint PRIMARY KEY REFERENCES monitored_hosts(id) ON DELETE CASCADE,
+ revision bigint NOT NULL DEFAULT 1,
+ contacts jsonb NOT NULL CHECK(jsonb_typeof(contacts)='object'));

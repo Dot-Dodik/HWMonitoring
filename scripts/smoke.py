@@ -73,6 +73,24 @@ hostrow=api('hosts',admin,cfg)
 api('hosts',admin,cfg,409)
 hid=hostrow['id']
 hp='hosts/'+str(hid)
+book=hp+'/contacts'
+assert api(book)==dict(revision=0,contacts={})
+people={role:dict(name=role,email=role+'@example.invalid',whatsapp='+628123456789')
+        for role in ('pic','it_ops','supervisor')}
+payload=dict(revision=0,contacts=people)
+api(book,agent,expect=401)
+if os.getenv('VIEWER_TOKEN') and os.getenv('OPERATOR_TOKEN'):
+    api(book,viewer,expect=403)
+    api(book,operator,payload,403)
+for invalid in [dict(other={}),dict(pic=dict(email='x\ny@example.invalid')),
+                dict(it_ops=dict(whatsapp='123')),dict(pic=dict(extra='x'))]:
+    api(book,admin,dict(revision=0,contacts=invalid),422)
+api(book,admin,payload,204)
+api(book,admin,payload,409)
+assert api(book,os.getenv('OPERATOR_TOKEN') or admin)==dict(revision=1,contacts=people)
+assert 'example.invalid' not in json.dumps(api(hp))
+api(book,admin,dict(revision=1,contacts={}),204)
+assert api(book)==dict(revision=2,contacts={})
 assert api(hp)['services']==[]
 assert api('hosts?site=lab&q='+name)[0]['freshness']=='pending'
 report.update(site='lab',host=name,services={'queue':80})

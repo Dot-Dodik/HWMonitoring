@@ -44,9 +44,10 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    expected = "2" if revision == 9 else "1"
-    if sql("SELECT count(*) FROM rustmon_migrations WHERE revision IN (9,13)") != expected:
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},14)") != "2":
         raise RuntimeError("missing migrations")
+    if sql("SELECT count(*) FROM host_cardbook") != "0":
+        raise RuntimeError("unexpected contacts")
     if sql("SELECT count(*) FROM webhook_queue") != "0":
         raise RuntimeError("unexpected notification")
     if len(item["history"]) == 1:
