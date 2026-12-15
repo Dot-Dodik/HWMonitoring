@@ -546,6 +546,13 @@
     #hostServices meter { margin-left:8px; width:82px; accent-color:var(--green) }
     #serviceFilter { flex:1; min-width:120px }
     #hostServices button { width:100%; text-align:left; margin:3px 0; overflow-wrap:anywhere }
+    #bulkBar input, #rows input[type=checkbox] { width:18px; height:18px; vertical-align:middle; accent-color:var(--green) }
+    #rows tr:has(input:checked) { background:#164b40 }
+    #bulkList { max-height:34vh; overflow:auto }
+    #bulkList p { padding:6px; border-bottom:1px solid var(--line) }
+    #bulkForm label { display:block; margin:12px 0 }
+    #bulkForm :is(select,input) { max-width:100% }
+    .maintenance { display:block; color:#ffcd68; margin-top:5px }
   </style>
 
   <main>
@@ -693,6 +700,10 @@
             ><button id="next" class="chip">Next →</button>
           </h3>
           <div id="cards" hidden></div>
+          <div class="row pad" id="bulkBar" hidden>
+            <label><input type="checkbox" id="selectPage"> Pilih halaman</label>
+            <button id="bulkOpen" disabled>Aksi massal · 0</button>
+          </div>
           <div class="scroll" id="serviceTable">
             <table>
               <thead>
@@ -881,6 +892,7 @@
       };
       if (document.body.dataset.role === "admin") {
         groups.Setup.push(["Tambah host", () => { navigateTo("hosts"); editHost(); }],
+                          ["Riwayat aksi massal", bulkHistory],
                           ["Audit perubahan", () => $("audit").click()]);
       }
       if (menuGroup === "Search") {
@@ -1115,6 +1127,10 @@
         $("summaryTime").textContent = $("stamp").textContent;
         syncLocation(false);
         $("listTitle").textContent = nocMode ? "NOC · Host" : "Services";
+        const canBulk = !nocMode && ["admin","operator"].includes(document.body.dataset.role);
+        $("bulkBar").hidden = !canBulk;
+        const previous = new Set(selectedRows().map(c => c.id + ":" + c.changed + ":" + c.downtime_revision));
+        bulkRows = canBulk ? r.rows : [];
         $("cards").hidden = !nocMode;
         $("serviceTable").hidden = nocMode;
         $("cards").innerHTML = nocMode ? r.rows.map(hostCard).join("") : "";
@@ -1132,7 +1148,7 @@
               "</td><td>" +
               esc(c.host) +
               "</td><td>" +
-              esc(c.service) +
+              esc(c.service) + downtimeLabel(c) +
               "</td><td>" +
               measurement(c) +
               "</td><td>" +
@@ -1141,9 +1157,10 @@
               esc(c.site) +
               '</td><td><button class="chip">' +
               (c.ack ? "✓ ACK" : "Details") +
-              "</button></td></tr>",
+              "</button>" + (canBulk ? pickBox(c, previous) : "") + "</td></tr>",
           )
           .join("");
+        syncBulk();
       } catch (e) {
         $("error").textContent =
           e.message + " · Data sebelumnya mungkin kedaluwarsa.";
@@ -1355,7 +1372,112 @@
         $("error").textContent = e.message;
       }
     }
+    let bulkRows = [];
+    function downtimeLabel(c) {
+      const now = Date.now()/1000;
+      if (!(c.downtime_end > now)) return "";
+      const format = seconds => new Date(seconds * 1000).toLocaleString("id-ID");
+      const label = c.downtime_start > now ? "Terjadwal " + format(c.downtime_start) : "Downtime";
+      return '<small class="maintenance">' + label + " → " + format(c.downtime_end) + '</small>';
+    }
+    function pickBox(c, previous) {
+      const checked = previous.has(c.id + ":" + c.changed + ":" + c.downtime_revision);
+      return ' <input class="pick" type="checkbox" aria-label="Pilih layanan ' +
+        Number(c.id) + '"' + (checked ? " checked" : "") + ">";
+    }
+    function selectedRows() {
+      const ids = new Set(Array.from($("rows").querySelectorAll(".pick:checked"),
+        box => Number(box.closest("tr").dataset.i)));
+      return bulkRows.filter(c => ids.has(c.id));
+    }
+    function syncBulk() {
+      const count = selectedRows().length;
+      $("selectPage").checked = count > 0 && count === bulkRows.length;
+      $("selectPage").indeterminate = count > 0 && count < bulkRows.length;
+      $("selectPage").disabled = !bulkRows.length;
+      $("bulkOpen").disabled = !count;
+      $("bulkOpen").textContent = "Aksi massal · " + count;
+    }
+    $("selectPage").onchange = () => {
+      for (const box of $("rows").querySelectorAll(".pick")) box.checked = $("selectPage").checked;
+      syncBulk();
+    };
+    $("rows").onchange = syncBulk;
+    const actionNames = {ack:"ACK", downtime:"Jadwalkan downtime", cancel:"Batalkan downtime"};
+    const outcomes = {applied:"Berhasil", stale:"Data berubah atau jadwal berakhir", ok:"Status OK",
+      unavailable:"Layanan tidak aktif", acknowledged:"Sudah di-ACK", overlap:"Sudah terjadwal"};
+    async function bulkHistory() {
+      try {
+        const list = await api("bulk");
+        openHostDialog("<h2>Riwayat aksi massal</h2>" + (list.map(row =>
+          '<details class="pad"><summary>' + esc(actionNames[row.action]) + ' · ' +
+          esc(row.actor) + " · " + new Date(row.created).toLocaleString("id-ID") +
+          "</summary><p>" + esc(row.note) + "</p>" + row.outcome.map(o =>
+          "<p>#" + Number(o.id) + " · " + esc(outcomes[o.result]) + "</p>").join("") +
+          "</details>").join("") || "Belum ada aksi."));
+      } catch (e) { $("error").textContent = e.message; }
+    }
+    $("bulkOpen").onclick = () => {
+      const rows = selectedRows();
+      if (!rows.length) return;
+      const labels = new Map(rows.map(c => [c.id, [c.site,c.host,c.service,c.state].map(esc).join(" / ")]));
+      const list = '<div id="bulkList">' + rows.map(c => "<p>" + labels.get(c.id) + downtimeLabel(c) + "</p>").join("") + "</div>";
+      function edit() {
+        openHostDialog('<h2>Aksi massal · ' + rows.length + ' layanan</h2><form id="bulkForm">' +
+          '<select id="bulkAction" aria-label="Jenis aksi">' + Object.entries(actionNames).map(([k,v]) =>
+            '<option value="' + k + '">' + v + '</option>').join("") + '</select>' +
+          '<div id="scheduleFields" hidden><label>Mulai (waktu lokal, kosong untuk sekarang) ' +
+          '<input id="bulkStart" type="datetime-local"></label><label>Durasi (menit) ' +
+          '<input id="duration" type="number" required min="1" max="10080" value="60"></label>' +
+          '<p>Hanya notifikasi baru yang ditahan. Pemeriksaan dan SLA tetap berjalan.</p></div>' +
+          '<label>Alasan <input id="bulkNote" required maxlength="120"></label>' +
+          '<button class="green">Pratinjau</button></form>' + list);
+        $("bulkAction").onchange = () => {
+          $("scheduleFields").hidden = $("bulkAction").value !== "downtime";
+          $("duration").disabled = $("scheduleFields").hidden;
+        };
+        $("bulkForm").onsubmit = e => {
+          e.preventDefault();
+          const action = $("bulkAction").value, note = $("bulkNote").value.trim();
+          const timed = action === "downtime", minutes = timed ? Number($("duration").value) : 0;
+          const start = timed && $("bulkStart").value ? Date.parse($("bulkStart").value)/1000 : 0;
+          if (!note || !Number.isFinite(start) || (start && (start <= Date.now()/1000 || start > Date.now()/1000+31536000))) {
+            $("hostError").textContent = "Isi alasan dan pilih waktu mulai dalam satu tahun ke depan.";
+            return;
+          }
+          const request_id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+            b => b.toString(16).padStart(2,"0")).join("");
+          const payload = {request_id,action,note,start,minutes,targets:rows.map(c =>
+            ({id:c.id,changed:c.changed,revision:c.downtime_revision}))};
+          const time = timed ? (start ? new Date(start*1000).toLocaleString("id-ID") : "Sekarang") + " · " + minutes + " menit" : "";
+          openHostDialog("<h2>" + esc(actionNames[action]) + " · " + rows.length + " layanan</h2><p>" +
+            esc(note) + "</p><p>" + time + "</p>" + list +
+            '<p>Layanan yang berubah atau tidak memenuhi syarat akan dilewati.</p>' +
+            '<button id="bulkEdit">Ubah</button> <button class="green" id="bulkConfirm">Konfirmasi</button>');
+          $("bulkEdit").onclick = edit;
+          const confirm = $("bulkConfirm"), error = $("hostError");
+          confirm.onclick = async () => {
+            confirm.disabled = true;
+            $("bulkEdit").disabled = true;
+            try {
+              const done = await api("bulk", payload);
+              if (confirm.isConnected && $("modal").open) openHostDialog("<h2>Hasil aksi</h2>" +
+                done.map(o => "<p>" + labels.get(o.id) + " · " + esc(outcomes[o.result]) + "</p>").join(""));
+              $("selectPage").checked = false;
+              $("selectPage").onchange();
+              refresh();
+            } catch (err) {
+              error.textContent = err.message;
+              confirm.disabled = false;
+              if (confirm.isConnected) $("bulkEdit").disabled = false;
+            }
+          };
+        };
+      }
+      edit();
+    };
     $("rows").onclick = (e) => {
+      if (e.target.closest(".pick")) return;
       const row = e.target.closest("tr");
       if (row) detail(row.dataset.i);
     };
