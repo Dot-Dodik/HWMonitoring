@@ -4,6 +4,171 @@ Panduan upgrade, kompatibilitas dan batasan kandidat rilis ada di
 [RELEASE.md](RELEASE.md). Untuk pemeriksaan akses serta uji beban
 integrasi native lihat [NATIVE-REVIEW.md](NATIVE-REVIEW.md).
 
+## Jalankan dengan Docker Compose
+
+Pilih satu mesin sebagai server HWMonitoring. Ubuntu Server dan OpenMediaVault
+(OMV) sama-sama bisa menjalankan stack. Jika ingin memantau keduanya dalam satu
+dashboard, pasang stack pada salah satu mesin dan jalankan agen Linux pada
+masing-masing mesin. PostgreSQL dan Rust untuk server sudah termasuk dalam
+proses build Docker.
+
+### 1. Siapkan Docker di Ubuntu Server atau OpenMediaVault
+
+**Ubuntu Server.** Jika Docker belum terpasang, ikuti [panduan Docker Engine
+untuk Ubuntu](https://docs.docker.com/engine/install/ubuntu/#install-using-the-apt-repository)
+untuk menambahkan repositori APT Docker dan memasang Engine, Buildx, serta
+plugin Compose. Pasang juga alat yang dipakai panduan ini.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y git openssl curl
+sudo systemctl enable --now docker
+```
+
+**OpenMediaVault.** Jika Docker belum terpasang, ikuti panduan OMV-Extras
+sesuai versi NAS, [OMV 7](https://wiki.omv-extras.org/doku.php?id=omv7:docker_in_omv)
+atau [OMV 8](https://wiki.omv-extras.org/doku.php?id=omv8:docker_in_omv).
+Setelah OMV-Extras tersedia, aktifkan **System → OMV-Extras → Docker Repo**
+lalu pasang plugin **openmediavault-compose** dari **System → Plugins**.
+Periksa **Services → Compose → Settings** untuk lokasi penyimpanan Docker.
+Jika Docker sudah berisi container lain, gunakan lokasi penyimpanan yang
+sedang aktif. Jalankan perintah berikut dari sesi SSH ke OMV.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y git openssl curl
+```
+
+Pada kedua platform, verifikasi Engine, Buildx dan Compose v2.
+
+```sh
+sudo docker info --format '{{.ServerVersion}}'
+sudo docker buildx version
+sudo docker compose version
+```
+
+Contoh memakai `sudo`. Jika pengguna sudah punya akses Docker atau memakai
+sesi root, jalankan perintah `docker` langsung. Di OMV, kelola instalasi
+HWMonitoring dari terminal SSH dan direktori proyek karena stack dibuat
+lewat CLI.
+
+### 2. Ambil kode dan siapkan konfigurasi
+
+Untuk versi dari cabang utama, jalankan langkah berikut sebagai pengguna
+yang akan mengelola stack. Simpan proyek di direktori privat. Jika memakai
+disk data OMV, pilih direktori lokal yang dapat ditulis pengguna tersebut
+dan tidak diekspor lewat SMB atau NFS.
+
+```sh
+mkdir -p ~/apps
+cd ~/apps
+git clone https://github.com/Dot-Dodik/HWMonitoring.git
+cd HWMonitoring
+sh scripts/init.sh
+```
+
+Selama kandidat v3.0 masih di [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34),
+gunakan `git switch --track origin/native-stabilization-v30` setelah clone
+jika ingin menguji kandidat itu. Untuk instalasi yang sudah berisi data,
+ikuti prosedur upgrade di [RELEASE.md](RELEASE.md).
+
+`scripts/init.sh` membuat file `.env` berisi token dan kata sandi acak.
+Jika file sudah ada, skrip mempertahankan isinya. Edit `PORT=8080` di `.env`
+bila port itu sudah dipakai di server, misalnya menjadi `PORT=18080`.
+Jangan salin `.env` ke share NAS atau repo. Setelah PostgreSQL dibuat,
+mengganti `DB_PASSWORD` di `.env` saja tidak mengubah kata sandi di database.
+
+### 3. Build, jalankan, dan cek dashboard
+
+Dari direktori proyek, jalankan perintah berikut. Build pertama mengunduh
+image PostgreSQL, toolchain Rust, dan dependensi build.
+
+```sh
+sudo docker compose config --quiet
+sudo docker compose build server
+sudo docker compose up -d --wait
+sudo docker compose ps
+curl -fsS http://127.0.0.1:8080/healthz
+```
+
+Sesuaikan alamat `curl` jika mengubah `PORT`. Compose menjalankan `db`,
+`server` dan `collector`. PostgreSQL memakai named volume `pgdata` dan
+tidak memublikasikan port ke host.
+
+Dari laptop, buat tunnel SSH ke Ubuntu atau OMV yang menjalankan stack.
+Ganti `namauser@alamat-server` dengan akun SSH dan alamat server.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080 namauser@alamat-server
+```
+
+Angka pertama (`18080`) adalah port di laptop dan angka terakhir (`8080`)
+adalah nilai `PORT` di server. Biarkan terminal SSH terbuka. Buka
+[dashboard lewat tunnel](http://127.0.0.1:18080), lalu login dengan nilai
+`ADMIN_TOKEN` dari `.env` di server. Bila browser berada di mesin server,
+buka [dashboard lokal](http://127.0.0.1:8080) tanpa tunnel. Pertahankan
+binding loopback Compose agar akses dari jaringan lewat tunnel terenkripsi.
+
+Tunggu sekitar 15 detik hingga host `local/collector` muncul. Buka detail
+layanan CPU atau Memory untuk memastikan nilai, waktu **Last seen**, dan
+grafik mulai terisi. Jika host belum muncul, periksa `sudo docker compose
+logs --tail=100 db server collector` dan pastikan layanan `db` serta `server`
+berstatus sehat.
+
+### 4. Pantau Ubuntu dan OMV dari satu dashboard
+
+Collector bawaan membaca lingkungan container. Untuk memantau CPU, RAM,
+dan filesystem root setiap mesin, ikuti [pemasangan agen Linux di luar
+container](#agen-linux-di-luar-container). Untuk menjalankan agen saat
+boot, gunakan [langkah systemd pada bagian Agen Linux
+v0.3.1](#agen-linux-v031). Pada agen OMV, metrik `Filesystem /` mengukur
+root filesystem. Disk data NAS pada mount lain memerlukan metrik tambahan.
+
+Gunakan `AGENT_TOKEN` dari server yang sama dan identitas berbeda untuk
+kedua agen. Siapkan direktori konfigurasi privat dengan `sudo install -d -m 0700 /etc/hwmonitoring`.
+Buat `agent.env` milik root dengan izin `0600`. Contoh berikut untuk OMV.
+
+```dotenv
+SITE=rumah
+MONITOR_HOST=omv-01
+AGENT_MODE=push
+SERVER_ADDR=127.0.0.1:18081
+AGENT_TOKEN=isi_dengan_token_agen
+INTERVAL=60
+```
+
+Pada mesin yang menjalankan stack, gunakan `SERVER_ADDR=127.0.0.1:8080`
+atau port yang dipilih di `.env`. Pada mesin kedua, buat tunnel dari mesin
+agen ke server monitoring. Contoh untuk konfigurasi OMV di atas:
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18081:127.0.0.1:8080 namauser@alamat-server
+```
+
+Untuk pemakaian terus-menerus, jalankan tunnel melalui layanan yang
+dikelola sistem atau gunakan koneksi privat terenkripsi yang bisa
+menjangkau server. Pastikan tunnel aktif saat menguji agen. Gunakan
+`MONITOR_HOST=ubuntu-01` pada agen Ubuntu dan `omv-01` pada agen OMV.
+Periksa kedua host di menu **Hosts**. Agen push mendaftarkan host
+secara otomatis saat laporan pertamanya diterima.
+
+### 5. Cadangkan dan lakukan pemeliharaan
+
+Simpan dump PostgreSQL dan `.env` di penyimpanan privat. Dari direktori
+proyek, buat backup database dan periksa bahwa arsip bisa dibaca:
+
+```sh
+mkdir -p -m 700 ~/backup-hwmonitoring
+umask 077
+sudo docker compose exec -T db pg_dump -U rustmon -Fc rustmon > ~/backup-hwmonitoring/rustmon.dump
+sudo docker compose exec -T db pg_restore -l < ~/backup-hwmonitoring/rustmon.dump > /dev/null
+```
+
+Pilih nama file berbeda untuk setiap backup yang ingin disimpan. Uji
+pemulihan ke database terpisah sebelum upgrade. Lihat [Operasi](#operasi)
+untuk log dan penghentian stack, serta [RELEASE.md](RELEASE.md) untuk
+urutan upgrade dan pemulihan instalasi yang sudah berjalan.
+
 ## Ekspor Excel per layanan
 
 Buka detail layanan, pilih rentang dan tekan **Unduh XLSX**. Viewer,
@@ -126,24 +291,6 @@ Viewer dapat membaca detail. Operator dan Admin juga dapat melakukan ACK.
 Klik NOC lagi untuk kembali ke daftar layanan.
 
 Monitoring untuk lab privat dengan agen Linux, Windows dan Android. Gunakan direktori yang berisi compose.yaml sebagai root proyek. Implementasi independen ini belum setara Checkmk Enterprise.
-
-## Jalankan dengan Docker Compose
-
-Gunakan Linux, macOS atau WSL dengan Docker, Compose v2 yang mendukung --wait, sh dan OpenSSL. Build pertama mengunduh image dan dependensi Rust. Dari folder berisi compose.yaml jalankan berikut ini.
-
-```sh
-sh scripts/init.sh
-docker compose config --quiet
-docker compose build server
-docker compose up -d --wait
-docker compose ps
-```
-
-Buka [dashboard lokal](http://127.0.0.1:8080). Ambil nilai ADMIN_TOKEN dari file .env lokal dan masukkan ke form login. Tunggu sekitar 15 detik untuk laporan pertama. Klik satu service untuk melihat grafik dan event. Untuk masalah WARN, CRIT atau UNKNOWN, tulis catatan lalu klik Acknowledge. ACK hilang otomatis ketika status berubah. Refresh browser untuk keluar.
-
-File .env dibuat dengan nilai acak. Skrip tidak menimpa konfigurasi lama. Jangan unggah .env, salinan backup atau token ke GitHub. Jika DB sudah diinisialisasi, mengganti DB_PASSWORD di .env saja tidak mengganti password dalam volume PostgreSQL.
-
-Port dashboard hanya terikat di loopback host Docker. Pada server remote gunakan tunnel privat ke port lokal tersebut. Ganti PORT di .env jika 8080 sudah terpakai. Jangan membuka endpoint HTTP ini ke internet. Login menggunakan bearer token operator tunggal di memori halaman. Agen memakai token bersama yang berbeda, tanpa identitas per host. Gunakan hanya di lingkungan tepercaya.
 
 ## Apa yang berjalan
 
