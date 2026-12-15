@@ -1,6 +1,8 @@
 """Reject partial, restarted, smoke or discontinuous endurance logs."""
 from datetime import datetime
+import hashlib
 import json
+import re
 import math
 from pathlib import Path
 import sys
@@ -11,13 +13,20 @@ def require(condition, field):
         raise ValueError(f"invalid endurance evidence: {field}")
 
 
-def verify(path):
+def verify(path, server=None):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     require(len(rows) == 722, "expected start, 720 rounds and final result")
     first, last = rows[0], rows[-1]
     require(all(row["mode"] == "24h" for row in rows), "mode")
     require(first["event"] == "start" and first["hosts"] == 10000
             and first["interval"] == 120 and first["rounds"] == 720, "start")
+    digest = first.get("server_sha256")
+    if server is not None:
+        require(hashlib.sha256(server.read_bytes()).hexdigest() == digest, "server binary")
+    if digest is not None:
+        require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)
+                and first.get("metrics_per_host") == 3 and first.get("batch") == 100, "workload")
+    peak, minimum_free, peak_db = 0, None, 0
     origin = datetime.fromisoformat(first["utc"])
     require(origin.utcoffset() is not None, "timestamp")
     p95 = []
@@ -30,6 +39,13 @@ def verify(path):
                 f"timing {i}")
         require(0 <= row["p95_ms"] <= row["max_ms"] and math.isfinite(row["max_ms"])
                 and row["database_bytes"] > 0, f"metrics {i}")
+        if digest is not None:
+            memory, free = row.get("server_peak_kib"), row.get("free_bytes")
+            require(type(memory) is int and memory > 0 and memory >= peak and
+                    type(free) is int and free >= 1024 ** 3, f"resources {i}")
+            peak = memory
+            minimum_free = free if minimum_free is None else min(minimum_free, free)
+        peak_db = max(peak_db, row["database_bytes"])
         p95.append(row["p95_ms"])
     duration = (datetime.fromisoformat(last["utc"]) - origin).total_seconds()
     require(last["event"] == "passed" and last["hosts"] == 10000
@@ -37,8 +53,12 @@ def verify(path):
             and 86400 <= last["seconds"] <= 86415 and abs(duration-last["seconds"]) < 10,
             "completion")
     return dict(start=first["utc"], end=last["utc"], seconds=last["seconds"],
-                reports=last["accepted"], worst_round_p95_ms=max(p95))
+                server_sha256=digest, binary_checked=server is not None,
+                server_peak_kib=peak or None, minimum_free_bytes=minimum_free,
+                peak_database_bytes=peak_db, reports=last["accepted"], worst_round_p95_ms=max(p95))
 
 
 if __name__ == "__main__":
-    print(json.dumps(verify(Path(sys.argv[1]))))
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit("usage: verify-endurance.py LOG [SERVER_BINARY]")
+    print(json.dumps(verify(Path(sys.argv[1]), Path(sys.argv[2]) if len(sys.argv) == 3 else None)))
