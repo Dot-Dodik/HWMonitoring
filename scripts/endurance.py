@@ -1,5 +1,6 @@
 """Continuous lab test using a disposable database and local release server."""
 import argparse
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
@@ -10,7 +11,7 @@ import shutil
 import tempfile
 import time
 
-from benchmark import LOCAL, run
+from benchmark import LOCAL, SERVER, run
 
 
 def emit(event, **fields):
@@ -25,6 +26,10 @@ def test(port, token, admin, sql, server, short):
     mode = "smoke" if short else "24h"
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     accepted = 0
+    with SERVER.open("rb") as binary:
+        digest = hashlib.sha256()
+        for part in iter(lambda: binary.read(1024 * 1024), b""):
+            digest.update(part)
     start = time.monotonic()
 
     def send(offset, cycle):
@@ -50,7 +55,8 @@ def test(port, token, admin, sql, server, short):
         if server.poll() is not None:
             raise RuntimeError("server stopped")
 
-    emit("start", mode=mode, hosts=hosts, interval=interval, rounds=rounds)
+    emit("start", mode=mode, hosts=hosts, interval=interval, rounds=rounds,
+         server_sha256=digest.hexdigest(), metrics_per_host=3, batch=batch)
     with ThreadPoolExecutor(12) as workers:
         for cycle in range(rounds):
             times = []
@@ -74,7 +80,9 @@ def test(port, token, admin, sql, server, short):
             free = shutil.disk_usage(tempfile.gettempdir()).free
             if free < 1024 ** 3:
                 raise RuntimeError("low space on disposable volume")
-            emit("round", mode=mode, number=cycle+1, accepted=accepted,
+            status = Path(f"/proc/{server.pid}/status").read_text().splitlines()
+            peak = int(next(line.split()[1] for line in status if line.startswith("VmHWM:")))
+            emit("round", server_peak_kib=peak, free_bytes=free, mode=mode, number=cycle+1, accepted=accepted,
                  elapsed=round(time.monotonic()-start, 3), p95_ms=round(times[hosts*95//100-1], 2),
                  max_ms=round(times[-1], 2), database_bytes=int(sql("SELECT pg_database_size(current_database())")))
     wait(start + interval * rounds)
