@@ -430,6 +430,12 @@
     #sla { margin: 16px 0; padding: 14px; background: #152126; border-radius: 8px; }
     #sla strong { display: block; font-size: 21px; margin: 8px 0; }
     #sla meter { width: 100%; height: 15px; }
+    #sla details { margin-top: 12px; }
+    #sla summary { cursor: pointer; }
+    #sla .hourTable { overflow: auto; max-height: 320px; }
+    #sla .hourTable table { width: 100%; white-space: nowrap; }
+    #sla .hourTable th, #sla .hourTable td { padding: 6px 8px; text-align: right; }
+    #sla .hourTable th:first-child { text-align: left; }
     @media (max-width: 650px) {
       #monitor h3, #monitor .row { flex-wrap: wrap; }
       #monitor select, #monitor button { max-width: 100%; min-height: 44px; }
@@ -1241,6 +1247,18 @@
       if (!s) return "";
       const pct = n => n == null ? "Belum ada data" : Number(n).toFixed(3) + "%";
       const seconds = n => Number(n).toLocaleString("id-ID", {maximumFractionDigits: 1}) + " dtk";
+      const hourly = Array.isArray(s.hours) && s.hours.length === 24 ?
+        `<details><summary>Riwayat per jam · waktu lokal</summary>
+        <div class="hourTable" tabindex="0" role="region" aria-label="Riwayat SLA per jam">
+        <table aria-label="SLA per jam, terbaru dahulu">
+          <thead><tr><th scope="col">Mulai</th><th scope="col">Tersedia</th>
+          <th scope="col">Cakupan</th><th scope="col">Gangguan</th>
+          <th scope="col">Tanpa data</th></tr></thead><tbody>
+          ${s.hours.slice().reverse().map(h => `<tr>
+            <th scope="row">${new Date(h.start).toLocaleString("id-ID")}</th>
+            <td>${pct(h.availability_pct)}</td><td>${pct(h.coverage_pct)}</td>
+            <td>${seconds(h.down_seconds)}</td><td>${seconds(h.unknown_seconds)}</td>
+          </tr>`).join("")}</tbody></table></div></details>` : "";
       return `<section id="sla" aria-label="SLA 24 jam">
         SLA · 24 jam hingga ${new Date(s.end).toLocaleString("id-ID")}
         <strong>${pct(s.availability_pct)} · Ketersediaan terukur</strong>
@@ -1249,7 +1267,7 @@
         <p>Tersedia ${seconds(s.up_seconds)} · Gangguan ${seconds(s.down_seconds)}
         · Tanpa data ${seconds(s.unknown_seconds)}</p>
         <small>OK dan WARN dihitung tersedia, CRIT sebagai gangguan. UNKNOWN dan jeda
-        setelah 180 detik tidak masuk perhitungan ketersediaan.</small></section>`;
+        setelah 180 detik tidak masuk perhitungan ketersediaan.</small>${hourly}</section>`;
     }
     async function detail(id, back = null) {
       try {
