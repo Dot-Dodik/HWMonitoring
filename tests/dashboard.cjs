@@ -324,8 +324,33 @@ async function test() {
   $("hostForm").requestSubmit();
   assert.equal($("hostDiff").rows.length, 1);
   assert.match($("hostImpact").textContent, /dinonaktifkan/);
+  // Another admin changes the row after preview. The stale draft must not overwrite it.
+  const auth = {Authorization: "Bearer " + process.env.ADMIN_TOKEN};
+  const currentHost = async () => {
+    const response = await fetch(url + "/api/hosts?site=ui&q=ui-test-01", {headers:auth});
+    assert.equal(response.status, 200);
+    const [record] = await response.json();
+    return record;
+  };
+  const {id,revision,site,host,mode,status} = await currentHost();
+  const changed = await fetch(url + "/api/hosts", {
+    method: "POST", headers: {...auth,"Content-Type":"application/json"},
+    body: JSON.stringify({id, revision, site, host, mode, status, alias:"Other admin"})
+  });
+  assert.equal(changed.status, 200);
   $("applyHost").click();
-  console.log("PASS host preview, discard without write and explicit apply");
+  await wait(() => $("hostError").textContent.includes("Data sudah berubah"));
+  const other = await currentHost();
+  assert.equal(other.status, "enabled");
+  assert.equal(other.alias, "Other admin");
+  $("discardHost").click();
+  await w.discover(id);
+  $("editHost").click();
+  assert.equal($("alias").value, "Other admin");
+  $("managedStatus").value = "archived";
+  $("hostForm").requestSubmit();
+  $("applyHost").click();
+  console.log("PASS host preview, discard, explicit apply and stale admin rejection");
   await wait(() => $("hostRows").textContent.includes("archived"));
   console.log("PASS DOM host management and service discovery");
   if (process.env.GITHUB_ACTIONS === "true" && process.env.TEST_PULL === "1") {
