@@ -1223,6 +1223,56 @@
           ).join("") : "<p>Belum ada worker terdaftar.</p>"));
       } catch (e) { hostError(e); }
     }
+    async function cardbook(id, host) {
+      const path = "hosts/" + id + "/contacts";
+      const roles = {pic:"PIC", it_ops:"IT Ops", supervisor:"Atasan"};
+      const admin = document.body.dataset.role === "admin";
+      openHostDialog("<h2>Cardbook · " + esc(host) + "</h2><div id='book'>Memuat…</div>");
+      const root = $("book");
+      try {
+        const book = await api(path);
+        if (!root.isConnected || !$("modal").open) return;
+        root.innerHTML = `<form autocomplete="off">
+          ${Object.entries(roles).map(([key,label]) => `<fieldset ${admin ? "" : "disabled"}>
+            <legend>${label}</legend>
+            <label>Nama<input name="${key}_name" maxlength="120"></label>
+            <label>Email<input name="${key}_email" type="email" maxlength="254"></label>
+            <label>WhatsApp<input name="${key}_whatsapp" type="tel" placeholder="+628…" maxlength="16"></label>
+          </fieldset>`).join("")}
+          <small>Gunakan kode negara. Kosongkan kolom untuk menghapus kontak.</small>
+          ${admin ? '<button type="submit">Simpan kontak</button>' : ""}
+          <button type="button">Kembali</button></form>`;
+        const form = root.querySelector("form");
+        form.querySelector('[type="button"]').onclick = () => discover(id);
+        const fields = ["name","email","whatsapp"];
+        for (const key of Object.keys(roles)) for (const field of fields)
+          form.elements[key+"_"+field].value = book.contacts[key]?.[field] || "";
+        if (!admin) return;
+        form.onsubmit = async event => {
+          event.preventDefault();
+          const contacts = {};
+          for (const key of Object.keys(roles)) {
+            const person = {};
+            for (const field of fields) {
+              const value = form.elements[key+"_"+field].value.trim();
+              if (value) person[field] = value;
+            }
+            if (Object.keys(person).length) contacts[key] = person;
+          }
+          const save = form.querySelector('[type="submit"]');
+          save.disabled = true;
+          try {
+            await api(path, {revision:book.revision, contacts});
+            if (root.isConnected && $("modal").open) await discover(id);
+          } catch (e) {
+            if (root.isConnected) $("hostError").textContent = e.message;
+            save.disabled = false;
+          }
+        };
+      } catch (e) {
+        root.textContent = e.message;
+      }
+    }
     async function discover(id, edit = false) {
       const path = "hosts/" + id;
       try {
@@ -1230,12 +1280,14 @@
         if (edit) return editHost(h);
         const active = h.status === "enabled";
         openHostDialog(`<small>Service discovery · ${esc(h.site)} · ${h.mode} · ${h.status}</small><h2>${esc(h.host)}</h2>
+ ${["admin","operator"].includes(document.body.dataset.role) ? '<button id="bookOpen">Cardbook</button>' : ""}
  <p>Last report · ${h.last_seen ? new Date(h.last_seen).toLocaleString() : "Belum ada laporan"}</p>
  <div class="row"><button id="reloadHost">Refresh</button><button id="editHost">Edit host</button>${active && h.mode !== "push" ? '<button id="poll" class="green">Pull now</button>' : ""}</div>
  ${active ? '<details class="admin-only"><summary>Agent Bakery · Linux / Windows</summary><p>Unduh profil JSON tanpa token. Nama plugin dipisahkan koma.</p><form id="bake"><label>Interval push (detik)<input type="number" required min="5" max="120" id="bakeInterval" value="60"></label><label>Plugin lokal<input id="bakePlugins" placeholder="queue, orders"></label><button class="green">Unduh profil</button></form></details>' : ""}
  <p class="muted">${active ? "Service tambahan memerlukan persetujuan. Vanished berarti tidak muncul dalam dua laporan lengkap." : "Aktifkan host untuk mengelola service."}</p>
  <div class="scroll"><table><thead><tr><th>Service</th><th>Discovery</th><th>Last value</th><th>Action</th></tr></thead>
  <tbody id="inventory">${services.map((s, i) => `<tr><td>${esc(s.name)}</td><td>${s.lifecycle}</td><td>${measurement(s)}</td><td>${active && s.decision !== "active" && !s.misses ? '<button data-i="' + i + '" data-choice="active" class="chip active">Accept</button> ' : ""}${active && s.decision !== "ignored" ? '<button data-i="' + i + '" data-choice="ignored" class="chip">Ignore</button>' : ""}</td></tr>`).join("")}</tbody></table></div>${services.length ? "" : "<p>Menunggu laporan agen.</p>"}`);
+        if ($("bookOpen")) $("bookOpen").onclick = () => cardbook(id,h.host);
         if ($("bake")) $("bake").onsubmit = async e => {
           e.preventDefault();
           try {
