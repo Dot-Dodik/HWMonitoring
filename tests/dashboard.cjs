@@ -39,6 +39,18 @@ async function test() {
   $("contrast").click();
   assert.ok(w.document.body.classList.contains("contrast"));
   $("contrast").click();
+  $("menuSetup").click();
+  assert.match($("destinations").textContent, /Tambah host/);
+  $("menuClose").click();
+  $("menuCustomize").click();
+  $("destinations").querySelector("button").click();
+  assert.equal($("summary").hidden, !initial);
+  $("toggleSummary").click();
+  $("menuMonitor").click();
+  $("menuFilter").value = "NOC";
+  $("menuFilter").dispatchEvent(new w.Event("input"));
+  assert.equal($("destinations").querySelectorAll("button").length, 1);
+  $("menuClose").click();
   $("scope").value = "ci";
   $("goNoc").click();
   await wait(() => $("noc").getAttribute("aria-pressed") === "true");
@@ -148,8 +160,67 @@ async function test() {
   await wait(() => $("hostRows").textContent.includes("archived"));
   console.log("PASS DOM host management and service discovery");
   dom.window.close();
+  browserLayouts();
 }
 test().catch((e) => {
   console.error(e);
   process.exit(1);
 });
+
+function browserLayouts() {
+  // Local fixture only. Never put CI credentials into the generated HTML.
+  const fs = require("node:fs"), path = require("node:path");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "rustmon-ui-"));
+  const source = fs.readFileSync(path.join(__dirname, "../web/index.html"), "utf8");
+  const widths = [390, 1024, 1440];
+  const probe = function () {
+    const doc = this.contentDocument, win = this.contentWindow;
+    const el = id => doc.getElementById(id);
+    const check = (ok, reason) => {
+      if (!ok) throw Error(reason);
+    };
+    try {
+      el("login").hidden = true;
+      el("panel").hidden = false;
+      doc.body.dataset.role = "viewer";
+      const width = win.innerWidth;
+      check(width === Number(this.width), "viewport");
+      check(el("summary").hidden === (width <= 1150), "summary");
+      for (const btn of doc.querySelectorAll("#rail button")) {
+        const rect = btn.getBoundingClientRect();
+        check(rect.width > 0 && rect.left >= 0 && rect.right <= width + 1 &&
+          rect.bottom <= win.innerHeight + 1, "rail " + btn.id);
+      }
+      el("menuSetup").click();
+      check(!/Tambah host|Audit perubahan/.test(el("destinations").textContent), "viewer");
+      el("menuClose").click();
+      doc.body.dispatchEvent(new win.KeyboardEvent("keydown", {key:"/", bubbles:true}));
+      const box = el("launcher").getBoundingClientRect();
+      check(box.width > 0 && box.right <= width + 1 && box.left >= 0, "menu layout");
+      check(doc.activeElement === el("menuFilter"), "focus");
+      el("menuFilter").value = "<b>lab</b>";
+      el("menuFilter").dispatchEvent(new win.Event("input"));
+      check(!el("destinations").querySelector("b"), "plain text query");
+      win.fetch = async () => { throw Error("fixture"); };
+      el("menuFilter").dispatchEvent(new win.KeyboardEvent("keydown", {key:"Enter"}));
+      check(!el("launcher").open && el("q").value === "<b>lab</b>", "service lookup");
+      this.dataset.result = "pass-" + width;
+    } catch (error) { this.dataset.result = "failed-" + this.width + "-" + error.message; }
+  };
+  try {
+    const file = path.join(dir, "check.html");
+    const escaped = source.replaceAll("&","&amp;").replaceAll('"',"&quot;");
+    fs.writeFileSync(file, '<!doctype html><script>const probe = ' + probe.toString() +
+      '</script>' + widths.map(width => '<iframe width="' + width +
+      '" height="860" onload="probe.call(this)" srcdoc="' + escaped + '"></iframe>').join(""));
+    const output = require("node:child_process").execFileSync("google-chrome",
+      ["--headless", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run",
+       "--user-data-dir=" + path.join(dir, "profile"), "--dump-dom", "file://" + file],
+      {encoding:"utf8", timeout:30000, maxBuffer:4000000});
+    const results = Array.from(output.matchAll(/data-result="([^"]+)"/g), m => m[1]);
+    assert.deepEqual(results, widths.map(width => "pass-" + width));
+    console.log("PASS Chrome layout and viewer search", results);
+  } finally {
+    fs.rmSync(dir, {recursive:true, force:true, maxRetries:3});
+  }
+}
