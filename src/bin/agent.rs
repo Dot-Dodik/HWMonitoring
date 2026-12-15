@@ -166,11 +166,7 @@ fn inventory_keeps_installed_packages_only() {
 }
 
 fn check_profile(input: impl Read, site: &str, host: &str, revision: i64) -> Result<()> {
-    let mut bytes = Vec::new();
-    input.take(8193).read_to_end(&mut bytes)?;
-    if bytes.len() > 8192 {
-        return Err("profile exceeds 8 KiB".into());
-    }
+    let bytes = plugins::limited(input)?;
     let p: rustmon::bakery::Profile = serde_json::from_slice(&bytes)?;
     if !p.valid() || p.site != site || p.host != host || p.revision != revision {
         return Err("invalid profile or unexpected site, host or revision".into());
@@ -187,7 +183,9 @@ fn offline_profile_validation() {
     assert!(check_profile(&data[..], "lab", "other", 2).is_err());
     assert!(check_profile(&data[..], "other", "node", 2).is_err());
     let mut padded = data.to_vec();
-    padded.resize(8193, b' ');
+    padded.resize(4096, b' ');
+    assert!(check_profile(&padded[..], "lab", "node", 2).is_ok());
+    padded.push(b' ');
     assert!(check_profile(&padded[..], "lab", "node", 2).is_err());
 }
 
