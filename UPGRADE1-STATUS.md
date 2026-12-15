@@ -1,4 +1,4 @@
-# Upgrade 1 · Catatan serah terima v3.0–v3.9
+# Upgrade 1 · Catatan serah terima v3.0–v5.0
 
 Cabang [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) masih kandidat. Checkmk Ultimate menjadi acuan fitur. Target jangka panjang adalah 10.000 host pada satu server. Seluruh pengujian dilakukan di lab tanpa perubahan ke OMV produksi. Jangan menjalankan benchmark di sana.
 
@@ -31,11 +31,34 @@ Skema 20 menambahkan src/bulk.sql. Uji migrasi di lab setelah skema 19. Jangan m
 - POST /api/bulk menerapkan perubahan dengan pemeriksaan versi per layanan. Setiap hasil menyebut ID layanan dan status tindakan. Kunci permintaan yang sama per pelaku dengan muatan identik mengembalikan hasil lama. Konflik isi ditolak. Gunakan tombol yang sama untuk mencoba kembali jika koneksi terputus.
 - Admin dapat membuka Setup → Riwayat aksi massal untuk melihat 100 aksi terakhir. Tabel bulk_actions menyimpan muatan dan hasil. Jangan menaruh informasi rahasia dalam alasan. Retensi audit dan kebijakan pembersihan kunci permintaan masih perlu ditentukan.
 
-## Optimasi v3.9 dan pekerjaan berikutnya
+## Optimasi v3.9
 
 Kueri dashboard hanya membawa kolom filter sebelum paginasi dan memuat detail untuk maksimal 50 baris. Uji regresi meliputi halaman kedua, site kosong, pencarian tanpa membedakan kapitalisasi, filter ACK dan data downtime. Periksa job isolated-benchmark untuk angka aktual. Perbandingan antar-runner hanya indikatif.
 
-Berikutnya ukur kueri bersamaan dengan ingest, penggunaan memori dan disk, serta waktu pemulihan antrean saat database melambat. Uji cache hanya jika ada manfaat terukur dan buktikan invalidasi ketika status berubah. Lanjutkan v4 dengan simulasi 1.000 host dan uji alur operator. Target 10.000 host selama 24 jam tetap belum dibuktikan.
+Pengaturan MAX_PENDING_PUSH membatasi permintaan ingest dan replay yang sedang diproses per proses server (1–1.024, bawaan 64). DB_WRITERS tetap mengatur jumlah koneksi penulis. Jika semua slot sibuk, klien menerima HTTP 429 dan harus mengulang dengan jeda. Ini bukan antrean persisten. Tanpa buffer di sisi agen, laporan yang ditolak bisa hilang. Slot dipertahankan sampai operasi tulis selesai sekalipun koneksi HTTP terputus.
+
+Server memakai ulang prepared statement untuk dashboard dan NOC per koneksi. Hasil kueri tetap dibaca langsung sehingga perubahan status dan ACK terlihat pada permintaan berikutnya. Tidak ada klaim percepatan dari cache. Perlu uji A/B pada perangkat yang sama sebelum mengubah strategi kueri.
+
+## v4.0 · Validasi operator di lab
+
+Bukti pada 16 Desember 2026 WIB, commit [79ffaaf](https://github.com/Dot-Dodik/HWMonitoring/commit/79ffaafedbeedf92cbeef758b16a38c433ff96d67b70c0061889c2f7a304f5cf), [Rust and Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49609642416). Nomor tahap roadmap tidak mengubah versi paket atau menyatakan siap produksi.
+
+| Pengujian | Hasil pada runner tersebut |
+|---|---|
+| API Operator, 1.000 host dan 25.000 layanan | 20 halaman, 100 CRIT, grafik, ACK dan pemulihan menjadi 99 CRIT lulus. |
+| Dashboard bersamaan dengan 8 pengirim | 10 pembacaan, p95 108,95 ms. Sampel singkat, belum menjadi jaminan latensi. |
+| Penulisan terkunci selama 1,5 detik pada PostgreSQL sementara | 8 dari 16 permintaan diterima dan 8 menerima HTTP 429. Seluruh pengulangan eksplisit berhasil. Waktu sejak kunci dilepas sampai selesai 14,46 ms. Tambahan tepat 400 sampel. |
+| Sumber daya skenario API | Puncak memori proses server Rust 8.892 KiB, pertumbuhan database 20.529.152 byte. Angka tidak termasuk seluruh RAM mesin, WAL atau laju I/O. |
+| DOM dengan Compose sementara | 1.000 host dengan 3 layanan inti per host, 20 halaman unik, CRIT → grafik → kembali ke filter halaman 20. Waktu tunggu halaman maksimum 51,3 ms termasuk polling tes. Bukan pengukuran rendering perangkat fisik. |
+| Uji singkat terpisah | 3 putaran × 10.000 laporan dengan 16 klien. Satu kueri 200.000 layanan memerlukan 349 ms, lebih lambat dari satu pengamatan lama 228 ms. Tidak mengisolasi efek runner. |
+
+Untuk mereproduksi jalur API, gunakan lingkungan lab terisolasi dan jalankan scripts/benchmark.py setelah build server release. Uji DOM armada hanya aktif pada job Compose GitHub Actions dengan TEST_PULL=1. Belum ada bukti uji ketahanan 10.000 host selama 24 jam, pengukuran CPU dan I/O jangka panjang, maupun tinjauan visual oleh operator.
+
+## v5.0 · Setup dan agen
+
+Tahap awal mengubah formulir tambah dan edit host menjadi pratinjau per host. Periksa site, host, revisi, selisih nilai dan dampak sebelum menerapkan. Kembali mempertahankan draf, Batalkan membuangnya. API admin tetap memeriksa revisi saat penyimpanan. Ini belum mencakup penampungan perubahan di server, aktivasi beberapa host sekaligus atau pemulihan konfigurasi setelah diterapkan.
+
+Uji DOM juga menyimulasikan perubahan oleh admin lain setelah pratinjau dan memeriksa penolakan draf lama. Periksa CI terakhir. Berikutnya validasi pengaturan discovery, pemulihan konfigurasi di lab, dan matriks kompatibilitas agen Linux serta Windows. Uji distribusi simulasi per kelompok dengan pembatalan jika gagal tanpa menyentuh agen produksi.
 
 ## Navigasi v3.2
 
