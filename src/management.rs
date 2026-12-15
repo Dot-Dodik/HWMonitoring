@@ -299,6 +299,101 @@ pub async fn list(
         .get(0),
     ))
 }
+// HostContactProfile roles from Dot-Dodik/AddOn-cmk-Rust (MIT, bff7573).
+pub async fn contacts(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>> {
+    user.require(Role::Operator)?;
+    let sql = "SELECT jsonb_build_object('revision',coalesce(c.revision,0),
+        'contacts',coalesce(c.contacts,'{}'::jsonb))
+        FROM monitored_hosts h LEFT JOIN host_cardbook c ON c.host_id=h.id WHERE h.id=$1";
+    let row = a.db.query_opt(sql, &[&id]).await.map_err(db_err)?;
+    Ok(Json(row.ok_or(Code::NOT_FOUND)?.get(0)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cardbook {
+    revision: i64,
+    contacts: Value,
+}
+
+fn valid_person(person: &Value) -> bool {
+    let Some(fields) = person.as_object() else {
+        return false;
+    };
+    fields.iter().all(|(key, value)| {
+        let Some(s) = value.as_str() else {
+            return false;
+        };
+        if s.trim() != s || s.chars().any(char::is_control) {
+            return false;
+        }
+        match key.as_str() {
+            "name" => s.len() <= 120,
+            "email" => {
+                s.is_empty()
+                    || (s.len() <= 254
+                        && s.split_once('@').is_some_and(|(local, domain)| {
+                            !local.is_empty()
+                                && local
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+                                && domain.split('.').count() >= 2
+                                && domain.split('.').all(|part| {
+                                    !part.is_empty()
+                                        && part
+                                            .bytes()
+                                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                                })
+                        }))
+            }
+            "whatsapp" => {
+                let digits = s.strip_prefix('+').unwrap_or(s);
+                s.is_empty()
+                    || ((8..=15).contains(&digits.len())
+                        && !digits.starts_with('0')
+                        && digits.bytes().all(|b| b.is_ascii_digit()))
+            }
+            _ => false,
+        }
+    })
+}
+
+pub async fn save_contacts(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Path(id): Path<i64>,
+    Json(book): Json<Cardbook>,
+) -> Result<Code> {
+    user.require(Role::Admin)?;
+    let valid = book.contacts.as_object().is_some_and(|roles| {
+        roles.iter().all(|(role, person)| {
+            matches!(role.as_str(), "pic" | "it_ops" | "supervisor") && valid_person(person)
+        })
+    });
+    if !valid || book.revision < 0 {
+        return Err(Code::UNPROCESSABLE_ENTITY);
+    }
+    let sql = if book.revision == 0 {
+        "INSERT INTO host_cardbook(host_id,contacts)
+         SELECT id,$2 FROM monitored_hosts WHERE id=$1 AND $3::bigint=0
+         ON CONFLICT DO NOTHING"
+    } else {
+        "UPDATE host_cardbook SET contacts=$2,revision=revision+1 WHERE host_id=$1 AND revision=$3"
+    };
+    let changed =
+        a.db.execute(sql, &[&id, &book.contacts, &book.revision])
+            .await
+            .map_err(db_err)?;
+    if changed == 0 {
+        return Err(Code::CONFLICT);
+    }
+    Ok(Code::NO_CONTENT)
+}
+
 pub async fn inventory(
     State(a): Shared,
     Extension(user): Extension<User>,
