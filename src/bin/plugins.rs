@@ -106,3 +106,67 @@ fn isolate_bad_plugin() {
     fs::remove_file(&file).unwrap();
     fs::remove_dir(path).unwrap();
 }
+
+#[test]
+fn local_profile_startup() {
+    const CASE: &str = "RUSTMON_TEST_LOCAL_PROFILE";
+    if let Ok(case) = env::var(CASE) {
+        let result = init();
+        if case == "conflict" || case == "missing_dir" {
+            assert!(result.is_err());
+            assert!(PROFILE.get().is_none());
+            for key in ["SITE", "MONITOR_HOST", "AGENT_MODE", "AGENT_PROTOCOL"] {
+                assert!(env::var_os(key).is_none());
+            }
+            if case == "conflict" {
+                assert_eq!(env::var("INTERVAL").unwrap(), "60");
+            }
+        } else {
+            result.unwrap();
+            assert_eq!(PROFILE.get().unwrap().revision, 7);
+            assert_eq!(env::var("SITE").unwrap(), "lab");
+            assert_eq!(env::var("MONITOR_HOST").unwrap(), "node");
+            assert_eq!(env::var("AGENT_MODE").unwrap(), case);
+            assert_eq!(env::var("AGENT_PROTOCOL").unwrap(), "2");
+            assert_eq!(env::var("INTERVAL").unwrap(), "30");
+        }
+        println!("profile case passed: {case}");
+        return;
+    }
+
+    // Keep startup configuration and the OnceLock private to each child.
+    let dir = env::temp_dir().join(format!("profile-test-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("profile.json");
+    for case in ["push", "pull", "hybrid", "conflict", "missing_dir"] {
+        let mode = match case {
+            "conflict" | "missing_dir" => "push",
+            _ => case,
+        };
+        let profile = serde_json::json!({
+            "version": 1, "site": "lab", "host": "node", "revision": 7,
+            "plugins": ["queue"], "mode": mode, "interval": 30
+        });
+        fs::write(&file, profile.to_string()).unwrap();
+        let mut child = std::process::Command::new(env::current_exe().unwrap());
+        child.args(["--exact", "plugins::local_profile_startup", "--nocapture"]);
+        child.env(CASE, case).env("AGENT_PROFILE", &file);
+        for key in ["SITE", "MONITOR_HOST", "AGENT_MODE", "AGENT_PROTOCOL"] {
+            child.env_remove(key);
+        }
+        child.env_remove("INTERVAL").env_remove("PLUGIN_DIR");
+        if case != "missing_dir" {
+            child.env("PLUGIN_DIR", &dir);
+        }
+        if case == "conflict" {
+            child.env("INTERVAL", "60");
+        }
+        let output = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{case}: {stdout} {stderr}");
+        assert!(stdout.contains(&format!("profile case passed: {case}")));
+    }
+    fs::remove_file(file).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
