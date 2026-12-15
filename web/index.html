@@ -1237,6 +1237,7 @@
             <legend>${label}</legend>
             <label>Nama<input name="${key}_name" maxlength="120"></label>
             <label>Email<input name="${key}_email" type="email" maxlength="254"></label>
+            <label>Telegram chat ID<input name="${key}_telegram_chat_id" maxlength="20"></label>
             <label>WhatsApp<input name="${key}_whatsapp" type="tel" placeholder="+628…" maxlength="16"></label>
           </fieldset>`).join("")}
           <small>Gunakan kode negara. Kosongkan kolom untuk menghapus kontak.</small>
@@ -1244,7 +1245,7 @@
           <button type="button">Kembali</button></form>`;
         const form = root.querySelector("form");
         form.querySelector('[type="button"]').onclick = () => discover(id);
-        const fields = ["name","email","whatsapp"];
+        const fields = ["name","email","whatsapp","telegram_chat_id"];
         for (const key of Object.keys(roles)) for (const field of fields)
           form.elements[key+"_"+field].value = book.contacts[key]?.[field] || "";
         if (!admin) return;
