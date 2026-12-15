@@ -301,6 +301,9 @@ async function test() {
   $("hostForm").requestSubmit();
   await wait(() => $("hostRows").textContent.includes("archived"));
   console.log("PASS DOM host management and service discovery");
+  if (process.env.GITHUB_ACTIONS === "true" && process.env.TEST_PULL === "1") {
+    await fleetWalk(url, dom.window, $, wait);
+  }
   dom.window.close();
   browserLayouts();
 }
@@ -308,6 +311,62 @@ test().catch((e) => {
   console.error(e);
   process.exit(1);
 });
+
+// CI-only Compose fixture. Never accept a user-provided destination.
+async function fleetWalk(url, w, $, wait) {
+  assert.equal(url, "http://127.0.0.1:8080");
+  const site = "ui-fleet";
+  await Promise.all(Array.from({ length: 8 }, async (_, lane) => {
+    for (let i = lane; i < 1000; i += 8) {
+      const response = await fetch(url + "/api/ingest", {
+        method: "POST", redirect: "error",
+        headers: { "Authorization": "Bearer " + process.env.AGENT_TOKEN,
+                   "Content-Type": "application/json" },
+        body: JSON.stringify({site, host:"fleet-" + String(i).padStart(4,"0"),
+          cpu: i % 10 === 0 ? 99 : 35, memory: 50, disk: 40})
+      });
+      assert.equal(response.status, 204);
+    }
+  }));
+  $("menuSearch").click();
+  $("menuFilter").value = "fleet-";
+  $("menuFilter").dispatchEvent(new w.Event("input"));
+  Array.from($("destinations").querySelectorAll("button"))
+    .find(b => b.textContent.startsWith("Cari host")).click();
+  await wait(() => $("matrixRows").textContent.includes("fleet-0000"));
+  const unique = new Set();
+  const elapsed = [];
+  for (let i = 0; i < 20; i++) {
+    if (i) {
+      const before = performance.now();
+      $("hostNext").click();
+      await wait(() => $("hostPage").textContent === "Page " + (i + 1));
+      elapsed.push(performance.now() - before);
+    }
+    assert.equal($("matrixRows").rows.length, 50);
+    for (const row of $("matrixRows").rows) {
+      assert.equal(row.cells[2].textContent, site);
+      assert.equal(row.cells[7].textContent, "3");
+      unique.add(row.cells[1].querySelector("button").textContent);
+    }
+  }
+  assert.equal(unique.size, 1000);
+  assert.ok($("hostNext").disabled);
+  const crit = $("matrixRows").querySelector('button[data-state="CRIT"]');
+  crit.click();
+  await wait(() => $("hostServices") && $("hostServices").querySelector("button"));
+  assert.equal($("serviceState").value, "CRIT");
+  $("hostServices").querySelector("button").click();
+  await wait(() => $("backServices") && $("trendPanel").querySelector("circle"));
+  $("backServices").click();
+  assert.equal($("serviceState").value, "CRIT");
+  $("modal").close();
+  assert.equal($("hostQ").value, "fleet-");
+  assert.equal($("hostPage").textContent, "Page 20");
+  assert.ok($("matrixRows").textContent.includes("fleet-0999"));
+  console.log("PASS DOM 1000 hosts / 20 pages, CRIT to graph and back, max_page_wait_ms=" +
+    Math.max(...elapsed).toFixed(1));
+}
 
 function browserLayouts() {
   // Local fixture only. Never put CI credentials into the generated HTML.
