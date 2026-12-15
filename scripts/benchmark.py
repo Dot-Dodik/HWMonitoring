@@ -92,8 +92,11 @@ def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None):
 def launch(env, sql, exercise):
     port = free_port()
     admin, agent = secrets.token_hex(24), secrets.token_hex(24)
+    operator = secrets.token_hex(24)
+    slots = "8" if exercise is operator_lab else "64"
     url = f"postgresql://postgres:{env['PGPASSWORD']}@{LOCAL}:{env['PGPORT']}/postgres"
     with sp.Popen([SERVER], env=dict(DATABASE_URL=url, ADMIN_TOKEN=admin, AGENT_TOKEN=agent,
+                                     OPERATOR_TOKEN=operator, MAX_PENDING_PUSH=slots,
                                      BIND_ADDR=f"{LOCAL}:{port}", POLL_ROLE="central"),
                   stdout=sp.DEVNULL, stderr=sp.DEVNULL) as server:
         try:
@@ -110,6 +113,8 @@ def launch(env, sql, exercise):
                 time.sleep(.1)
             else:
                 raise RuntimeError("server startup timeout")
+            if exercise is operator_lab:
+                return operator_lab(port, agent, operator, sql, server, env)
             if exercise is not None:
                 return exercise(port, agent, admin, sql, server)
             cycle(port, agent, 0)
@@ -162,7 +167,132 @@ def launch(env, sql, exercise):
                 server.kill()
 
 
+def operator_lab(port, agent, operator, sql, server, env):
+    """Independent 1k fleet. The server and DB are both created by run() on loopback."""
+    import math
+    from concurrent.futures import wait
+    from contextlib import contextmanager
+
+    def request(path, key=operator, body=None, expected=(200,)):
+        with closing(HTTPConnection(LOCAL, port, timeout=20)) as conn:
+            conn.request("POST" if body is not None else "GET", "/api/" + path,
+                         json.dumps(body) if body is not None else None,
+                         {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+            response = conn.getresponse()
+            raw = response.read()
+            if response.status not in expected:
+                raise RuntimeError(f"{path}: HTTP {response.status}")
+            return json.loads(raw) if raw and response.status == 200 else response.status
+
+    def push(n, cpu=30, allow_busy=False):
+        payload = dict(host=f"host-{n:04d}", site="fleet", cpu=cpu, memory=45, disk=20,
+                       services={f"lab.{k}": k for k in range(22)})
+        return request("ingest", agent, payload, (204, 429) if allow_busy else (204,))
+
+    def samples():
+        return int(sql("SELECT count(*) FROM samples"))
+
+    def memory():
+        fields = Path(f"/proc/{server.pid}/status").read_text().splitlines()
+        return int(next(line for line in fields if line.startswith("VmHWM:")).split()[1])
+
+    def db_size():
+        return int(sql("SELECT pg_database_size(current_database())"))
+
+    @contextmanager
+    def pause_writes():
+        # Lock only this disposable database. Reading the dashboard must remain possible.
+        with sp.Popen(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1"], env=env, text=True,
+                      stdin=sp.PIPE, stdout=sp.PIPE) as lock:
+            try:
+                lock.stdin.write("BEGIN; SET LOCAL idle_in_transaction_session_timeout='15s';"
+                                 "LOCK TABLE checks IN SHARE MODE; SELECT 1;\n")
+                lock.stdin.flush()
+                assert lock.stdout.readline().strip() == "1"
+                yield
+            finally:
+                lock.stdin.close()
+                lock.wait(timeout=5)  # EOF rolls back the lock transaction.
+
+    start_bytes = db_size()
+    with ThreadPoolExecutor(8) as pool:
+        assert list(pool.map(push, range(1000))) == [204] * 1000
+        sql("UPDATE checks SET decision='active' WHERE decision='new'")
+        sql("ANALYZE checks")
+        assert samples() == 3000
+        # Release the dashboard and all eight writers together.
+        from threading import Barrier
+        start = Barrier(9, timeout=10)
+
+        def load(offset):
+            start.wait()
+            for n in range(offset, 1000, 8):
+                push(n, 99 if n % 10 == 0 else 30)
+
+        workers = [pool.submit(load, n) for n in range(8)]
+        start.wait()
+        timings = []
+        while any(not task.done() for task in workers):
+            begin = time.perf_counter()
+            view = request("dashboard?site=fleet")
+            timings.append(1000 * (time.perf_counter() - begin))
+            assert (view["hosts"], view["services"], len(view["rows"])) == (1000, 25000, 50)
+        for task in workers:
+            task.result()
+        assert timings and samples() == 28000
+        p95 = sorted(timings)[math.ceil(.95 * len(timings)) - 1]
+        print(f"PASS concurrent dashboard reads={len(timings)} p95_ms={p95:.2f}", flush=True)
+
+    # Walk every host page as Operator, then follow one incident to its graph and ACK.
+    fleet = set()
+    for page in range(20):
+        rows = request(f"hosts?site=fleet&status=enabled&page={page}")
+        assert len(rows) == (51 if page < 19 else 50)
+        for row in rows[:50]:
+            assert sum(row["states"].values()) == row["active"] == 25
+            fleet.add(row["host"])
+    assert len(fleet) == 1000
+    host, = request("hosts?site=fleet&q=host-0000")
+    assert host["states"]["CRIT"] == 1
+    services = request(f"hosts/{host['id']}")["services"]
+    cpu, = [s for s in services if s["name"] == "CPU"]
+    path = f"checks/{cpu['id']}"
+    assert request("dashboard?site=fleet&status=CRIT")["matches"] == 100
+    assert request("dashboard?site=fleet&status=CRIT&noc=true")["matches"] == 100
+    detail = request(path)
+    assert detail["check"]["state"] == "CRIT" and detail["history"][-1]["value"] == 99
+    assert request(path + "/series?days=1")["points"][-1]["high"] == 99
+    request(path + "/ack", operator, dict(note="lab", changed=detail["check"]["changed"]), (204,))
+    assert request("dashboard?site=fleet&status=ACK")["matches"] == 1
+    push(0)
+    assert request("dashboard?site=fleet&status=ACK")["matches"] == 0
+    assert request("dashboard?site=fleet&status=CRIT&noc=true")["matches"] == 99
+    print("PASS operator 1000 hosts / 25000 services, NOC, history, ACK and recovery", flush=True)
+
+    # Force overload with 16 requests and eight slots. Retry only explicit refusals.
+    before = samples()
+    with ThreadPoolExecutor(16) as pool:
+        with pause_writes():
+            pending = {pool.submit(push, n, 35, True): n for n in range(16)}
+            completed, waiting = wait(pending, timeout=1.5)
+            assert len(completed) == len(waiting) == 8
+            assert all(f.result() == 429 for f in completed)
+            assert request("dashboard?site=fleet")["hosts"] == 1000
+            released = time.perf_counter()
+        assert all(f.result() == 204 for f in waiting)
+        retries = [pool.submit(push, pending[f], 35) for f in completed]
+        assert all(f.result() == 204 for f in retries)
+        recovery_ms = (time.perf_counter() - released) * 1000
+    assert samples() - before == 16 * 25
+    assert sql("SELECT count(*) FROM checks WHERE host<'host-0016' AND service='CPU' "
+               "AND value=35") == "16"
+    print(f"PASS pressure 8 accepted + 8 retried, recovery_ms={recovery_ms:.2f} "
+          f"server_peak_kib={memory()} db_growth_bytes={db_size()-start_bytes}", flush=True)
+
+
 if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        run(Path(directory), operator_lab)
     with tempfile.TemporaryDirectory() as directory:
         run(Path(directory))
 
