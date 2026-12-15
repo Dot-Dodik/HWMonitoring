@@ -1,4 +1,15 @@
-# HWMonitoring · RustMon 2.1.0
+# HWMonitoring · RustMon 2.2.0
+
+## Cardbook
+
+Buka Hosts → detail host → Cardbook. Operator dan Admin dapat membaca
+kontak PIC, IT Ops dan atasan. Hanya Admin dapat mengganti profil.
+Nomor WhatsApp memakai kode negara. Tidak ada pengiriman pesan.
+Model peran mengadaptasi HostContactProfile dari Dot-Dodik/AddOn-cmk-Rust
+(MIT, bff7573). Data berada pada tabel host_cardbook, terpisah dari inventaris.
+GET dan POST /api/hosts/{id}/contacts menggunakan revision dan contacts.
+POST mengganti seluruh profil. Muat ulang bila terjadi konflik revisi (409).
+Lindungi koneksi dan cadangan PostgreSQL karena kontak berisi data pribadi.
 
 ## NOC Command Center
 
@@ -614,7 +625,7 @@ host, token, sertifikat privat atau kunci bersama paket.
 ### Linux
 
 Di direktori unduhan jalankan `sha256sum -c *.deb.sha256`, kemudian
-`sudo apt install ./hwmonitoring-agent-2.1.0-linux-amd64.deb`.
+`sudo apt install ./hwmonitoring-agent-2.2.0-linux-amd64.deb`.
 Paket menempatkan biner di /usr/bin dan tidak menyalakan layanan otomatis.
 Siapkan /etc/hwmonitoring/agent.env secara privat sesuai bagian agen Linux.
 Jika pernah memasang unit secara manual, periksa lokasi executable di unit

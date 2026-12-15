@@ -1,4 +1,4 @@
-# HWMonitoring 2.1.0
+# HWMonitoring 2.2.0
 
 Tampilan NOC mengelompokkan layanan aktif per site dan host sebelum
 paginasi. Klik kartu untuk membuka layanan prioritas yang cocok dengan
@@ -30,8 +30,8 @@ Tidak perlu instalasi Checkmk, Livestatus atau RRDTool.
 
 ## Kompatibilitas
 
-Versi `2.1.0` mempertahankan
-format agen JSON v1 dan v2, nama volume Compose, skema migrasi revisi 13,
+Versi `2.2.0` mempertahankan
+format agen JSON v1 dan v2, nama volume Compose, skema migrasi revisi 14,
 serta paket Linux, Windows dan Android dari seri 1.x.
 
 ## Gerbang rilis
@@ -40,7 +40,7 @@ serta paket Linux, Windows dan Android dari seri 1.x.
   LDAP, webhook, upgrade sintetis dan benchmark 10.000 host harus lulus.
 - `scripts/test-upgrade.py` harus berhasil dua kali untuk basis v1.0.0 dan
   v1.8.0 tanpa kehilangan histori, ACK, aturan atau alias host.
-- `scripts/release-check.py 2.1.0` harus memastikan seluruh identitas
+- `scripts/release-check.py 2.2.0` harus memastikan seluruh identitas
   versi sama, container tetap berjalan sebagai UID 10001 dan repositori
   tidak melacak materi kunci atau signing.
 - APK rilis CI biasa tetap tanpa tanda tangan. Workflow `Android signed release`
