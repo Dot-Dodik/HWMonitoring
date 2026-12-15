@@ -1616,6 +1616,33 @@
         root.textContent = e.message;
       }
     }
+    function inventoryTree(host, services) {
+      const branches = [
+        ["Prosesor", /^(cpu|processor)/i],
+        ["Memori", /^(memory|ram|swap)/i],
+        ["Penyimpanan", /^(disk|storage|filesystem|health_storage)/i],
+        ["Sensor", /^(temperature|temp|fan|battery|health_battery)/i],
+        ["Jaringan", /^(ping|network|wifi|latency)/i],
+        ["Sistem dan aplikasi", /^(system|process|uptime|app[._-])/i],
+        ["Layanan lain", /.*/],
+      ].map(([name, pattern]) => ({name,pattern,items:[]}));
+      for (const service of services) {
+        const branch = branches.find(b => b.pattern.test(service.name));
+        branch.items.push(service);
+      }
+      const age = host.last_seen ? Date.now() - Date.parse(host.last_seen) : null;
+      const status = age == null ? "PENDING" : age > 180000 ? "STALE" : "ONLINE";
+      return '<details class="pad" id="inventoryTree"><summary>Inventaris · ' +
+        services.length + ' layanan · ' + status + '</summary>' +
+        '<p class="muted">Dikelompokkan menurut nama metrik agen. Model perangkat dan daftar paket perangkat lunak belum dilaporkan.</p>' +
+        branches.filter(b => b.items.length).map(b =>
+          '<details class="pad"><summary>' + b.name + ' · ' + b.items.length + '</summary>' +
+          b.items.map(item => '<p><strong>' + esc(item.name) + '</strong> · ' +
+            measurement(item) + ' · ' + esc(item.lifecycle) + '<br><small>' +
+            (item.seen ? new Date(item.seen).toLocaleString("id-ID") : "Belum ada laporan") +
+            '</small></p>').join("") + '</details>').join("") +
+        (services.length ? "" : "<p>Belum ada data layanan.</p>") + "</details>";
+    }
     async function discover(id, edit = false) {
       const path = "hosts/" + id;
       try {
@@ -1625,6 +1652,7 @@
         openHostDialog(`<small>Service discovery · ${esc(h.site)} · ${h.mode} · ${h.status}</small><h2>${esc(h.host)}</h2>
  ${["admin","operator"].includes(document.body.dataset.role) ? '<button id="bookOpen">Cardbook</button>' : ""}
  <p>Last report · ${h.last_seen ? new Date(h.last_seen).toLocaleString() : "Belum ada laporan"}</p>
+ ${inventoryTree(h, services)}
  <div class="row"><button id="reloadHost">Refresh</button><button id="editHost">Edit host</button>${active && h.mode !== "push" ? '<button id="poll" class="green">Pull now</button>' : ""}</div>
  ${active ? '<details class="admin-only"><summary>Agent Bakery · Linux / Windows</summary><p>Unduh profil JSON tanpa token. Nama plugin dipisahkan koma.</p><form id="bake"><label>Interval push (detik)<input type="number" required min="5" max="120" id="bakeInterval" value="60"></label><label>Plugin lokal<input id="bakePlugins" placeholder="queue, orders"></label><button class="green">Unduh profil</button></form></details>' : ""}
  <p class="muted">${active ? "Service tambahan memerlukan persetujuan. Vanished berarti tidak muncul dalam dua laporan lengkap." : "Aktifkan host untuk mengelola service."}</p>
