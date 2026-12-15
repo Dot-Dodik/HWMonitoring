@@ -87,7 +87,7 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20)") != "4":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21)") != "5":
         raise RuntimeError("missing migrations")
     if revision == 15:
         verify_export(request("checks/1/xlsx?days=1", admin))
@@ -207,6 +207,55 @@ def bulk_check(port, admin, sql):
     print("PASS bulk actions, idempotency, audit, stale targets and downtime boundaries")
 
 
+def setup_check(port, admin, sql):
+    def call(path, body=None, code=200):
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("GET" if body is None else "POST", "/api/" + path,
+                         None if body is None else json.dumps(body),
+                         {"Authorization": "Bearer " + admin, "Content-Type": "application/json"})
+            response = conn.getresponse()
+            assert response.status == code, (path, response.status, response.read())
+            if code == 200:
+                return json.load(response)
+
+    def config(index):
+        return dict(site="fixture", host=f"node-{index}", alias="", status="paused",
+                    id=int(sql(f"SELECT id FROM monitored_hosts WHERE host='node-{index}'")),
+                    mode="push", revision=1)
+
+    a, b = config(2), config(3)
+    endpoint = "host-changes"
+    host = "hosts/" + str(a["id"])
+    before = call(host)
+    call(endpoint, [], 400)
+    call(endpoint, [a, a], 400)
+    call(endpoint, [a, dict(b, site="other")], 409)
+    call(endpoint, [a, dict(b, revision=2)], 409)
+    call(endpoint, [a, dict(b, mode="pull", status="enabled")], 422)
+    assert call(host)["host"]["status"] == "enabled"
+    assert call(host + "/history") == []
+    assert len(call(endpoint, [a, b])) == 2
+    call(endpoint, [a, b], 409)
+    history = call(host + "/history")
+    assert len(history) == 1 and history[0]["status"] == "enabled"
+    assert call(host)["host"]["status"] == "paused"
+    restored = [dict(item, status="enabled", revision=2) for item in (a, b)]
+    assert len(call(endpoint, restored)) == 2
+    assert call(host)["services"] == before["services"]
+    for revision in range(3, 25):
+        call("hosts", dict(restored[0], revision=revision, alias=f"rev-{revision}"))
+    revisions = call(host + "/history")
+    assert [row["revision"] for row in revisions] == list(range(24, 4, -1))
+    check = before["services"][0]
+    service = host + "/services/" + str(check["id"])
+    decision = dict(previous="active", decision="ignored", seen=check["seen"], misses=0)
+    call(service, dict(decision, decision="active"), 400)
+    call(service, decision, 204)
+    call(service, decision, 409)
+    call(service, dict(decision, previous="ignored", decision="active"), 204)
+    print("PASS grouped activation, stale rollback, 20 revisions and discovery conflicts")
+
+
 def dashboard_baseline(port, token, admin, sql, server):
     """Synthetic distribution only. Stale data does not imply a host is down."""
     from time import perf_counter
@@ -257,6 +306,7 @@ def dashboard_baseline(port, token, admin, sql, server):
     bulk_check(port, admin, sql)
     acknowledged = page("status=ACK")
     assert acknowledged["matches"] == 1 and acknowledged["rows"][0]["ack"] == "lab"
+    setup_check(port, admin, sql)
     print("PASS dashboard pagination, state filters, empty scope and ACK")
 
 
