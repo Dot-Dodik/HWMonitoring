@@ -126,12 +126,11 @@ pub async fn latest(
     user.require(Role::Viewer)?;
     let sql = "SELECT workbook FROM report_schedule
         WHERE check_id=$1 AND days=$2 AND workbook IS NOT NULL";
-    let row = a
-        .db
-        .query_opt(sql, &[&id, &period.days])
-        .await
-        .map_err(db_err)?
-        .ok_or(Code::NOT_FOUND)?;
+    let row =
+        a.db.query_opt(sql, &[&id, &period.days])
+            .await
+            .map_err(db_err)?
+            .ok_or(Code::NOT_FOUND)?;
     Ok(attachment(row.get(0)))
 }
 
