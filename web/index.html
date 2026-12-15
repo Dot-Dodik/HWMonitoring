@@ -489,6 +489,36 @@
     }
     body:not([data-role="admin"]) :is(#addHost, [data-edit], #editHost, #inventory button, .admin-only),
     body[data-role="viewer"] :is(#ack, #undo, #poll, [data-read]) { display: none !important; }
+    body.contrast { --line:#86999f; --muted:#eee; --panel:#101619; background:#050809; color:white }
+    body.contrast :is(button,input,select,td) { border-color:var(--line) }
+    #panel:not([hidden]) { display:grid; grid-template-columns:minmax(0,1fr); gap:12px }
+    #workspace { min-width:0 }
+    #rail { overflow:auto }
+    #rail button { min-height:52px; font-weight:bold }
+    #rail button:first-child { font-size:17px; letter-spacing:1px }
+    #rail [aria-current] { box-shadow:inset 3px 0 var(--green); color:var(--green); background:#25383b }
+    #rail button:first-child[aria-current] { color:#09231b; background:var(--green) }
+    #crumbs { display:flex; gap:10px; align-items:center; padding-top:14px; color:var(--muted); font-size:13px }
+    #crumbs button { background:none; color:var(--green); border:none; padding:4px 0 }
+    #summary { display:block; background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:16px; align-self:start }
+    #summary strong { display:block; margin:8px 0 18px; font-size:20px; overflow-wrap:anywhere }
+    #summary small { color:var(--muted) }
+    #summary button { width:100%; margin-top:10px }
+    @media(min-width:821px) {
+      main:has(#panel:not([hidden])) { padding-left:102px; max-width:none }
+    }
+    @media(min-width:1151px) {
+      #panel:has(#summary:not([hidden])) { grid-template-columns:minmax(0,1fr) 210px }
+      #summary { position:sticky; top:12px; margin-top:14px }
+    }
+    @media(max-width:1150px) {
+      #summary { grid-row:1; margin-top:8px }
+    }
+    @media(max-width:820px) {
+      #rail button:first-child { display:block; font-size:12px; padding:8px 0 }
+      #rail button { min-width:60px }
+      header { padding:10px 0 }
+    }
   </style>
 
   <main>
@@ -517,8 +547,19 @@
     </article>
     <div id="error" class="err" role="alert"></div>
     <div id="panel" hidden>
+      <nav id="rail" aria-label="Navigasi utama">
+        <button id="goMonitor" onclick="navigateTo('services')" aria-label="Monitor layanan">RM</button>
+        <button onclick="navigateTo('services'); $('q').focus()">Cari</button>
+        <button id="goNoc" onclick="navigateTo('noc')">NOC</button>
+        <button id="goHosts" onclick="navigateTo('hosts')">Hosts</button>
+        <button onclick="reports()">Laporan</button>
+      </nav>
+      <div id="workspace">
+      <div id="crumbs" aria-label="Lokasi halaman">
+        <button onclick="navigateTo('services')">Monitor</button> / <span id="crumbPage">Services</span>
+      </div>
       <header>
-        <h1 id="viewTitle">RustMon / Main dashboard</h1>
+        <h1 id="viewTitle">Services</h1>
         <button
           id="showHosts"
           class="active"
@@ -526,6 +567,8 @@
         >
           Hosts
         </button>
+        <button id="toggleSummary" aria-controls="summary" aria-expanded="false">Ringkasan</button>
+        <button id="contrast" aria-pressed="false">Kontras tinggi</button>
         <button class="admin-only" id="audit">Audit</button>
         <button id="inbox" onclick="inbox(true)">Notifikasi</button>
         <small id="role"></small><span class="demo">LIVE</span><small id="stamp" class="end"></small
@@ -599,7 +642,7 @@
         <div class="grid" id="rings"></div>
         <article>
           <h3>
-            <span id="viewTitle">Services</span> <small id="matches"></small
+            <span id="listTitle">Services</span> <small id="matches"></small
             ><button class="end chip" id="prev">← Prev</button
             ><button id="next" class="chip">Next →</button>
           </h3>
@@ -629,6 +672,15 @@
           detik · Klik service untuk grafik dan riwayat.
         </footer>
       </section>
+      </div>
+      <aside id="summary" hidden aria-label="Ringkasan monitoring">
+        <small>Site yang dipantau</small><strong id="summarySite"></strong>
+        <small>Host aktif / total</small><strong id="summaryHosts"></strong>
+        <small>Layanan bermasalah</small><strong id="summaryProblems"></strong>
+        <small id="summaryTime"></small>
+        <button id="openProblems">Lihat masalah</button>
+        <button onclick="$('toggleSummary').click()">Tutup panel</button>
+      </aside>
     </div>
     <dialog id="modal">
       <div id="content"></div>
@@ -737,6 +789,37 @@
       const card = e.target.closest("button[data-i]");
       if (card) detail(card.dataset.i);
     };
+    function syncLocation(hostsOpen) {
+      const name = hostsOpen ? "Host management" : nocMode ? "NOC · Host" : "Services";
+      $("viewTitle").textContent = $("crumbPage").textContent = name;
+      const current = hostsOpen ? "goHosts" : nocMode ? "goNoc" : "goMonitor";
+      for (const id of ["goMonitor", "goHosts", "goNoc"]) {
+        if (id === current) $(id).setAttribute("aria-current", "page");
+        else $(id).removeAttribute("aria-current");
+      }
+    }
+    function navigateTo(view) {
+      if (view !== "hosts") {
+        if (nocMode !== (view === "noc")) page = 0;
+        nocMode = view === "noc";
+      }
+      showHosts(view === "hosts");
+    }
+    function setSummary(open) {
+      $("summary").hidden = !open;
+      $("toggleSummary").setAttribute("aria-expanded", String(open));
+    }
+    setSummary(window.innerWidth > 1150);
+    $("toggleSummary").onclick = () => setSummary($("summary").hidden);
+    $("contrast").onclick = () => {
+      $("contrast").setAttribute("aria-pressed", String(document.body.classList.toggle("contrast")));
+    };
+    $("openProblems").onclick = () => {
+      $("status").value = "PROBLEM";
+      $("q").value = "";
+      page = 0;
+      navigateTo("services");
+    };
     $("noc").onclick = () => {
       nocMode = !nocMode;
       page = 0;
@@ -796,7 +879,12 @@
         $("next").disabled = (page + 1) * 50 >= r.matches;
         $("empty").hidden = r.rows.length > 0;
         $("noc").setAttribute("aria-pressed", String(nocMode));
-        $("viewTitle").textContent = nocMode ? "NOC · Host" : "Services";
+        $("summarySite").textContent = site || "Semua site";
+        $("summaryHosts").textContent = (r.hosts - r.stale) + " / " + r.hosts;
+        $("summaryProblems").textContent = String(r.services - (r.states.OK || 0));
+        $("summaryTime").textContent = $("stamp").textContent;
+        syncLocation(false);
+        $("listTitle").textContent = nocMode ? "NOC · Host" : "Services";
         $("cards").hidden = !nocMode;
         $("serviceTable").hidden = nocMode;
         $("cards").innerHTML = nocMode ? r.rows.map(hostCard).join("") : "";
@@ -1128,9 +1216,7 @@
     function showHosts(on) {
       $("monitor").hidden = on;
       $("hostView").hidden = !on;
-      $("viewTitle").textContent = on
-        ? "RustMon / Hosts"
-        : "RustMon / Main dashboard";
+      syncLocation(on);
       $("showHosts").textContent = on ? "Dashboard" : "Hosts";
       if (on) {
         ++seq;
@@ -1385,3 +1471,4 @@
     };
   </script>
 </html>
+
