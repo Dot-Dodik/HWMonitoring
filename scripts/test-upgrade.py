@@ -238,7 +238,26 @@ def dashboard_baseline(port, token, admin, sql, server):
                 data["matches"], len(data["rows"])) != (68, 44, 1515, expected, count, min(50, count)):
                 raise RuntimeError(f"unexpected dashboard totals for {query}")
         print(f"PASS dashboard {query or 'ALL'} n=20 p95={sorted(timings)[18]:.2f}ms")
+    def page(query):
+        with closing(HTTPConnection(LOCAL, port, timeout=8)) as conn:
+            conn.request("GET", "/api/dashboard?" + query, headers={"Authorization": "Bearer " + admin})
+            res = conn.getresponse()
+            assert res.status == 200
+            return json.load(res)
+
+    first = page("site=fixture&status=CRIT")
+    second = page("site=fixture&status=CRIT&page=1")
+    rows = first["rows"] + second["rows"]
+    assert len(rows) == len({r["id"] for r in rows}) == 98
+    assert all(r["state"] == "CRIT" and "downtime_revision" in r and "age" in r for r in rows)
+    assert [r["id"] for r in first["rows"]] == [r["id"] for r in page("status=CRIT")["rows"]]
+    assert page("site=fixture&q=SERVICE-1515")["matches"] == 1
+    assert page("site=absent")["states"] == {}
+    assert page("page=100")["matches"] == 1515 and page("page=100")["rows"] == []
     bulk_check(port, admin, sql)
+    acknowledged = page("status=ACK")
+    assert acknowledged["matches"] == 1 and acknowledged["rows"][0]["ack"] == "lab"
+    print("PASS dashboard pagination, state filters, empty scope and ACK")
 
 
 if __name__ == "__main__":
