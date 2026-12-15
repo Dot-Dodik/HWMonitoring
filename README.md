@@ -1,4 +1,8 @@
-# HWMonitoring · RustMon 2.9.0
+# HWMonitoring · RustMon 3.0.0
+
+Panduan upgrade, kompatibilitas dan batasan kandidat rilis ada di
+[RELEASE.md](RELEASE.md). Untuk pemeriksaan akses serta uji beban
+integrasi native lihat [NATIVE-REVIEW.md](NATIVE-REVIEW.md).
 
 ## Ekspor Excel per layanan
 
@@ -733,7 +737,7 @@ host, token, sertifikat privat atau kunci bersama paket.
 ### Linux
 
 Di direktori unduhan jalankan `sha256sum -c *.deb.sha256`, kemudian
-`sudo apt install ./hwmonitoring-agent-2.9.0-linux-amd64.deb`.
+`sudo apt install ./hwmonitoring-agent-3.0.0-linux-amd64.deb`.
 Paket menempatkan biner di /usr/bin dan tidak menyalakan layanan otomatis.
 Siapkan /etc/hwmonitoring/agent.env secara privat sesuai bagian agen Linux.
 Jika pernah memasang unit secara manual, periksa lokasi executable di unit

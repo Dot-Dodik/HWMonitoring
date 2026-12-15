@@ -9,6 +9,7 @@ import subprocess as sp
 from benchmark import run, LOCAL
 
 BASELINES = (
+    ("v2.3.0", "1c4660d544b114964c07e3bef1a1b55e445c87293d01e341b8a45accda8ae4ce", 15),
     ("v1.0.0", "9a8b276c60d2448a520697a2e4bcf55540e15d9af4468f3d7aa89c029af68598", 9),
     ("v1.8.0", "a80d0e0e020cef0aae1be8d44215cf51072ddfd5504f87fae3055444020a4228", 13),
 )
@@ -23,6 +24,15 @@ def seed(sql, commit, revision):
         VALUES ('lab','legacy','CPU',95,'CRIT','investigating',70,90,'%');
         INSERT INTO samples(check_id,value,state) SELECT id,value,state FROM checks;
         COMMIT;""")
+    if revision == 15:
+        # A real v2.3 queue row has neither digest metadata nor a policy.
+        sql("""BEGIN;
+            INSERT INTO host_cardbook(host_id,revision,contacts)
+            VALUES(1,7,'{"pic":{"email":"legacy@example.invalid"}}');
+            INSERT INTO contact_queue(notification,host_id,revision,channel,person,attempts,due)
+            SELECT id,1,7,'email','pic',2,now()+interval '1 day'
+            FROM notifications WHERE check_id=1 ORDER BY id LIMIT 1;
+            COMMIT;""")
 
 
 def verify(port, token, admin, sql, server, revision):
@@ -46,8 +56,17 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("host alias changed")
     if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18)") != "2":
         raise RuntimeError("missing migrations")
-    if sql("SELECT count(*) FROM host_cardbook") != "0":
+    if revision == 15:
+        saved = sql("""SELECT b.revision,b.contacts->'pic'->>'email',q.attempts,
+            q.digest_at IS NULL AND q.items IS NULL AND NOT q.escalation,
+            contact_message(q) FROM contact_queue q JOIN host_cardbook b USING(host_id)
+            WHERE q.revision=b.revision AND q.due>now()""")
+        if saved != "7|legacy@example.invalid|2|t|CRIT lab legacy CPU":
+            raise RuntimeError("legacy contact delivery changed")
+    elif sql("SELECT count(*) FROM host_cardbook") != "0":
         raise RuntimeError("unexpected contacts")
+    if sql("SELECT (SELECT count(*) FROM contact_policy)+(SELECT count(*) FROM report_schedule)") != "0":
+        raise RuntimeError("upgrade enabled scheduling")
     if sql("SELECT count(*) FROM webhook_queue") != "0":
         raise RuntimeError("unexpected notification")
     if len(item["history"]) == 1:

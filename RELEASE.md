@@ -1,10 +1,36 @@
-# HWMonitoring 2.9.0
+# HWMonitoring 3.0.0
+
+## Kandidat 3.0 dan upgrade dari 2.3
+
+Integrasi memakai server Axum yang sama, satu PostgreSQL dan dashboard
+internal. Tidak ada proses cmk-noc atau CGI tambahan. Protokol agen v1
+dan v2, identitas Android, port dan volume Compose tetap dipertahankan.
+Uji upgrade menyalakan server dua kali untuk setiap baseline. Untuk 2.3
+uji juga memeriksa revisi Cardbook, jumlah upaya antrean dan teks pesan.
+
+1. Verifikasi cadangan PostgreSQL dapat dipulihkan di lingkungan terpisah.
+   Simpan konfigurasi kanal dan image sebelumnya. Jangan hapus volume.
+2. Uji upgrade salinan data di staging tanpa URL pengiriman eksternal.
+   Hentikan pekerja lama sebelum menjalankan server baru. Satu server
+   menjalankan migrasi 18 kumulatif dari revisi 15 dengan kunci migrasi.
+3. Cek healthz, histori layanan, ACK, Cardbook, ekspor XLSX dan antrean.
+   Gunakan versi dan konfigurasi yang sama untuk semua replika.
+   Kebijakan dan jadwal baru kosong sampai diisi administrator.
+4. Jika harus kembali, hentikan semua replika baru dan pulihkan cadangan
+   praupgrade beserta image lama. Rekonsiliasi laporan dan pesan setelah
+   titik cadangan sebelum menghidupkan kembali kanal pengiriman.
+
+Rilis memerlukan gerbang CI di bawah. Uji ketahanan penuh dan validasi
+perangkat fisik belum termasuk. Ekspor mencakup satu layanan per workbook.
+Jadwal menyimpan hasil untuk diunduh di dashboard, tanpa kirim email otomatis.
+
+## Perubahan sejak 2.3
 
 Migrasi 18 menambahkan jadwal XLSX harian dan hasil terbaru per layanan
 dan rentang, dengan penyimpanan PostgreSQL dan unduhan terautentikasi.
 Versi 2.8.0 menolak hasil yang terlambat atau berulang dan menguji dua replika.
 Versi 2.9.0 menambahkan pemeriksaan privasi laporan dan benchmark agregasi.
-Lihat NATIVE-REVIEW.md. Tahap 3.0 mencakup stabilisasi dan validasi upgrade.
+Lihat NATIVE-REVIEW.md.
 
 Migrasi 17 mengganti penghapusan sampel mentah dengan agregasi bertingkat.
 Uji pemindahan, penggabungan batch dan kedaluwarsa ada di scripts/test-retention.sql.
@@ -46,7 +72,7 @@ Tidak perlu instalasi Checkmk, Livestatus atau RRDTool.
 
 ## Kompatibilitas
 
-Versi `2.9.0` mempertahankan
+Versi `3.0.0` mempertahankan
 format agen JSON v1 dan v2, nama volume Compose, skema migrasi revisi 18,
 serta paket Linux, Windows dan Android dari seri 1.x.
 
@@ -55,8 +81,8 @@ serta paket Linux, Windows dan Android dari seri 1.x.
 - Semua unit test, Clippy, Compose, dashboard, failover, paket agen, SNMP,
   LDAP, webhook, upgrade sintetis dan benchmark 10.000 host harus lulus.
 - `scripts/test-upgrade.py` harus berhasil dua kali untuk basis v1.0.0 dan
-  v1.8.0 tanpa kehilangan histori, ACK, aturan atau alias host.
-- `scripts/release-check.py 2.9.0` harus memastikan seluruh identitas
+  v1.8.0 serta v2.3.0 tanpa kehilangan histori, ACK, aturan atau alias host.
+- `scripts/release-check.py 3.0.0` harus memastikan seluruh identitas
   versi sama, container tetap berjalan sebagai UID 10001 dan repositori
   tidak melacak materi kunci atau signing.
 - APK rilis CI biasa tetap tanpa tanda tangan. Workflow `Android signed release`
