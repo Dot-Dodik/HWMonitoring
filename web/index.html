@@ -605,9 +605,12 @@
     #hostMatrix #matrixRows button[data-state] { border-radius:0; padding:8px 12px; text-align:right }
     #hostMatrix #matrixRows td.muted { padding-right:12px; text-align:right }
     #matrixRows td:first-child { font-size:11px; font-weight:bold; text-align:center }
-    body:not(.contrast) #matrixRows :is(.report-fresh,.report-current) { background:#51e897; color:#112a20 }
+    body:not(.contrast) #matrixRows .report-online { background:#51e897; color:#112a20 }
     body:not(.contrast) #matrixRows .report-stale { background:#ffda61; color:#30250c }
     #matrixRows small:empty { display:none }
+    body.light #matrixRows tr:nth-child(even) { background:#ecf3f5 }
+    body:not(.contrast) #hostMatrix #matrixRows button[data-state="OK"] { background:#51e897 !important }
+    body:not(.contrast) #hostMatrix #matrixRows button[data-state="WARN"] { background:#ffef69 !important }
     #matrixRows tr:hover { outline:1px solid var(--green); outline-offset:-1px }
     @media(min-width:821px) {
       #rail { width:72px }
@@ -1112,7 +1115,7 @@
     function savedViews() {
       const key = "rustmon.views.v1/" + viewOwner;
       openHostDialog('<h2>Tampilan tersimpan</h2>' +
-        '<p>Filter layanan dan NOC tersimpan di browser ini per akun LDAP atau per peran token bersama.</p>' +
+        '<p>Filter layanan dan NOC tersimpan di browser ini per akun lokal, akun LDAP atau per peran token bersama.</p>' +
         '<form id="viewSave" class="row"><input required maxlength="60" id="viewName" placeholder="Nama tampilan" aria-label="Nama tampilan">' +
         '<button class="green">Simpan</button></form><div id="viewEntries"></div>');
       $("viewSave").hidden = $("monitor").hidden;
