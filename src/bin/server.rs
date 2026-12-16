@@ -435,9 +435,8 @@ async fn folder_preview(
         }
     }
     let ids: Vec<i64> = revisions.keys().copied().collect();
-    let rows = a
-        .db
-        .query(
+    let rows =
+        a.db.query(
             "SELECT id,host,revision FROM monitored_hosts
              WHERE site=$1 AND id=ANY($2::bigint[]) ORDER BY host",
             &[&draft.site, &ids],
