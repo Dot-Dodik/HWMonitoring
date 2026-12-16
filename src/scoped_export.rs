@@ -7,6 +7,7 @@ enum Scope {
     LiveServices,
     Alerts,
     ServiceSla,
+    HostSla,
     RrdMatrix,
 }
 
@@ -67,8 +68,8 @@ FROM targets t CROSS JOIN LATERAL (
     ) spans
 ) totals ORDER BY t.host,t.service";
 
-fn service_sla(data: Vec<tokio_postgres::Row>) -> Vec<u8> {
-    let headers = [
+fn sla_book(data: Vec<tokio_postgres::Row>, hosts: bool) -> Vec<u8> {
+    let service_headers = [
         "Site",
         "Host",
         "Layanan",
@@ -80,16 +81,32 @@ fn service_sla(data: Vec<tokio_postgres::Row>) -> Vec<u8> {
         "Cakupan (%)",
         "Ketersediaan (%)",
     ];
-    let mut rows = vec![headers.map(|v| StyledText(v.into(), 1)).to_vec()];
+    let host_headers = [
+        "Site",
+        "Host",
+        "Akhir (UTC)",
+        "UP (dtk)",
+        "DOWN (dtk)",
+        "UNREACHABLE (dtk)",
+        "Tidak terukur (dtk)",
+        "Cakupan (%)",
+        "Ketersediaan (%)",
+    ];
+    let (headers, start, title) = if hosts {
+        (&host_headers[..], 3usize, "SLA host 24 jam")
+    } else {
+        (&service_headers[..], 4usize, "SLA layanan 24 jam")
+    };
+    let mut rows = vec![headers.iter().map(|v| StyledText((*v).into(), 1)).collect()];
     for row in data {
-        let mut cells: Vec<_> = (0usize..4).map(|i| Text(row.get(i))).collect();
-        for i in 4usize..10 {
+        let mut cells: Vec<_> = (0usize..start).map(|i| Text(row.get(i))).collect();
+        for i in start..headers.len() {
             cells.push(row.get::<_, Option<f64>>(i).map_or(Empty, Num));
         }
         rows.push(cells);
     }
     let sheet = Worksheet {
-        name: "SLA layanan 24 jam".into(),
+        name: title.into(),
         rows,
     };
     xlsx::build_xlsx_bytes(&[sheet], None)
@@ -186,8 +203,10 @@ pub async fn download(
         .try_acquire()
         .map_err(|_| Code::TOO_MANY_REQUESTS)?;
     let (sql, name, extra) = match scope {
-        Scope::ServiceSla => {
-            let data = a.db.query(SLA, &[&site, &host]).await.map_err(db_err)?;
+        Scope::ServiceSla | Scope::HostSla => {
+            let hosts = matches!(scope, Scope::HostSla);
+            let query = if hosts { host_history::SUMMARY } else { SLA };
+            let data = a.db.query(query, &[&site, &host]).await.map_err(db_err)?;
             if data.len() > 500 {
                 return Err(Code::PAYLOAD_TOO_LARGE);
             }
@@ -196,7 +215,7 @@ pub async fn download(
             }
             let bytes = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                service_sla(data)
+                sla_book(data, hosts)
             })
             .await
             .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
@@ -264,7 +283,7 @@ pub async fn download(
                     cells.push(Text(row.get(7)));
                 }
                 Scope::Alerts => cells.push(Text(row.get(5))),
-                Scope::ServiceSla | Scope::RrdMatrix => unreachable!(),
+                Scope::ServiceSla | Scope::HostSla | Scope::RrdMatrix => unreachable!(),
             }
             rows.push(cells);
         }
