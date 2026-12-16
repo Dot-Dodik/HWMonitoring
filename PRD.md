@@ -1,13 +1,13 @@
 # PRD HWMonitoring · RustMon
 
-**Dokumen kebutuhan produk · Revisi 1.0 · 16 Desember 2026**
+**Dokumen kebutuhan produk · Revisi 1.1 · 16 Desember 2026**
 
 | Identitas | Nilai |
 |---|---|
 | Produk | Sistem monitoring perangkat dan layanan terpusat milik Dot-Dodik |
 | Lokasi kerja | [HWMonitoring PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) · `native-stabilization-v30` |
 | Baseline | [553f5476ef](https://github.com/Dot-Dodik/HWMonitoring/tree/553f5476ef889171de23a6474b742eb389cc13295ace5bcbc858cc045aa92e20) ditambah perubahan preset grafik dan ekspor v8 di cabang ini |
-| Versi | Paket Rust 3.0.0, migrasi database sampai 22. v3.2–v10 adalah penanda roadmap, bukan nomor rilis paket. |
+| Versi | Paket Rust 3.0.0, migrasi database sampai 23. v3.2–v10 adalah penanda roadmap, bukan nomor rilis paket. |
 | Status | Kandidat lab. Belum ada persetujuan produksi atau pembuktian 10.000 host aktif selama 24 jam. |
 | Pemilik keputusan | Pemilik HWMonitoring menetapkan prioritas, kapasitas, toleransi risiko dan izin transisi lingkungan |
 | Acuan | Alur kerja Checkmk Ultimate dan Community, [AddOn-cmk-Rust](https://github.com/Dot-Dodik/AddOn-cmk-Rust) dan [cmkagent-rust](https://github.com/Dot-Dodik/cmkagent-rust) |
@@ -60,7 +60,7 @@ Peran manusia bersifat kumulatif dan berlaku global. Site merupakan filter opera
 
 | Aktor | Diizinkan | Batas |
 |---|---|---|
-| Tanpa login | Halaman awal, healthz dan pengajuan login direktori | Tidak membaca data monitoring terlindungi |
+| Tanpa login | Halaman awal, healthz serta status aktivasi dan formulir login | Tidak membaca data monitoring terlindungi |
 | Viewer | Dashboard, host, inventaris, detail, grafik, worker, notifikasi dan laporan termasuk unduhan | Tidak mengubah data, melihat kontak atau menyetujui layanan |
 | Operator | Hak Viewer, ACK, downtime, Cardbook baca, Rescan, tandai notifikasi dibaca | Tidak mengedit konfigurasi, aturan atau keputusan discovery |
 | Admin | Hak Operator, host, riwayat, profil, Cardbook tulis, aturan, discovery, audit, ringkasan pengiriman | Tidak otomatis berwenang mengelola OS atau merilis aplikasi |
@@ -145,7 +145,7 @@ docker compose -p hwmonlab34 ps
 curl --fail --silent --show-error http://127.0.0.1:18080/healthz
 ```
 
-5. Harapkan HTTP 200. Buka `http://127.0.0.1:18080/` dari mesin lab. Masuk dengan identitas lab. Pastikan `local/collector` melapor. Collector container bukan pengukuran lengkap mesin fisik.
+5. Harapkan HTTP 200. Buka `http://127.0.0.1:18080/` dari mesin lab. Aktifkan hwadmin sesuai [login pertama](README.md#login-pertama-di-lab). Pastikan `local/collector` melapor. Collector container bukan pengukuran lengkap mesin fisik.
 6. Uji hak Viewer dan Operator, discovery, ACK, downtime, ekspor serta restore. Simpan bukti tersanitasi. Hentikan hanya proyek lab dengan `docker compose -p hwmonlab34 stop`. Pertahankan volume untuk investigasi.
 
 | Parameter | Aturan |
@@ -301,7 +301,7 @@ Kedua ambang harus terisi dan berbeda, atau keduanya kosong untuk menghapus over
 | UI-03 | All Hosts | Baris per host, nama, alias, umur laporan, jumlah layanan per status dan drill-down tanpa mencampur site |
 | UI-04 | Host management | Edit, pratinjau, pemulihan, discovery, pilihan kelompok dan profil |
 | UI-05 | Detail | State, waktu, nilai, grafik, SLA, keluaran agen, aturan dan tindakan sesuai izin |
-| UI-06 | Tampilan tersimpan | Hingga 30 per konteks browser. Kunci berdasarkan akun LDAP atau peran token bersama. Tidak tersinkron lintas perangkat. |
+| UI-06 | Tampilan tersimpan | Hingga 30 per konteks browser. Kunci berdasarkan akun lokal, akun LDAP atau peran token bersama. Tidak tersinkron lintas perangkat. |
 | UI-07 | Laporan | Ringkasan site, CSV halaman dan XLSX layanan. Pintasan XLSX dari baris layanan memfokuskan pemilih rentang tanpa langsung mengunduh. |
 | UI-08 | Wallboard | Pertahankan site, halaman, filter dan waktu pembaruan. Keluar lewat tombol atau Esc ketika dialog tertutup. Gunakan Viewer pada layar bersama. |
 
@@ -352,7 +352,7 @@ Validasi ulang kontak, revisi dan keadaan insiden untuk pekerjaan tertunda. Retr
 | Bucket harian | Sampai sekitar 5 tahun |
 | Event dan notifikasi | Bersihkan setelah 30 hari |
 | Audit akses | Bersihkan setelah 90 hari |
-| Sesi LDAP | Kedaluwarsa 30 menit |
+| Sesi lokal dan LDAP | Kedaluwarsa 30 menit |
 | Konfigurasi host | Maksimal 20 revisi sebelumnya |
 
 Pemeliharaan bertahap dapat membuat data bertahan melewati batas nominal. Retensi tersebut tidak otomatis berlaku pada semua tabel. Tetapkan kebijakan tambahan untuk kontak, inventaris, aksi massal, backup dan arsip.
@@ -391,6 +391,8 @@ Kontrak kandidat mengikuti router di [server.rs](src/bin/server.rs). Setiap bari
 |---|---|---|---|
 | GET | / | Publik | HTML konsol |
 | GET | /healthz | Publik | Kesiapan database untuk menulis |
+| GET | /api/local-admin | Publik | Status setup tanpa kredensial atau cache |
+| POST | /api/local-admin | Kunci admin saat aktivasi, lalu kredensial lokal | Aktivasi satu kali atau autentikasi hwadmin |
 | POST | /api/login | Publik | Sesi direktori jika diaktifkan dan identitas sah |
 | POST | /api/logout | Pengguna | Akhiri sesi dinamis, hapus kredensial klien |
 | POST | /api/ingest | Agen | Laporan saat ini |
@@ -437,6 +439,16 @@ Batas body standar 16 KiB, inventaris 256 KiB, Accept All 64 KiB. Klien harus me
 
 ## 13. Keamanan dan privasi
 
+### AUTH-01 · Administrator lokal
+
+- Pada instalasi baru atau hasil upgrade, tampilkan username tetap `hwadmin`. Wajib membuat kata sandi unik, minimal 15 karakter dan maksimal 1.024 byte. Verifikasi kunci pemilik `ADMIN_TOKEN`, pasangan password dan confirmation serta batas panjang pada server. Tidak ada kata sandi bawaan.
+- Satu baris pada `local_admin` menyimpan salt acak 16 byte dan verifier PBKDF2-HMAC-SHA256 600.000 iterasi, 32 byte. Penyisipan bersamaan hanya boleh menghasilkan satu pemenang. Aktivasi berikutnya dengan kunci sah mengembalikan 409. Login biasa tanpa aktivasi gagal.
+- Sesi 30 menit memakai aktor `local/hwadmin` terpisah dari LDAP. Simpan token sesi di memori halaman dan digest di basis data. Setelah berhasil, buka All Hosts dengan label peran dan nama akun. Logout membatalkan sesi. Uji akses audit sesudah logout harus mendapat 401.
+- Login lokal dibatasi dua pekerjaan hash bersamaan per proses. Terapkan pembatasan tambahan di proxy sebelum membuka akses jaringan. Login token dan direktori tetap tersedia terpisah. Token admin lama tetap berwenang. Aktivasi bukan rotasi token.
+- Uji pemulihan penuh perlu menyertakan tabel local_admin dan memastikan sesi lama tidak diaktifkan kembali. Reset lokal mandiri belum tersedia.
+
+### Kontrol operasional
+
 | ID | Aturan operasional | Bukti penerimaan lab |
 |---|---|---|
 | SEC-01 | Pisahkan token per peran dan agen. Gunakan nilai acak unik minimal 24 karakter ASCII alfanumerik, tanda hubung atau garis bawah. Contoh pembuatan lokal `openssl rand -hex 32` | Startup menolak nilai tak sah sesuai validasi. Periksa kredensial lama setelah rotasi |
@@ -454,7 +466,7 @@ Jejak POST terautentikasi perlu memuat aktor, peran, jalur dan hasil tanpa menyi
 
 1. Catat SHA, hash binary, versi skema, konfigurasi nonrahasia, volume dan ukuran awal. Pastikan ruang cukup untuk sumber, dump dan database pemulihan.
 2. Buat titik pemulihan sebelum migrasi pada klaster sintetis. Catat waktu dan checksum. Jangan gunakan satu volume bersama untuk dua versi penulis.
-3. Uji basis kosong dan fixture v1.0, v1.8 serta v2.3. Periksa migrasi kumulatif sampai 18, inventaris 19, operasi massal 20, histori konfigurasi 21 dan dukungan agen custom 22. Restart kedua harus mempertahankan data.
+3. Uji basis kosong dan fixture v1.0, v1.8 serta v2.3. Periksa migrasi kumulatif sampai 18, inventaris 19, operasi massal 20, histori konfigurasi 21, dukungan agen custom 22 dan akun lokal 23. Restart kedua harus mempertahankan data.
 4. Jalankan health check, ingest, discovery, pembacaan UI, ACK, grafik, unduhan serta satu skenario antrean lokal. Catat latensi, kesalahan, backlog, CPU, RSS, I/O dan ruang tersisa.
 5. Pulihkan dump ke database baru. Cocokkan `rustmon_migrations`, `monitored_hosts`, `host_config_history`, `checks`, `samples`, `host_inventory` dan `events`. Bandingkan isi penanda dan baca API dengan proses baru.
 6. Jika hasil berbeda, hentikan kandidat lab dan pertahankan sumber. Jalankan image lama terhadap salinan pra-migrasi yang kompatibel. Jangan mengarahkan binary lama ke skema baru tanpa uji kompatibilitas.
