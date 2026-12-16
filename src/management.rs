@@ -42,7 +42,8 @@ impl Pull {
                 );
                 continue;
             }
-            let (node, port) = addr.split_once(':').expect("expected address:port");
+            let socket = addr.strip_prefix("cmkagent:").unwrap_or(addr);
+            let (node, port) = socket.split_once(':').expect("expected address:port");
             assert!(
                 valid_id(site)
                     && valid_id(host)
@@ -55,7 +56,8 @@ impl Pull {
                 "duplicate pull target"
             );
         }
-        let token = if targets.values().all(|v: &String| v.starts_with("snmpv3:")) {
+        let native = |v: &String| v.starts_with("snmpv3:") || v.starts_with("cmkagent:");
+        let token = if targets.values().all(native) {
             String::new()
         } else {
             secret("PULL_TOKEN")
@@ -157,6 +159,9 @@ async fn collect(a: &App, site: &str, host: &str, revision: i64) -> Result<Code>
         .pull
         .target(site, host)
         .ok_or(Code::UNPROCESSABLE_ENTITY)?;
+    if let Some(endpoint) = addr.strip_prefix("cmkagent:") {
+        return cmkagent::collect(a, endpoint, site, host, revision).await;
+    }
     let report = timeout(Duration::from_secs(8), async {
         if let Some(endpoint) = addr.strip_prefix("snmpv3:") {
             snmp::snapshot(site, host, endpoint).await
@@ -282,7 +287,11 @@ fn validate_config(a: &App, c: &Config) -> Result<()> {
     {
         return Err(Code::BAD_REQUEST);
     }
-    if c.mode != "push" && c.status == "enabled" && a.pull.target(&c.site, &c.host).is_none() {
+    let target = a.pull.target(&c.site, &c.host);
+    if c.mode == "hybrid" && target.is_some_and(|v| v.starts_with("cmkagent:")) {
+        return Err(Code::UNPROCESSABLE_ENTITY);
+    }
+    if c.mode != "push" && c.status == "enabled" && target.is_none() {
         return Err(Code::UNPROCESSABLE_ENTITY);
     }
     Ok(())
@@ -480,13 +489,18 @@ pub async fn inventory(
     Path(id): Path<i64>,
 ) -> Result<Json<Value>> {
     user.require(Role::Viewer)?;
-    Ok(Json(
+    let mut data: Value =
         a.db.query_opt(include_str!("inventory.sql"), &[&id])
             .await
             .map_err(db_err)?
             .ok_or(Code::NOT_FOUND)?
-            .get(0),
-    ))
+            .get(0);
+    let h = &data["host"];
+    if let (Some(site), Some(host)) = (h["site"].as_str(), h["host"].as_str()) {
+        let target = a.pull.target(site, host);
+        data["cmkagent"] = Value::Bool(target.is_some_and(|v| v.starts_with("cmkagent:")));
+    }
+    Ok(Json(data))
 }
 pub async fn poll(
     State(a): Shared,
