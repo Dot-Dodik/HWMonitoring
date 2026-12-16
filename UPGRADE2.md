@@ -2,7 +2,19 @@
 
 16 Desember 2026 · Rencana v11–v20 · [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) · cabang `native-stabilization-v30`
 
-**Mulai dari pemisahan Monitor dan Setup.** Operator yang ingin melihat kondisi seluruh host bisa masuk ke layar pengelolaan melalui tombol Hosts. Keduanya memakai indikator navigasi yang sama. Perubahan pertama harus membuat tujuan dan dampak setiap tindakan jelas sebelum menambah widget.
+## Progres kandidat · 16 Desember 2026
+
+| Tahap | Tersedia di cabang | Batas dan langkah berikut |
+|---|---|---|
+| v11 | Hosts membuka matriks All Hosts. Setup › Host dan discovery membuka pengelolaan host. Breadcrumb, indikator aktif, toolbar berkelompok, pengembalian fokus dan favicon inline diperbarui. | Tinjau visual keempat lebar secara manual. Panel ringkasan di layar host mewakili snapshot monitoring terakhir sesuai waktunya. |
+| v12 | Dashboard terpisah dari Services. Satu kueri mengambil agregat site untuk host dengan laporan terkini, terlambat, tanpa layanan aktif, serta masalah dan status layanan. Pilih angka status untuk membuka daftar terfilter. | Tren menyimpan maksimal 40 pembaruan selama tampilan dashboard dibuka. Ganti site atau keluar dari dashboard akan memulai seri baru. Ini bukan histori SLA. |
+| v13 awal | Di Setup pilih satu sampai 50 host pada halaman yang sama dalam satu site, lalu pilih Pratinjau folder. Masukkan jalur dan pasangan nama=nilai. Setiap nilai efektif menunjukkan asalnya. | Belum ada pohon folder permanen atau pemindahan aktif. Berikutnya simpan draf berversi, tampilkan perbedaan terhadap nilai lama, uji konflik dua editor, siklus dan perpindahan subtree. Aktivasi tetap menunggu v15. |
+
+**Contoh sintetis.** Gunakan jalur `Wilayah/Cabang`. Pada Wilayah isi tag `jenis=server,zona=timur`, pada Cabang isi `zona=barat`. Nilai efektif jenis berasal dari Wilayah, zona dari Cabang. Jika zona diisi lagi pada tingkat host, sumber menjadi host. Menutup dialog membuang simulasi.
+
+`POST /api/folder-preview` hanya untuk Admin. Endpoint menerima site, pasangan ID dan revisi, satu jalur dengan 1–8 tingkat, serta pengecualian bersama untuk host terpilih. Draf tidak mengubah konfigurasi dan tetap melalui audit permintaan. Tolak ID ganda atau jalur invalid dengan 400, akses tanpa peran Admin dengan 403, serta revisi lama atau site yang tidak cocok dengan 409.
+
+**Bukti untuk diperiksa** — [uji dashboard dan navigasi](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49752369391/job/153266655869) dan [uji gabungan termasuk pratinjau](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49752916065). Status di bawah merekam audit awal sebelum perubahan ini.
 
 Angka v11–v20 menyatakan urutan pekerjaan. Paket acuan tetap 3.0.0 pada [e9fd44a737](https://github.com/Dot-Dodik/HWMonitoring/tree/e9fd44a73755d4819de5b5af72343eb1863870e051f2302174abf60bf0befc33). [PRD](PRD.md) dan [catatan Upgrade 1](UPGRADE1-STATUS.md) tetap berlaku. Jangan menutup v8, v9 atau v10 hanya karena pekerjaan desain dimulai.
 
