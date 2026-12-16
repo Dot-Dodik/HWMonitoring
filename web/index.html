@@ -725,7 +725,7 @@
         </div>
         <p id="dashMessage" role="status"></p>
         <div id="dashData" hidden>
-          <details><summary>Atur widget · browser ini</summary><div id="widgetEdit" class="row"></div></details>
+          <details><summary>Atur widget · per site di browser ini</summary><div id="widgetEdit" class="row"></div><small id="widgetStatus" role="status"></small></details>
           <div class="metrics">
             <article>Laporan terkini<strong id="dashRecent"></strong>≤ 180 detik</article>
             <article>Terlambat<strong id="dashStale"></strong>&gt; 180 detik</article>
@@ -1156,6 +1156,7 @@
       try {
         const r = await api("dashboard?" + new URLSearchParams({site, status:"", noc:false, q:"", page:0}));
         if (ticket !== overviewSeq || !dashboardMode) return;
+        arrangeWidgets(site);
         const sites = [...new Set([...r.sites, ...(site ? [site] : [])])];
         for (const id of ["scope","dashSite"]) {
           const picker = $(id);
@@ -1264,41 +1265,58 @@
     };
     let viewOwner = "";
     let widgetOwner;
-    function arrangeWidgets() {
-      if (widgetOwner === viewOwner) return;
-      widgetOwner = viewOwner;
-      const key = "hw.widgets.v1/" + viewOwner;
+    function arrangeWidgets(site) {
+      const key = "hw.widgets.v2/" + JSON.stringify([viewOwner,site]);
+      if (widgetOwner === key) return;
+      widgetOwner = key;
+      const feedback = $("widgetStatus");
+      feedback.textContent = site || "Semua site";
       const grid = $("dashData").querySelector(".metrics");
       const cards = ["dashRecent","dashStale","dashPending","dashProblems"].map(id => $(id).closest("article,button"));
       const names = ["Terkini","Terlambat","Tanpa layanan","Masalah"];
       let order = [0,1,2,3], wide = [];
       try {
-        const saved = JSON.parse(localStorage.getItem(key));
-        if (saved && Array.isArray(saved.order) && saved.order.every(Number.isInteger) &&
+        const raw = localStorage.getItem(key);
+        const saved = JSON.parse(raw ?? localStorage.getItem("hw.widgets.v1/" + viewOwner));
+        if (saved && (raw === null || (saved.version === 2 && saved.site === site)) &&
+            Array.isArray(saved.order) && saved.order.every(Number.isInteger) &&
             [...saved.order].sort().join() === "0,1,2,3" && Array.isArray(saved.wide)) {
           order = saved.order;
           wide = order.filter(i => saved.wide.includes(i));
         }
       } catch {}
-      function render(save) {
+      function render(save, focus) {
         const editor = $("widgetEdit");
         editor.textContent = "";
-        function action(label, change) {
+        function action(label, name, change) {
           const b = document.createElement("button");
+          b.type = "button";
+          b.dataset.layout = name;
           b.textContent = label;
-          b.onclick = () => { change(); render(true); };
+          b.onclick = () => {
+            if (widgetOwner !== key) return;
+            change();
+            render(true, name);
+          };
           editor.append(b);
         }
         order.forEach((i,n) => {
           grid.append(cards[i]);
           cards[i].style.gridColumn = wide.includes(i) ? "1 / -1" : "";
-          if (n) action("← " + names[i], () => { [order[n-1],order[n]] = [i,order[n-1]]; });
-          action(names[i] + (wide.includes(i) ? " · ringkas" : " · lebar"),
+          if (n) action("← " + names[i], "left-" + i, () => { [order[n-1],order[n]] = [i,order[n-1]]; });
+          action(names[i] + (wide.includes(i) ? " · ringkas" : " · lebar"), "size-" + i,
             () => { wide = wide.includes(i) ? wide.filter(x => x !== i) : wide.concat(i); });
+          if (n < order.length-1) action(names[i] + " →", "right-" + i,
+            () => { [order[n],order[n+1]] = [order[n+1],i]; });
         });
-        action("Reset", () => { order = [0,1,2,3]; wide = []; });
-        if (save) try { localStorage.setItem(key,JSON.stringify({order,wide})); }
-        catch { editor.append(" Penyimpanan lokal gagal."); }
+        action("Reset", "reset", () => { order = [0,1,2,3]; wide = []; });
+        if (!save) return;
+        try {
+          localStorage.setItem(key,JSON.stringify({version:2,site,order,wide}));
+          feedback.textContent = (site || "Semua site") + " · Tersimpan · " + order.map(i => names[i]).join(", ");
+        } catch { feedback.textContent = "Perubahan hanya berlaku sementara. Penyimpanan lokal gagal."; }
+        const select = name => editor.querySelector('[data-layout="' + name + '"]');
+        (select(focus) || select("size-" + focus.split("-")[1])).focus();
       }
       render(false);
     }
@@ -1394,7 +1412,6 @@
         if (ticket !== seq) return;
         if (viewOwner !== JSON.stringify([r.actor,r.role])) drafts.clear();
         viewOwner = JSON.stringify([r.actor, r.role]);
-        arrangeWidgets();
         const fields = nocMode ? ["site","host","stale","total","crit","warn","unknowns","service","state","device_class","hardware_critical","hardware_warning"] :
           ["site","host","service","state","value","unit","seen"];
         const filename = "hwmonitoring-" + (nocMode ? "noc" : "services") + "-" + (page+1) + ".csv";
