@@ -59,7 +59,7 @@ def candidate_recovery(folder, env, sql):
         result = {}
         for table in ("rustmon_migrations", "monitored_hosts", "host_config_history",
                       "checks", "samples", "host_inventory", "events", "local_admin",
-                      "notifications", "directory_sessions"):
+                      "notifications", "directory_sessions", "host_observations"):
             result[table] = sql(f"""SELECT count(*),md5(string_agg(payload, ',' ORDER BY payload))
                 FROM (SELECT to_jsonb(t)::text AS payload FROM public.{table} t) records""")
         return result
@@ -81,6 +81,10 @@ def candidate_recovery(folder, env, sql):
                 raise RuntimeError("local account setup or recovery failed")
 
     launch(env, sql, account)
+    sql("""INSERT INTO host_observations(host_id,revision,state,actor)
+           SELECT id,revision,'UP','restore-lab' FROM monitored_hosts ORDER BY id LIMIT 1""")
+    if sql("SELECT count(*) FROM host_observations WHERE actor='restore-lab'") != "1":
+        raise RuntimeError("missing observation for restore test")
     started = time.monotonic()
     original = manifest()
     backup = folder / "candidate.dump"
