@@ -2,6 +2,14 @@
 
 Cabang [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) masih kandidat. Checkmk Ultimate menjadi acuan fitur. Target jangka panjang adalah 10.000 host pada satu server. Seluruh pengujian dilakukan di lab tanpa perubahan ke OMV produksi. Jangan menjalankan benchmark di sana.
 
+## v8 · Rentang grafik dan Excel · 16 Desember 2026
+
+Paket cabang kandidat masih 3.0.0. v8–v10 adalah tahap roadmap. Lihat [PRD](PRD.md) untuk persyaratan, kontrak API dan kriteria penerimaan.
+
+- Pada [af29773144](https://github.com/Dot-Dodik/HWMonitoring/commit/af29773144f48c562e85764fce1459f0a44b4a4e0e1bba1a5a8962aebce3ecf5), [Rust and Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49715276600), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49715276644) dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49715276665) lulus. [Log uji](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49715276600/job/153145382104) mencakup pintasan ekspor kontekstual, 15 rentang grafik, validasi durasi dan workbook.
+- Pilih salah satu dari `seconds` atau `days` untuk grafik dan unduhan langsung. Empat belas rentang AddOn serta opsi lama 1.825 hari tersedia. Jadwal tetap 1, 30, 365 dan 1.825 hari.
+- Berikutnya validasi tujuh cakupan laporan dan loss/latency multi-target dengan fixture sintetis. [Benchmark singkat](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49715276600/job/153145381597) lulus. Uji kontinu 24 jam dan rollback lengkap masih terbuka.
+
 ## Sebelum uji fisik · 16 Desember 2026
 
 **Status kandidat masih di lab.** Ketiga workflow GitHub Actions pada SHA yang sama harus lulus. Periksa langkah uji NOC, XLSX, eskalasi dan pemulihan di Rust and Compose. Keterbatasan yang masih terbuka ada di matriks di bawah. Angka 10.000 host dalam pengujian SQL dan putaran singkat tidak membuktikan kapasitas berkelanjutan.
@@ -170,9 +178,9 @@ Acuan [README AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust) dan implementa
 | Area | Tersedia di kandidat | Skenario yang masih harus dibuktikan |
 |---|---|---|
 | NOC | Kartu per host, pencarian, akses detail dan ACK | Bandingkan urutan, klasifikasi infrastruktur 24 jam dan endpoint, alarm baterai serta penyimpanan saat offline. |
-| Navigasi | Menu NOC, laporan, tema gelap dan kontras tinggi | Validasi wallboard dan tema terang pada layar besar, tambahkan pintasan ekspor sesuai konteks. |
+| Navigasi | Menu NOC, laporan, tema gelap dan kontras tinggi | Validasi wallboard dan tema terang pada layar besar, periksa pintasan ekspor dengan keyboard di layar fisik. |
 | Cardbook | Kontak per host, revisi dan hak akses | Uji konflik edit dan tindakan manual per PIC tanpa pengiriman eksternal. |
 | Eskalasi | Kebijakan, antrean, digest dan kanal email, WhatsApp, Telegram | Bandingkan jadwal WIB/WITA/WIT, akhir pekan, cooldown dan eskalasi per peran dengan penerima simulasi. |
-| Excel | XLSX per layanan, jadwal, grafik dan empat rentang waktu | Bandingkan tujuh cakupan, 14 preset, data offline, SLA, histori dan loss/latency multi-target. Periksa nilai, zona waktu dan grafik. |
+| Excel | XLSX per layanan, 15 rentang langsung dan empat rentang jadwal | Bandingkan tujuh cakupan, data offline, SLA, histori dan loss/latency multi-target. Periksa nilai, zona waktu dan grafik. |
 | Data historis | Sampel PostgreSQL dan agregat native | Uji impor contoh RRD terpisah bila dibutuhkan. Jangan membaca data produksi langsung. |
 | Ultimate | Ringkasan site dan pembatasan tindakan menurut peran | Validasi dashboard per peran, distribusi agen massal, integrasi metrik aplikasi dan laporan kepatuhan pada tahap berikutnya. |
