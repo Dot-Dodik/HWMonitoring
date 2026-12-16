@@ -6,8 +6,51 @@ use xlsx::{CellVal::*, ChartSeriesRef, NativeLineChartSpec, Worksheet};
 static EXPORTS: Semaphore = Semaphore::const_new(2);
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Period {
-    days: i32,
+    days: Option<i32>,
+    seconds: Option<i32>,
+}
+
+impl Period {
+    // The API accepts one duration. SQL always receives elapsed seconds.
+    pub fn window(&self) -> Result<(i32, i32)> {
+        let span = match (self.days, self.seconds) {
+            (Some(days), None) => days.checked_mul(86400).ok_or(Code::BAD_REQUEST)?,
+            (None, Some(seconds)) => seconds,
+            _ => return Err(Code::BAD_REQUEST),
+        };
+        let bucket = match span {
+            300 | 900 | 1800 | 3600 => 60,
+            18000 | 43200 | 86400 => 300,
+            604800 | 2592000 => 3600,
+            7776000 | 15552000 | 31536000 | 63072000 | 126144000 | 157680000 => 86400,
+            _ => return Err(Code::BAD_REQUEST),
+        };
+        Ok((span, bucket))
+    }
+}
+
+#[test]
+fn preset_windows_are_bounded() {
+    let seconds = |n| Period {
+        days: None,
+        seconds: Some(n),
+    };
+    let short = [300, 900, 1800, 3600, 18000, 43200, 86400, 604800, 2592000];
+    let long = [7776000, 15552000, 31536000, 63072000, 126144000, 157680000];
+    for n in short.into_iter().chain(long) {
+        let (span, bucket) = seconds(n).window().unwrap();
+        assert_eq!(span, n);
+        assert!(span / bucket <= 1825);
+    }
+    assert!(seconds(301).window().is_err());
+    let mut ambiguous = seconds(300);
+    ambiguous.days = Some(1);
+    assert!(ambiguous.window().is_err());
+    ambiguous.seconds = None;
+    ambiguous.days = Some(i32::MAX);
+    assert!(ambiguous.window().is_err());
 }
 
 pub async fn download(
@@ -17,26 +60,21 @@ pub async fn download(
     Query(period): Query<Period>,
 ) -> Result<Response> {
     user.require(Role::Viewer)?;
-    Ok(attachment(generate(&a.db, id, period.days).await?))
+    Ok(attachment(generate(&a.db, id, period).await?))
 }
 
-async fn generate(db: &Client, id: i64, days: i32) -> Result<Vec<u8>> {
-    let seconds: i32 = match days {
-        1 => 300,
-        30 => 3600,
-        365 | 1825 => 86400,
-        _ => return Err(Code::BAD_REQUEST),
-    };
+async fn generate(db: &Client, id: i64, period: Period) -> Result<Vec<u8>> {
+    let (span, seconds) = period.window()?;
     let permit = EXPORTS.try_acquire().map_err(|_| Code::TOO_MANY_REQUESTS)?;
     let sql = include_str!("export.sql");
     let rows = db
-        .query(sql, &[&id, &days, &seconds])
+        .query(sql, &[&id, &span, &seconds])
         .await
         .map_err(db_err)?;
     if rows.is_empty() {
         return Err(Code::NOT_FOUND);
     }
-    let detail = if days == 1 {
+    let detail = if span == 86400 {
         let row = db
             .query_one(include_str!("detail.sql"), &[&id])
             .await
@@ -166,13 +204,19 @@ pub async fn latest(
     Query(period): Query<Period>,
 ) -> Result<Response> {
     user.require(Role::Viewer)?;
+    let (span, _) = period.window()?;
+    let days = span / 86400;
+    if !matches!(days, 1 | 30 | 365 | 1825) {
+        return Err(Code::BAD_REQUEST);
+    }
     let sql = "SELECT workbook FROM report_schedule
         WHERE check_id=$1 AND days=$2 AND workbook IS NOT NULL";
-    let row =
-        a.db.query_opt(sql, &[&id, &period.days])
-            .await
-            .map_err(db_err)?
-            .ok_or(Code::NOT_FOUND)?;
+    let db = &a.db;
+    let row = db
+        .query_opt(sql, &[&id, &days])
+        .await
+        .map_err(db_err)?
+        .ok_or(Code::NOT_FOUND)?;
     Ok(attachment(row.get(0)))
 }
 
@@ -183,7 +227,11 @@ async fn run_one(db: &Client) -> std::result::Result<bool, tokio_postgres::Error
     };
     let id: i64 = row.get(0);
     let generation: i64 = row.get(3);
-    let result = generate(db, row.get(1), row.get(2)).await.ok();
+    let period = Period {
+        days: Some(row.get(2)),
+        seconds: None,
+    };
+    let result = generate(db, row.get(1), period).await.ok();
     let save = include_str!("save-report.sql");
     db.execute(save, &[&id, &generation, &result]).await?;
     Ok(true)
