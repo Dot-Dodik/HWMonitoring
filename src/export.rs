@@ -71,14 +71,15 @@ async fn generate(db: &Client, id: i64, period: Period) -> Result<Vec<u8>> {
         .query(sql, &[&id, &span, &seconds])
         .await
         .map_err(db_err)?;
-    if rows.is_empty() {
+    if rows.is_empty() && span != 86400 {
         return Err(Code::NOT_FOUND);
     }
     let detail = if span == 86400 {
         let row = db
-            .query_one(include_str!("detail.sql"), &[&id])
+            .query_opt(include_str!("detail.sql"), &[&id])
             .await
-            .map_err(db_err)?;
+            .map_err(db_err)?
+            .ok_or(Code::NOT_FOUND)?;
         Some(row.get::<_, Value>(0))
     } else {
         None
@@ -102,6 +103,41 @@ fn attachment(bytes: Vec<u8>) -> Response {
     (headers, bytes).into_response()
 }
 
+fn measured(span: &Value) -> xlsx::CellVal {
+    match (span["up_seconds"].as_f64(), span["down_seconds"].as_f64()) {
+        (Some(up), Some(down)) => Num(up + down),
+        _ => Empty,
+    }
+}
+
+fn summary_sheet(detail: &Value) -> Worksheet {
+    let sla = &detail["sla"];
+    let check = &detail["check"];
+    let number = |key: &str| sla[key].as_f64().map_or(Empty, Num);
+    let label = |name: &str| StyledText(name.into(), 1);
+    let end = sla["end"].as_str().unwrap_or_default();
+    let field = |key: &str| Text(check[key].as_str().unwrap_or_default().into());
+    Worksheet {
+        name: "Ringkasan SLA".into(),
+        rows: vec![
+            vec![label("Site"), field("site")],
+            vec![label("Host"), field("host")],
+            vec![label("Layanan"), field("service")],
+            vec![label("Akhir (ISO 8601)"), Text(end.into())],
+            vec![label("Jendela (detik)"), number("window_seconds")],
+            vec![label("Tersedia (detik)"), number("up_seconds")],
+            vec![label("Gangguan (detik)"), number("down_seconds")],
+            vec![label("UNKNOWN (detik)"), number("unknown_state_seconds")],
+            vec![label("Jeda data (detik)"), number("gap_seconds")],
+            vec![label("Terukur (detik)"), measured(sla)],
+            vec![label("Cakupan (%)"), number("coverage_pct")],
+            vec![label("Ketersediaan (%)"), number("availability_pct")],
+            vec![label("Tanpa data = UNKNOWN + jeda")],
+            vec![label("Ketersediaan kosong bila waktu terukur nol")],
+        ],
+    }
+}
+
 fn hourly_sheet(detail: &Value) -> Worksheet {
     let headings = [
         "Mulai (ISO 8601)",
@@ -110,6 +146,9 @@ fn hourly_sheet(detail: &Value) -> Worksheet {
         "Tanpa data (detik)",
         "Cakupan (%)",
         "Ketersediaan (%)",
+        "UNKNOWN (detik)",
+        "Jeda data (detik)",
+        "Terukur (detik)",
     ];
     let mut rows = vec![headings.map(|s| StyledText(s.into(), 1)).to_vec()];
     if let Some(hours) = detail["sla"]["hours"].as_array() {
@@ -122,6 +161,9 @@ fn hourly_sheet(detail: &Value) -> Worksheet {
                 number("unknown_seconds"),
                 number("coverage_pct"),
                 number("availability_pct"),
+                number("unknown_state_seconds"),
+                number("gap_seconds"),
+                measured(hour),
             ]);
         }
     }
@@ -132,6 +174,10 @@ fn hourly_sheet(detail: &Value) -> Worksheet {
 }
 
 fn workbook(data: Vec<tokio_postgres::Row>, detail: Option<Value>) -> Vec<u8> {
+    if let ([], Some(snapshot)) = (data.as_slice(), detail.as_ref()) {
+        let sheets = [hourly_sheet(snapshot), summary_sheet(snapshot)];
+        return xlsx::build_xlsx_bytes(&sheets, None);
+    }
     let first = &data[0];
     let meta = Worksheet {
         name: "Grafik".into(),
@@ -193,6 +239,7 @@ fn workbook(data: Vec<tokio_postgres::Row>, detail: Option<Value>) -> Vec<u8> {
     let mut sheets = vec![sheet];
     if let Some(detail) = detail {
         sheets.push(hourly_sheet(&detail));
+        sheets.push(summary_sheet(&detail));
     }
     xlsx::build_xlsx_bytes(&sheets, Some((&meta, &[chart])))
 }
