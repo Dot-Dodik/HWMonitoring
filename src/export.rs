@@ -3,7 +3,7 @@ use axum::response::{IntoResponse, Response};
 use tokio::sync::Semaphore;
 use xlsx::{CellVal::*, ChartSeriesRef, NativeLineChartSpec, Worksheet};
 
-static EXPORTS: Semaphore = Semaphore::const_new(2);
+pub(super) static EXPORTS: Semaphore = Semaphore::const_new(2);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -93,7 +93,7 @@ async fn generate(db: &Client, id: i64, period: Period) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn attachment(bytes: Vec<u8>) -> Response {
+pub(super) fn attachment(bytes: Vec<u8>) -> Response {
     let mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     let headers = [
         ("content-type", mime),
