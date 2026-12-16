@@ -13,9 +13,9 @@
 | v15 parsial | Admin dapat meninjau dan membatalkan draf ambang di detail layanan. Activate Changes memvalidasi 1–50 target dalam satu pernyataan PostgreSQL dengan kunci baris terurut dan revisi per layanan. Simulasikan dampak menampilkan status per layanan berdasarkan sampel terakhir dan evaluator ingest. Uji dua editor, batas terbalik, revisi lama dan pembatalan pratinjau ada di lab. | Simpan dan Gunakan agen tetap langsung berlaku. Draf hilang saat halaman dimuat ulang. Prioritas folder, simulasi, riwayat aktivasi dan rollback grup belum tersedia. |
 | v16 parsial | Grafik membandingkan rerata titik awal dan akhir serta memperbesar separuh seri. Panel SLA menampilkan zona waktu, penyebut, durasi UNKNOWN dan jeda data per jam dan harian. | Rerata tanpa pembobotan durasi. Kalender dan rekonsiliasi SLA lintas hari masih terbuka. |
 | v17 parsial | Atur urutan dan lebar empat widget ringkasan. Reset mengembalikan tata letak. Penyimpanan lokal v2 per aktor, peran dan site dengan pembacaan v1 sebagai cadangan. Gunakan tombol atau seret kartu saat editor terbuka. | Belum ada pembagian akses atau sinkronisasi tata letak antarperangkat. |
-| v18 parsial | CSV halaman inventaris serta XLSX status layanan dan kejadian 24 jam per site atau host. | Matriks kesetaraan AddOn dan uji kegagalan eskalasi tetap terbuka. |
+| v18 parsial | CSV inventaris dan XLSX layanan, kejadian, matriks, SLA layanan serta SLA host berbasis observasi eksplisit. | Matriks kesetaraan AddOn dan uji kegagalan eskalasi tetap terbuka. |
 | v19 parsial | Verifikator menolak metrik tidak valid dan hasil akhir yang mendahului putaran terakhir. Persentil 95 dari p95 tiap putaran berbeda dari persentil semua permintaan. | Fixture sintetis hanya menguji parser. Perlu beban campuran bertahap, gangguan dan bukti 24 jam kontinu. |
-| v20 parsial | Lab membandingkan SHA-256 sebelum restore serta isi sepuluh tabel termasuk notifikasi dan sesi sebelum mencabut sesi salinan. | Perlu VM Ubuntu dan OMV, pemulihan konfigurasi, antrean dan rollback image. |
+| v20 parsial | Lab membandingkan SHA-256 sebelum restore serta isi sebelas tabel termasuk observasi host, notifikasi dan sesi sebelum mencabut sesi salinan. | Perlu VM Ubuntu dan OMV, pemulihan konfigurasi, antrean dan rollback image. |
 
 ### Verifikasi v15–v16 · 16 Desember 2026
 
@@ -170,12 +170,12 @@ Acuan baca [portal AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/main/
 | live_services | Laporan → Excel → Status layanan terkini. Host enabled dan layanan aktif saja. Waktu UTC, nilai numerik, satuan dan status laporan CURRENT, STALE atau VANISHED. Belum ada pemilih daftar layanan. |
 | alerts | Laporan → Excel → Riwayat kejadian. Jendela tetap 24 jam, termasuk discovery, perubahan status dan kejadian lain termasuk ACK. Teks bebas dikecualikan. Rentang kustom masih terbuka. |
 | service_sla | Laporan → Excel → SLA layanan. Satu baris per layanan aktif pada host enabled, maksimal 500 layanan per site atau host. Lembar detail per jam tetap di detail layanan. |
-| host_sla | Belum tersedia. [Exporter AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/main/crates/cmk-exporter/src/main.rs) (blob `e6e05ba1a533ee07f397d46b348d4089fd1e0ff4`) memakai statehist host, membedakan UP, DOWN, UNREACHABLE dan tidak terpantau. Sampel layanan tidak cukup untuk menyimpulkan riwayat host. |
+| host_sla | Laporan → Excel → SLA host. Observasi eksplisit di lab, durasi per status dan cakupan 24 jam. [Exporter AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/main/crates/cmk-exporter/src/main.rs) (blob `e6e05ba1a533ee07f397d46b348d4089fd1e0ff4`) memakai statehist host, membedakan UP, DOWN, UNREACHABLE dan tidak terpantau. Sampel layanan tidak cukup untuk menyimpulkan riwayat host. |
 | rrd | Detail layanan → XLSX dari sampel dan agregat internal. Belum ada nilai terakhir per bucket. |
 | rrd_matrix | Laporan → Excel → Matriks dan grafik. Satu host, 2–8 layanan numerik aktif dengan satuan sama. Bandingkan loss (%) dan latency (ms) dalam workbook terpisah. Belum ada pemilih rentang atau pengelompokan otomatis menurut target. |
 | full | Belum ada gabungan semua lembar. Parameter yang belum didukung ditolak. |
 
-`GET /api/reports/xlsx?scope=live_services&site=fixture&host=node-1` menerima Viewer ke atas. Site wajib. Host dicocokkan persis dan wajib untuk matriks. Filter ini tidak memberikan pemisahan hak akses per site. Untuk cakupan selain matriks, tanpa host hasil mencakup seluruh site terpilih meskipun tabel inventaris berpaginasi. Ekspor berbagi dua slot proses dengan workbook layanan. Respons kosong 404, parameter salah 400, melewati batas 413 tanpa pemotongan (500 layanan untuk SLA, 10.000 baris untuk status dan kejadian). Batas ini menghitung baris, bukan kapasitas host.
+`GET /api/reports/xlsx?scope=live_services&site=fixture&host=node-1` menerima Viewer ke atas. Site wajib. Host dicocokkan persis dan wajib untuk matriks. Filter ini tidak memberikan pemisahan hak akses per site. Untuk cakupan selain matriks, tanpa host hasil mencakup seluruh site terpilih meskipun tabel inventaris berpaginasi. Ekspor berbagi dua slot proses dengan workbook layanan. Respons kosong 404, parameter salah 400, melewati batas 413 tanpa pemotongan (500 host atau layanan untuk SLA, 10.000 baris untuk status dan kejadian). Batas ini menghitung baris, bukan kapasitas host.
 
 Uji `scoped_workbooks` memeriksa 1.515 layanan pada 68 host sintetis, 23 layanan satu host, waktu kejadian, catatan privat dan overflow. `tests/dashboard.cjs` memeriksa akses Viewer, permintaan anonim, pilihan host dan hasil kosong. Bukti ini belum mencakup pengujian 10.000 host selama 24 jam.
 
@@ -184,6 +184,12 @@ Uji `scoped_workbooks` memeriksa 1.515 layanan pada 68 host sintetis, 23 layanan
 - `scope=service_sla` menghitung 24 jam hingga waktu kueri. Gunakan masa berlaku sampel 180 detik seperti detail. Bila terukur nol, kolom ketersediaan kosong. Data yang sudah dipadatkan tanpa durasi status tidak dipakai untuk mengisi celah.
 - `scope=rrd_matrix` memakai nama layanan persis dengan pemisah `||` seperti portal referensi. Form menampilkan pilihan dari inventaris host pada halaman saat ini. Urutan kolom mengikuti urutan permintaan. Setiap titik adalah rerata sampel pada interval lima menit, termasuk nilai nol, selama 24 jam. Interval tanpa nilai dibiarkan kosong. Nama yang berisi pemisah tidak ditawarkan. Grafik tidak menggabungkan satuan.
 - `comparison_workbooks` memeriksa 50 detik tersedia, 180 detik gangguan dan 180 detik UNKNOWN, cakupan kosong, 288 interval, dua seri, urutan terbalik, rata-rata, target hilang, duplikasi dan satuan berbeda. Uji DOM memeriksa penggantian cakupan, validasi dan nama unduhan. Verifikasi visual Excel dan perbandingan dengan ekspor AddOn nyata tetap terbuka.
+
+### SLA host · 17 Desember 2026
+
+- Migrasi 24 menambahkan riwayat terpisah. [Kontrak API](PRD.md#sla-02--observasi-host-eksplisit) memerlukan Admin untuk menulis. Tidak ada perubahan pada agen. Tanpa sumber observasi, seluruh rentang tidak terukur.
+- `host_history_check` memeriksa durasi 300 detik UP, 60 DOWN, 60 UNREACHABLE dan 85.980 tidak terukur. Host dengan heartbeat tanpa observasi harus menghasilkan cakupan nol. Periksa konflik revisi, batas peran, pause dan restore tabel berisi data.
+- Acuan [Availability Checkmk](https://docs.checkmk.com/latest/en/availability.html) menyertakan tampilan timeline. Kandidat baru menyediakan pilihan ekspor dan tabel XLSX. Uji visual berdampingan, pengumpulan status independen, pemilihan rentang, maintenance dan validasi kapasitas tetap terbuka. Laporan belum setara dengan histori Livestatus.
 
 ## Ukuran penerimaan kapasitas
 
