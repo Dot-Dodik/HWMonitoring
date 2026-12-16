@@ -203,11 +203,33 @@ async function test() {
   console.log("PASS DOM hourly SLA table");
   assert.match(w.slaReport({availability_pct:null, coverage_pct:0, unknown_seconds:86400,
     up_seconds:0, down_seconds:0, end:0}), /Belum ada data/);
+  const beforeScan = [{id:1,name:"<cpu>",state:"OK",lifecycle:"active"}];
+  assert.match(w.discoveryDiff(beforeScan,beforeScan), /status \(0\)/);
+  assert.match(w.discoveryDiff(beforeScan,[{...beforeScan[0],lifecycle:"vanished"}]), /&lt;cpu&gt;.*vanished/);
+  w.trend([1,2,3,4].map((value,i) => ({ts:new Date(i*60000).toISOString(),value})), "%");
+  $("trendPanel").querySelector('[data-zoom="2"]').click();
+  assert.equal($("trendPanel").querySelectorAll("circle").length,2);
+  $("widgetEdit").querySelector("button").click();
+  assert.equal($("dashRecent").closest("article").style.gridColumn,"1 / -1");
+  $("widgetEdit").lastElementChild.click();
+  assert.equal($("dashRecent").closest("article").style.gridColumn,"");
+  const checkPath = "checks/" + exportId;
+  const baseRule = (await w.api(checkPath)).check;
+  const item = {id:Number(exportId),rule:{unit:baseRule.unit,revision:baseRule.rule_revision,warn:70,crit:90}};
+  await assert.rejects(w.api(checkPath + "/rule",{changes:[item,item]}),/400/);
+  await assert.rejects(w.api(checkPath + "/rule",{changes:[item,{...item,id:9007199254740991}]}),/berubah/);
+  assert.equal((await w.api(checkPath)).check.rule_revision,baseRule.rule_revision);
   const oldForm = $("rule");
   $("warn").value = "70";
   $("crit").value = "90";
-  oldForm.requestSubmit();
+  $("stageRule").click();
+  assert.equal($("activateRules").hidden,false);
+  $("ruleQueue").querySelector("button").click();
+  assert.equal($("activateRules").hidden,true);
+  $("stageRule").click();
+  $("activateRules").click();
   await wait(() => $("rule") && $("rule") !== oldForm && $("crit").value === "90");
+  await assert.rejects(w.api(checkPath + "/rule",{changes:[item]}),/berubah/);
   const custom = $("rule");
   $("resetRule").click();
   await wait(() => $("rule") && $("rule") !== custom && $("warn").value === "");
@@ -237,6 +259,7 @@ async function test() {
   w.HTMLAnchorElement.prototype.click = function() {
     assert.equal(this.download, "hwmonitoring-inventory.csv");
   };
+  assert.ok($("exportPage"));
   $("exportCsv").click();
   await wait(()=>csv);
   const content=await new Promise((resolve,reject)=>{
