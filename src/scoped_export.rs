@@ -241,7 +241,10 @@ async fn snapshot(site: &str, host: &str, names: &[String]) -> Result<Snapshot> 
         .await
         .map_err(db_err)?;
     let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&site, &host];
-    let hosts = tx.query(host_history::SUMMARY, args).await.map_err(db_err)?;
+    let hosts = tx
+        .query(host_history::SUMMARY, args)
+        .await
+        .map_err(db_err)?;
     if hosts.is_empty() {
         return Err(Code::NOT_FOUND);
     }
