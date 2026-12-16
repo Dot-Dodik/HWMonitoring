@@ -1,0 +1,150 @@
+# UPGRADE2 · HWMonitoring Rust
+
+16 Desember 2026 · Rencana v11–v20 · [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) · cabang `native-stabilization-v30`
+
+**Mulai dari pemisahan Monitor dan Setup.** Operator yang ingin melihat kondisi seluruh host bisa masuk ke layar pengelolaan melalui tombol Hosts. Keduanya memakai indikator navigasi yang sama. Perubahan pertama harus membuat tujuan dan dampak setiap tindakan jelas sebelum menambah widget.
+
+Angka v11–v20 menyatakan urutan pekerjaan. Paket acuan tetap 3.0.0 pada [e9fd44a737](https://github.com/Dot-Dodik/HWMonitoring/tree/e9fd44a73755d4819de5b5af72343eb1863870e051f2302174abf60bf0befc33). [PRD](PRD.md) dan [catatan Upgrade 1](UPGRADE1-STATUS.md) tetap berlaku. Jangan menutup v8, v9 atau v10 hanya karena pekerjaan desain dimulai.
+
+## Dasar evaluasi
+
+Tujuh dokumen audit lokal mencakup pengamatan UI (01), matriks fitur (02), sistem desain (03), navigasi (04), AddOn (05), performa (06) dan rancangan tahap (07). Perbandingan Checkmk Community terbatas pada referensi visual halaman host. Kemampuan Ultimate adalah sasaran yang perlu dirinci dan diuji. Tidak ada audit langsung seluruh menu Ultimate.
+
+Matriks 02 memuat **53 butir**. Sebanyak 12 terlihat berfungsi dalam lingkup audit, 16 terlihat sebagian dan 25 belum diperiksa. Tidak ada yang dinyatakan hilang secara pasti. Hitungan ini tidak mengukur persentase kesetaraan. NOC muncul sebagai navigasi dan sebagai integrasi. Kolom berikut mempertahankan hasil pengamatan awal sebelum verifikasi kode.
+
+| Area | Terlihat | Sebagian | Belum diperiksa |
+|---|---|---|---|
+| Navigasi | Sidebar, Header, Breadcrumb, Search global, Monitor | Setup, Customize, Notifikasi, NOC Command Center | User menu |
+| Monitoring | All Services | Main dashboard, All Hosts, Problems | Host detail, Service detail, History, Performance graph, Inventory, Availability, SLA |
+| Administration | — | Host management, Service discovery, Agent management | Folder hierarchy, Host attributes, Host tags, Rulesets, User management, Permissions, Pending changes, Activate changes |
+| Native AddOn | — | NOC, Excel Exporter | Cardbook, WhatsApp, Telegram, Email, Escalation, Scheduled reports, Custom cmkagent-rust |
+| Visual design dan interaksi | Layout, Warna, Typography, Icon, Spacing, Filter | Table density, Dropdown, Modal, Pagination | Responsive design, Context menu |
+
+## Hasil pencocokan dengan kode
+
+| Temuan | Bukti kandidat | Keputusan |
+|---|---|---|
+| Daftar host tercampur dengan pengelolaan pada audit 01 | [Navigasi](web/index.html#L1067), [matriks](web/index.html#L1790) dan [peralihan mode](web/index.html#L1894) memisahkan isi tetapi keduanya mengaktifkan goHosts | Uji kedua alur secara terpisah. Pindahkan operasi administratif ke Setup. |
+| Detail layanan, grafik dan responsivitas belum diperiksa auditor | [Grafik](tests/dashboard.cjs#L123), [1.000 host dan penelusuran kembali](tests/dashboard.cjs#L507), [Chrome](tests/dashboard.cjs#L565) dan [login](tests/dashboard.cjs#L626) memiliki uji sintetis | Pertahankan cakupan ini. Uji layar sempit dengan nama panjang dan data kosong. |
+| Tampilan tersimpan | [Penyimpanan browser](web/index.html#L1124) tersedia | Pisahkan preferensi lokal dari berbagi dashboard lintas perangkat. |
+| Pengaturan massal dan histori | [Router](src/bin/server.rs#L521) menangani perubahan grup, histori, kontak, Accept All dan aturan pemeriksaan | Tambahkan draf, pratinjau dampak dan aktivasi lintas objek. Riwayat edit saja belum membuktikan aktivasi atomik. |
+| Ekspor dan SLA | [Ekspor](src/export.rs) mengenali 15 durasi langsung. Empat durasi jadwal didukung. [Uji laporan](scripts/test-delivery.py) tersedia | Bandingkan tujuh cakupan AddOn, target jamak dan kalender layanan. |
+| Custom agent | [Uji migrasi dan agen](scripts/test-upgrade.py) mencakup rescan, penerimaan, ignored dan vanished | Pertahankan pilihan layanan agen. Jangan memaksa pemilihan ulang. |
+| Kanal dan eskalasi | [Pengiriman](src/delivery.rs) dan [aturan](src/rules.rs) memiliki implementasi | Verifikasi penerima, jeda, jam lokal dan duplikasi dengan simulator saja. |
+
+Bukti pada SHA acuan meliputi [UI dan Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49718265128/job/153155252266), [lab terisolasi](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49718265128/job/153155252695), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49718265129) dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49718265134). Uji singkat dan pemulihan delapan tabel belum memenuhi syarat 24 jam dan pemulihan seluruh mesin.
+
+## Urutan implementasi
+
+P0 wajib sebelum melanjutkan ke pekerjaan yang bergantung padanya. P1 memperluas fungsi. Setiap tahap membutuhkan bukti positif dan negatif pada SHA yang sama. Seluruh pengujian menggunakan lab sintetis tanpa tujuan eksternal. Tidak ada izin merge, rilis, deployment, akses produksi atau penulisan ke repositori referensi.
+
+### v11 · Navigasi dan tampilan dasar · P0
+
+**Prasyarat** — Komponen web saat ini dan matriks peran.
+
+Pisahkan Monitor › Overview › All Hosts dari Setup › Hosts › Host management. Arahkan Hosts ke matriks. Pindahkan Poll workers, Add host dan edit ke Setup. Buat panel ringkasan kanan yang dapat dilipat, kelompokkan tindakan di toolbar, perbaiki favicon 404. Pertahankan tema dan fokus keyboard.
+
+**Uji penerimaan** — Uji 390, 1.024, 1.440 serta 925 piksel saat toolbar membungkus. Setiap layar memiliki satu penanda aktif sesuai breadcrumb. Escape memulihkan fokus. Viewer tidak mendapat aksi admin. Cegah hilangnya filter ketika kembali dari detail.
+
+### v12 · Dashboard operasional · P0
+
+**Prasyarat** — v11 dan agregat site.
+
+Pisahkan dashboard dari daftar Services. Sediakan widget host, layanan bermasalah, laporan terlambat, tren dan waktu pembaruan. Tampilkan keadaan memuat, kosong, gagal dan data lama.
+
+**Uji penerimaan** — Bandingkan total terhadap seluruh site saat halaman berisi 50 baris. Simulasikan respons terlambat dan pergantian site. Respons lama tidak boleh menimpa filter terkini. Jangan menampilkan ONLINE sebagai bukti ping UP.
+
+### v13 · Pengelolaan host · P0
+
+**Prasyarat** — v11, ID host, revisi, izin.
+
+Bangun pohon folder, tag, atribut dan pewarisan. Tampilkan sumber nilai efektif dan pengecualian lokal. Siapkan model draf sebelum menghubungkan editor.
+
+**Uji penerimaan** — Uji nama sama di dua site, pindah folder, siklus, perubahan massal dan konflik revisi. Pratinjau harus menyebut objek terdampak. Jangan mengaktifkan editor draf terhadap konfigurasi aktif sebelum v15.
+
+### v14 · Layanan dan discovery · P0
+
+**Prasyarat** — v13 dan parser agen.
+
+Pertahankan Add Host → Rescan → Accept All untuk cmkagent-rust. Bedakan monitored, new, ignored dan vanished. Tampilkan hasil perbandingan dan detail status, nilai, histori serta waktu pengamatan.
+
+**Uji penerimaan** — Ulangi rescan dua kali. Tidak ada duplikasi atau pengaktifan ignored. Jika data berubah sejak pratinjau, tolak penerimaan lama. Payload tidak valid tidak menghapus hasil terakhir.
+
+### v15 · Rulesets dan Activate Changes · P0
+
+**Prasyarat** — v13–v14 dan transaksi PostgreSQL.
+
+Definisikan prioritas, cakupan dan simulasi aturan. Kelompokkan draf berdasarkan revisi dasar. Validasi seluruh perubahan, tampilkan dampak, minta persetujuan sesuai peran dan simpan versi aktif serta jejak audit.
+
+**Uji penerimaan** — Buktikan bahwa dua editor tidak saling menimpa. Satu entri invalid menggagalkan seluruh transaksi. Uji pembatalan draf dan pemulihan versi terdahulu. ACK operasional tetap terpisah dari aktivasi konfigurasi.
+
+### v16 · Grafik, availability dan SLA · P1
+
+**Prasyarat** — v14 dan agregasi waktu.
+
+Tambahkan zoom, pembanding periode dan kalender layanan. Bedakan waktu tersedia, gangguan, UNKNOWN, celah data dan maintenance. Nyatakan zona waktu dan penyebut perhitungan.
+
+**Uji penerimaan** — Cocokkan UI, API dan workbook untuk hari tanpa data, downtime bertumpuk dan rentang lintas hari. Nol cakupan harus tampil tanpa nilai SLA. Jumlah durasi per jam harus sesuai total harian.
+
+### v17 · Editor dashboard dan tampilan · P1
+
+**Prasyarat** — v12, v16 dan izin objek.
+
+Atur posisi dan ukuran widget melalui mouse atau keyboard. Simpan versi, pemilik, filter dan izin berbagi. Pertahankan tampilan lokal sampai migrasi berhasil.
+
+**Uji penerimaan** — Uji pemilik, pembaca dan pengguna tanpa akses. Pencabutan hak berlaku juga pada ekspor. Batasi jumlah kueri dan cegah satu permintaan per widget saat refresh.
+
+### v18 · Integrasi AddOn native · P1
+
+**Prasyarat** — v8 terbuka, v11–v16, antrean dan audit.
+
+Lengkapi matriks NOC, Cardbook, ekspor dan eskalasi pada bagian berikut. Gunakan Rust dan data internal. Repositori AddOn dan agen hanya menjadi referensi baca.
+
+**Uji penerimaan** — Setiap baris memerlukan hasil pembanding, kegagalan terkontrol dan uji izin. Catat selisih serta keputusan pemilik. Jangan menandai setara selama masih ada cakupan yang belum dipetakan.
+
+### v19 · Kapasitas satu server · P0
+
+**Prasyarat** — v9 terbuka dan pola beban v12–v18.
+
+Ukur ingest bersamaan dengan pencarian, dashboard dan ekspor pada 1.000, 5.000 lalu 10.000 host. Verifikasi hasil per profil di bawah.
+
+**Uji penerimaan** — Jalankan gangguan worker, jaringan dan penyimpanan dalam uji terpisah. Periksa antrean pulih, laporan hilang dan duplikasi. Jangan menyambung sesi yang terputus menjadi bukti kontinu.
+
+### v20 · Kesiapan operasional · P0
+
+**Prasyarat** — v10 terbuka dan bukti v11–v19.
+
+Uji instalasi Ubuntu dan OMV di mesin lab terpisah, migrasi, backup, restore, pergantian versi dan pemulihan image lama dengan database yang kompatibel. Dokumentasikan hak akses, TLS, retensi, lisensi dan observabilitas.
+
+**Uji penerimaan** — Pulihkan volume, konfigurasi, kredensial lab dan antrean tanpa pengiriman ulang. Cabut sesi salinan. Ukur waktu pemulihan dan kehilangan data terhadap target yang disepakati. Wajib ada hasil uji operator dan keputusan rilis terpisah.
+
+## Matriks pembuktian AddOn
+
+| Area | Skenario sintetis | Bukti minimum |
+|---|---|---|
+| NOC | INFRA dan endpoint terlambat, baterai dan penyimpanan, wallboard | Urutan, kelas, usia sampel serta jumlah alarm sesuai fixture, termasuk host di luar halaman |
+| Cardbook | Dua editor, kontak kosong, akses terbatas | Konflik ditolak dan kontak disamarkan sesuai peran |
+| Excel | Petakan tujuh cakupan dari [AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust) pada revisi yang dicatat. Uji 14 preset referensi dan satu opsi lama, offline, SLA serta loss dan latency multi-target | Bandingkan nama kolom, baris, nilai, grafik, zona waktu dan cakupan filter. Tandai ekspor halaman secara eksplisit |
+| Jadwal dan eskalasi | WIB, WITA, WIT, akhir pekan, cooldown, ACK, gangguan provider dan pengulangan | Simulator email, WhatsApp dan Telegram mencatat penerima fiktif yang benar, waktu dan ID korelasi tanpa duplikasi |
+| [Agen custom](https://github.com/Dot-Dodik/cmkagent-rust) | Dua snapshot identik, satu layanan diabaikan dan satu menghilang | Hasil UI cocok dengan data tersimpan dan daftar pilihan agen |
+
+## Ukuran penerimaan kapasitas
+
+Angka dari audit 06 adalah usulan sasaran. Catat CPU, RAM, disk, versi, hash binary, retensi dan jumlah klien sebelum mulai. Tentukan batas sumber daya dan kondisi penghentian pada mesin lab. Ukur PostgreSQL dan sistem operasi secara terpisah dari RSS server Rust.
+
+| Profil | Kriteria |
+|---|---|
+| Inventaris | 10.000 host dan 100.000 layanan sebagai skenario dasar. Ulangi dengan 200.000 layanan dan distribusi tidak merata |
+| Daftar host dan layanan | p95 API ≤ 1,5 detik dan p95 render ≤ 1 detik sesudah respons diterima |
+| Filter umum | p95 ≤ 1 detik. Catat jenis filter, indeks, jumlah hasil dan kondisi cache |
+| Ingest | p95 sejak diterima sampai terlihat ≤ 30 detik tanpa kehilangan laporan saat lonjakan terkendali |
+| Kontinuitas v9 | 720 putaran × 10.000 host, interval 120 detik, tiga metrik per host. Wajib 7.200.000 laporan, 722 baris JSONL dan verifikasi hash binary |
+
+Ikuti [prosedur lab](UPGRADE1-STATUS.md) dan [pemeriksa](scripts/verify-endurance.py). Uji 24 jam merupakan syarat minimum. Perluasan sampai 72 jam bersifat opsional. Laporan harus memisahkan latensi permintaan dari waktu sampai data terlihat. Pemeriksa kontinuitas saja tidak menilai seluruh target p95 di atas.
+
+## Serah terima
+
+1. Periksa PR terbuka, HEAD, CI dan pekerjaan aktif. Jika ada perubahan bersamaan, cocokkan ulang sebelum menulis.
+2. Mulai v11 dengan uji navigasi untuk login lokal, token dan LDAP simulasi. Rekam tujuan, breadcrumb, menu aktif dan kondisi filter sebelum mengubah UI. Gunakan data sintetis.
+3. Catat SHA, perubahan, perintah uji, hasil, bukti CI dan bagian yang belum diuji untuk setiap tahap. Jangan mencantumkan identitas pengguna, alamat perangkat atau kredensial.
+4. Jika kuota terputus, lanjutkan dari uji terakhir yang belum lulus. Hentikan perubahan bila PR ditutup atau pekerjaan tuntas.
