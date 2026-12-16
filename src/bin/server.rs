@@ -349,6 +349,119 @@ async fn health(State(a): Shared) -> Result<Code> {
     }
     Ok(Code::OK)
 }
+// A draft describes a single branch of the proposed folder tree.
+// The path is structural: no arbitrary parent pointers or cross-site moves.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftLayer {
+    name: String,
+    tags: std::collections::BTreeMap<String, String>,
+    attributes: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftTarget {
+    id: i64,
+    revision: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FolderDraft {
+    site: String,
+    targets: Vec<DraftTarget>,
+    folders: Vec<DraftLayer>,
+    overrides: DraftLayer,
+}
+
+fn resolve_folder(draft: &FolderDraft) -> Result<Value> {
+    use serde_json::json;
+
+    if !rustmon::valid_id(&draft.site)
+        || !(1..=50).contains(&draft.targets.len())
+        || !(1..=8).contains(&draft.folders.len())
+        || !draft.overrides.name.is_empty()
+    {
+        return Err(Code::BAD_REQUEST);
+    }
+    let mut path = String::new();
+    let mut effective = json!({"tags": {}, "attributes": {}});
+    let layers = draft.folders.iter().chain([&draft.overrides]);
+    for (depth, layer) in layers.enumerate() {
+        let source = if depth == draft.folders.len() {
+            "host"
+        } else {
+            if !rustmon::valid_id(&layer.name) || matches!(layer.name.as_str(), "." | "..") {
+                return Err(Code::BAD_REQUEST);
+            }
+            path.push('/');
+            path.push_str(&layer.name);
+            path.as_str()
+        };
+        for (kind, entries) in [("tags", &layer.tags), ("attributes", &layer.attributes)] {
+            if entries.len() > 16 {
+                return Err(Code::BAD_REQUEST);
+            }
+            for (key, value) in entries {
+                if !rustmon::valid_id(key)
+                    || value.trim().is_empty()
+                    || value.len() > 160
+                    || value.chars().any(char::is_control)
+                {
+                    return Err(Code::BAD_REQUEST);
+                }
+                effective[kind][key.as_str()] = json!({"value": value, "source": source});
+            }
+        }
+    }
+    Ok(json!({"path": path, "effective": effective}))
+}
+
+async fn folder_preview(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Json(draft): Json<FolderDraft>,
+) -> Result<Json<Value>> {
+    user.require(Role::Admin)?;
+    let mut preview = resolve_folder(&draft)?;
+    let mut revisions = std::collections::BTreeMap::new();
+    for target in draft.targets {
+        if target.id <= 0 || target.revision <= 0 {
+            return Err(Code::BAD_REQUEST);
+        }
+        if revisions.insert(target.id, target.revision).is_some() {
+            return Err(Code::BAD_REQUEST);
+        }
+    }
+    let ids: Vec<i64> = revisions.keys().copied().collect();
+    let rows = a
+        .db
+        .query(
+            "SELECT id,host,revision FROM monitored_hosts
+             WHERE site=$1 AND id=ANY($2::bigint[]) ORDER BY host",
+            &[&draft.site, &ids],
+        )
+        .await
+        .map_err(db_err)?;
+    if rows.len() != ids.len() {
+        return Err(Code::CONFLICT);
+    }
+    let mut hosts = Vec::new();
+    for row in rows {
+        let id: i64 = row.get(0);
+        let host: String = row.get(1);
+        let revision: i64 = row.get(2);
+        if revision != revisions[&id] {
+            return Err(Code::CONFLICT);
+        }
+        hosts.push(serde_json::json!({"id":id,"host":host,"revision":revision}));
+    }
+    preview["site"] = Value::String(draft.site);
+    preview["hosts"] = Value::Array(hosts);
+    Ok(Json(preview))
+}
+
 #[tokio::main]
 async fn main() {
     let role = std::env::var("POLL_ROLE").unwrap_or("embedded".into());
@@ -518,6 +631,7 @@ async fn main() {
     });
     let router = Router::new()
         .route("/api/hosts", get(management::list).post(management::save))
+        .route("/api/folder-preview", post(folder_preview))
         .route("/api/host-changes", post(management::apply_group))
         .route("/api/hosts/{id}/history", get(management::history))
         .route("/api/hosts/{id}", get(management::inventory))
