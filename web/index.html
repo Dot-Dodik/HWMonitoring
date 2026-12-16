@@ -1603,17 +1603,21 @@
       if (!s) return "";
       const pct = n => n == null ? "Belum ada data" : Number(n).toFixed(3) + "%";
       const seconds = n => Number(n).toLocaleString("id-ID", {maximumFractionDigits: 1}) + " dtk";
+      const zone = esc(Intl.DateTimeFormat().resolvedOptions().timeZone || "lokal");
+      const breakdown = Number.isFinite(s.unknown_state_seconds) && Number.isFinite(s.gap_seconds);
       const hourly = Array.isArray(s.hours) && s.hours.length === 24 ?
-        `<details><summary>Riwayat per jam · waktu lokal</summary>
+        `<details><summary>Riwayat per jam · ${zone}</summary>
         <div class="hourTable" tabindex="0" role="region" aria-label="Riwayat SLA per jam">
         <table aria-label="SLA per jam, terbaru dahulu">
           <thead><tr><th scope="col">Mulai</th><th scope="col">Tersedia</th>
           <th scope="col">Cakupan</th><th scope="col">Gangguan</th>
-          <th scope="col">Tanpa data</th></tr></thead><tbody>
+          ${breakdown ? '<th scope="col">UNKNOWN</th><th scope="col">Jeda data</th>' : '<th scope="col">Tidak terukur</th>'}</tr></thead><tbody>
           ${s.hours.slice().reverse().map(h => `<tr>
             <th scope="row">${new Date(h.start).toLocaleString("id-ID")}</th>
             <td>${pct(h.availability_pct)}</td><td>${pct(h.coverage_pct)}</td>
-            <td>${seconds(h.down_seconds)}</td><td>${seconds(h.unknown_seconds)}</td>
+            <td>${seconds(h.down_seconds)}</td>
+            ${breakdown ? `<td>${seconds(h.unknown_state_seconds)}</td><td>${seconds(h.gap_seconds)}</td>` :
+              `<td>${seconds(h.unknown_seconds)}</td>`}
           </tr>`).join("")}</tbody></table></div></details>` : "";
       return `<section id="sla" aria-label="SLA 24 jam">
         SLA · 24 jam hingga ${new Date(s.end).toLocaleString("id-ID")}
@@ -1621,9 +1625,11 @@
         Cakupan data ${pct(s.coverage_pct)}
         <meter aria-label="Cakupan data" max="100" value="${Number(s.coverage_pct)}"></meter>
         <p>Tersedia ${seconds(s.up_seconds)} · Gangguan ${seconds(s.down_seconds)}
-        · Tanpa data ${seconds(s.unknown_seconds)}</p>
-        <small>OK dan WARN dihitung tersedia, CRIT sebagai gangguan. UNKNOWN dan jeda
-        setelah 180 detik tidak masuk perhitungan ketersediaan.</small>${hourly}</section>`;
+        · ${breakdown ? `UNKNOWN ${seconds(s.unknown_state_seconds)} · Jeda data ${seconds(s.gap_seconds)}` :
+          `Tidak terukur ${seconds(s.unknown_seconds)}`}</p>
+        <p>Waktu terukur ${seconds(s.up_seconds + s.down_seconds)} dari 86.400 dtk · ${zone}</p>
+        <small>OK dan WARN dihitung tersedia, CRIT sebagai gangguan. Ketersediaan = waktu tersedia dibagi waktu terukur.
+        UNKNOWN dan jeda tidak dihitung. Setiap sampel berlaku hingga laporan berikutnya atau maksimal 180 detik.</small>${hourly}</section>`;
     }
     // Sub-day options carry seconds. Whole-day values preserve old links and saved choices.
     const reportWindows = [
