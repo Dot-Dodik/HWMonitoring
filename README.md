@@ -4,6 +4,35 @@ Panduan upgrade, kompatibilitas dan batasan kandidat rilis ada di
 [RELEASE.md](RELEASE.md). Untuk pemeriksaan akses serta uji beban
 integrasi native lihat [NATIVE-REVIEW.md](NATIVE-REVIEW.md).
 
+## Agen pilihan sendiri · cmkagent-rust
+
+Kandidat PR #34 dapat membaca [Dot-Dodik/cmkagent-rust](https://github.com/Dot-Dodik/cmkagent-rust) secara langsung melalui TCP mode plain. Konektor ini membaca keluaran agen. Tidak ada installer agen yang dijalankan, penggantian agen lama, atau sambungan ke server Checkmk. Migrasi 22 menambahkan kolom ringkasan dan perfdata pada tabel checks.
+
+### Syarat lab
+
+Gunakan jaringan lab terisolasi yang dipercaya dan agen tiruan dengan data sintetis. TCP plain tidak mengenkripsi atau mengautentikasi isi. Agen yang terdaftar mTLS ke Checkmk Raw tidak kompatibel dengan pembaca ini. Pertahankan registrasi dan pengaturan mTLS. HTTP push cadangan dan sinkronisasi ke Checkmk Raw tidak termasuk dalam konektor ini.
+
+Daftarkan target sekali pada konfigurasi server lab. Contoh untuk simulator bernama `agent-lab` yang melaporkan `Hostname: PC-99` di jaringan lab yang sama dengan server:
+
+```dotenv
+PULL_TARGETS=lab/PC-99=cmkagent:agent-lab:6556
+```
+
+Untuk beberapa host, pisahkan entri dengan koma dan pertahankan entri yang ada. Di mode worker terpisah, daftarkan pula pemetaan yang sama pada `WORKER_TARGETS` milik worker tujuan. Server memerlukan pemetaan untuk Rescan manual. Alamat tujuan tidak diambil dari isian browser. Pembaca ini tidak mengirim token RustMon. Untuk target HTTP RustMon yang dicampur dalam daftar, tetap siapkan PULL_TOKEN.
+
+### Add host → Rescan → Accept All
+
+1. Masuk sebagai admin. Buka **Hosts → Add host**. Isikan site `lab`, host `PC-99`, mode **Pull**, status **Enabled**. Nama host harus cocok dengan pemetaan dan identitas yang dilaporkan agen.
+2. Pilih **Tinjau perubahan → Terapkan perubahan**. Pada Service discovery, klik **Rescan**. Refresh hanya membaca hasil terakhir. Pemindaian otomatis juga memakai pembaca yang sama.
+3. Tinjau nama dan jumlah layanan baru. Pilih **Accept All (N)** untuk mengaktifkannya sekaligus. Tombol hanya muncul bila ada layanan baru yang terdeteksi. Jika ada konflik, muat ulang dan tinjau kembali. Layanan aktif atau yang sengaja diabaikan tidak ikut diubah.
+4. Buka **Monitor → All Hosts** dan layanan host untuk melihat status, ringkasan, serta perfdata. Grafik mulai terisi dari laporan setelah persetujuan. Layanan yang hilang dua kali dari laporan lengkap ditandai vanished.
+
+Nama dan status 0–3 diambil dari `<<<local:sep(0)>>>` dan `<<<local:cached(epoch,ttl):sep(0)>>>`. Section mentah seperti uptime dan kernel tidak membuat layanan tambahan. Data cache kedaluwarsa menjadi UNKNOWN. Angka pertama dari perfdata dengan satuan yang didukung dipakai untuk grafik. Jika tidak ada angka yang sesuai, grafik mencatat kode status. Ringkasan dibatasi 2.048 karakter. Jangan memasukkan informasi rahasia dalam keluaran agen karena pengguna yang dapat melihat layanan juga dapat membaca ringkasannya.
+
+Batas per respons adalah 2 MiB, 512 layanan dan 8 detik. Respons kosong, nama ganda, identitas berbeda dan baris akhir terpotong ditolak. Kegagalan pembacaan tidak dihitung sebagai hilangnya semua layanan. Identitas hostname diperiksa tanpa membedakan huruf besar dan kecil. Mode Hybrid tidak didukung untuk target ini.
+
+**Bukti di lab** — `scripts/test-upgrade.py` menjalankan simulator TCP sementara pada loopback bersama PostgreSQL sementara. Skenario menguji penambahan host, pembacaan layanan pilihan, penolakan konflik, persetujuan massal, keluaran layanan, identitas salah dan pemindaian ulang tanpa perangkat nyata.
+
 ## Jalankan dengan Docker Compose
 
 Pilih satu mesin sebagai server HWMonitoring. Ubuntu Server dan OpenMediaVault
