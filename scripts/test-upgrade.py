@@ -450,6 +450,7 @@ def scoped_workbooks(port, admin, sql):
     assert any(r[-1] == "STALE" for r in rows)
     subset = download(live + "&host=node-1")
     assert len(subset) == 23 and all(r[1] == "node-1" for r in subset)
+    download("scope=service_sla&site=fixture", 413)
     download(live + "&host=absent", 404)
     download("scope=full&site=fixture", 400)
     download("scope=alerts", 400)
@@ -466,6 +467,66 @@ def scoped_workbooks(port, admin, sql):
     download(history, 413)
     sql(f"DELETE FROM events WHERE check_id={check} AND note LIKE '% fixture'")
     print("PASS scoped service and event XLSX, UTC window, note exclusion, host filter and overflow")
+
+
+def comparison_workbooks(port, admin, sql):
+    from urllib.parse import urlencode
+
+    def fetch(scope, names=None, code=200, host="probe"):
+        query = dict(site="compare", scope=scope)
+        if host:
+            query["host"] = host
+        if names:
+            query["services"] = "||".join(names)
+        with closing(HTTPConnection(LOCAL, port, timeout=12)) as conn:
+            conn.request("GET", "/api/reports/xlsx?" + urlencode(query),
+                         headers={"Authorization": "Bearer " + admin})
+            res = conn.getresponse()
+            assert res.status == code, (scope, names, res.status)
+            if code == 200:
+                return zipfile.ZipFile(io.BytesIO(res.read()))
+
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host) VALUES ('compare','probe');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        SELECT 'compare','probe',name,0,'OK',unit FROM (VALUES
+          ('Loss A','%'),('Loss B','%'),('Delay','ms')) AS s(name,unit);
+        INSERT INTO samples(check_id,ts,value,state,unit)
+        SELECT c.id,now()-age*interval '1 sec',v,s,c.unit
+        FROM checks c CROSS JOIN (VALUES
+          (7100,10,'OK'),(7050,20,'CRIT'),(5400,40,'UNKNOWN')) AS d(age,v,s)
+        WHERE site='compare' AND service='Loss A';
+        COMMIT;""")
+    with fetch("service_sla") as book:
+        sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        records = sheet.findall(".//{*}row")[1:]
+        assert len(records) == 3
+        for row in records:
+            values = {c.attrib["r"][0]: float(c.findtext("{*}v")) for c in row.findall("{*}c")
+                      if c.find("{*}v") is not None}
+            if row.findall(".//{*}t")[2].text == "Loss A":
+                assert values["E"] == 50 and values["F"] == values["G"] == 180
+                assert abs(values["J"] - 5000 / 230) < 1e-6
+            else:
+                assert values["H"] == 86400 and "J" not in values
+    names = ["Loss B", "Loss A"]
+    with fetch("rrd_matrix", names) as book:
+        assert book.testzip() is None
+        sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        assert len(sheet.findall(".//{*}row")) == 289
+        assert [n.text for n in sheet.findall(".//{*}row")[0].findall(".//{*}t")][1:] == names
+        numbers = [(c.attrib["r"][0], float(c.findtext("{*}v"))) for c in sheet.findall(".//{*}c")
+                   if c.find("{*}v") is not None]
+        assert numbers == [("C", 15), ("C", 40)], numbers
+        chart = ElementTree.fromstring(book.read("xl/charts/chart1.xml"))
+        assert len(chart.findall(".//{*}ser")) == 2
+        assert chart.find(".//{*}dispBlanksAs").get("val") == "gap"
+    fetch("rrd_matrix", names, 400, host=None)
+    fetch("rrd_matrix", ["Loss A", "Loss A"], 400)
+    fetch("rrd_matrix", ["Loss A", "Delay"], 400)
+    fetch("rrd_matrix", ["Loss A", "missing"], 404)
+    fetch("service_sla", names, 400)
+    print("PASS service SLA, sparse matrix, target order, mean, chart, missing and mixed units")
 
 
 def dashboard_baseline(port, token, admin, sql, server):
@@ -523,6 +584,7 @@ def dashboard_baseline(port, token, admin, sql, server):
     poll_window_check(sql)
     hourly_check(sql)
     workbook_sla_check(port, admin, sql)
+    comparison_workbooks(port, admin, sql)
     sql("""BEGIN;
         INSERT INTO monitored_hosts(site,host)
         SELECT 'noclab',name FROM unnest(ARRAY['router-01','PC-02','PDA-03','switch-4','office']) name;
