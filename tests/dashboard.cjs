@@ -224,7 +224,12 @@ async function test() {
   $("crit").value = "90";
   $("stageRule").click();
   assert.equal($("activateRules").hidden,false);
+  await $("previewRules").onclick({currentTarget:$("previewRules")});
+  assert.equal($("ruleImpact").querySelectorAll("tbody tr").length,1);
+  assert.equal((await w.api(checkPath)).check.rule_revision,baseRule.rule_revision);
   $("ruleQueue").querySelector("button").click();
+  assert.equal($("ruleImpact").textContent,"");
+  assert.equal($("previewRules").hidden,true);
   assert.equal($("activateRules").hidden,true);
   $("stageRule").click();
   $("activateRules").click();
