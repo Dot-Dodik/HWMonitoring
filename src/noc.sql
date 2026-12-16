@@ -3,6 +3,7 @@
 WITH scoped AS (
  SELECT c.id,c.site,c.host,c.service,c.state,c.seen,c.ack<>'' AS acked,
    CASE WHEN lower(c.service) IN ('battery','health_battery','storage_health','health_storage')
+     OR lower(c.service) ~ '^(health_storage|storage_health|health_battery) [(]'
      THEN CASE WHEN c.state='UNKNOWN' AND c.seen<now()-interval '180 seconds'
        THEN (SELECT s.state FROM samples s WHERE s.check_id=c.id AND s.state IN ('OK','WARN','CRIT')
              AND s.ts>=now()-interval '24 hours' AND s.ts<=now() ORDER BY s.ts DESC LIMIT 1)
