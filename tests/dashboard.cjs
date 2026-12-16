@@ -31,6 +31,65 @@ async function test() {
   assert.equal(new Set(ids).size, ids.length);
   assert.equal($("goMonitor").getAttribute("aria-current"), "page");
   assert.equal($("summarySite").textContent, "Semua site");
+  const request = w.fetch;
+  try {
+    let release;
+    const delayed = new Promise(resolve => { release = resolve; });
+    w.fetch = async (path, options) => {
+      if (!path.startsWith("/api/dashboard?")) return request(path, options);
+      const site = new URL(path,url).searchParams.get("site");
+      if (site === "slow") await delayed;
+      if (site === "failure") return new Response(null,{status:503});
+      return Response.json({sites:["slow","fast","empty","failure"], hosts:site==="empty"?0:70,
+        pending_hosts:site==="empty"?0:5, stale:4, services:200, states:{OK:site==="slow"?123:190, CRIT:10}, rows:[]});
+    };
+    $("goDashboard").click();
+    await wait(() => !$("dashData").hidden);
+    assert.equal($("dashRecent").textContent,"66");
+    assert.equal($("dashPending").textContent,"5");
+    assert.equal($("dashIssues").textContent,"10");
+    assert.equal($("menuMonitor").getAttribute("aria-current"),"page");
+    const switchSite = site => { $("dashSite").value = site; $("dashSite").onchange(); };
+    switchSite("slow");
+    switchSite("fast");
+    await wait(() => !$("dashData").hidden);
+    release();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal($("dashIssues").textContent,"10");
+    assert.equal($("dashTrend").childElementCount,1);
+    await w.loadOverview();
+    assert.equal($("dashTrend").childElementCount,2);
+    switchSite("empty");
+    await wait(() => $("dashMessage").textContent.includes("Tidak ada"));
+    assert.equal($("dashData").hidden,true);
+    switchSite("fast");
+    await wait(() => !$("dashData").hidden);
+    w.fetch = async () => new Response(null,{status:503});
+    await w.loadOverview();
+    assert.match($("dashMessage").textContent,/kedaluwarsa/);
+    assert.equal($("dashData").hidden,false);
+    switchSite("failure");
+    await wait(() => $("dashMessage").textContent.includes("Gagal"));
+    assert.equal($("dashData").hidden,true);
+  } finally { w.fetch = request; }
+  $("scope").value = "";
+  $("goServices").click();
+  await wait(() => Array.from($("scope").options).some(o=>o.value==="ci"));
+  $("goDashboard").click();
+  await wait(() => !$("dashData").hidden);
+  assert.notEqual($("dashPending").textContent,"—");
+  $("dashStates").querySelectorAll("button")[1].click();
+  assert.equal($("status").value,"CRIT");
+  $("status").value = "";
+  await w.refresh();
+  $("goHosts").click();
+  assert.equal($("goHosts").getAttribute("aria-current"),"page");
+  assert.equal($("crumbRoot").textContent,"Monitor");
+  assert.equal($("viewTitle").textContent,"All Hosts");
+  assert.equal($("workers").hidden,true);
+  $("goServices").click();
+  await wait(() => !$("pageCsv").disabled);
+  console.log("PASS dashboard aggregates, late site response, stale data, state drilldown and Hosts shortcut");
   const initial = $("summary").hidden;
   $("toggleSummary").click();
   assert.equal($("summary").hidden, !initial);
@@ -293,7 +352,11 @@ async function test() {
   $("menuSetup").click();
   Array.from($("destinations").querySelectorAll("button"))
     .find(b => b.textContent === "Host dan discovery").click();
-  assert.equal($("goHosts").getAttribute("aria-current"), "page");
+  assert.equal($("menuSetup").getAttribute("aria-current"), "page");
+  assert.equal($("crumbRoot").textContent, "Setup");
+  assert.equal($("crumbGroup").textContent, "Hosts");
+  assert.equal(w.document.querySelectorAll("#rail [aria-current]").length,1);
+  assert.equal($("goHosts").hasAttribute("aria-current"),false);
   assert.equal($("viewTitle").textContent, "Host management");
   await wait(() => $("hostRows").textContent.includes("collector"));
   const collector = [...$("hostRows").children].find(
@@ -513,7 +576,7 @@ function browserLayouts() {
   const fs = require("node:fs"), path = require("node:path");
   const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "rustmon-ui-"));
   const source = fs.readFileSync(path.join(__dirname, "../web/index.html"), "utf8");
-  const widths = [390, 1024, 1440];
+  const widths = [390, 925, 1024, 1440];
   const probe = function () {
     const doc = this.contentDocument, win = this.contentWindow;
     const el = id => doc.getElementById(id);
@@ -537,6 +600,9 @@ function browserLayouts() {
       el("menuSetup").click();
       check(!/Tambah host|Audit perubahan/.test(el("destinations").textContent), "viewer");
       el("menuClose").click();
+      check(doc.activeElement === el("menuSetup"), "menu focus restored");
+      check(doc.querySelector("link[rel=icon]").href.startsWith("data:"), "inline icon");
+      check(el("workspace").getBoundingClientRect().right <= width + 1, "workspace");
       doc.body.dispatchEvent(new win.KeyboardEvent("keydown", {key:"/", bubbles:true}));
       const box = el("launcher").getBoundingClientRect();
       check(box.width > 0 && box.right <= width + 1 && box.left >= 0, "menu layout");
