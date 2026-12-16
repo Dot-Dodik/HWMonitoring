@@ -7,7 +7,7 @@ WITH timeline AS (
  SELECT state, greatest(ts, now()-interval '24 hours') AS started,
         least(until_ts, ts+interval '180 seconds') AS stopped
  FROM timeline
- WHERE state IN ('OK','WARN','CRIT') AND until_ts > now()-interval '24 hours'
+ WHERE state IN ('OK','WARN','CRIT','UNKNOWN') AND until_ts > now()-interval '24 hours'
 ), pieces AS (
  -- A measured span lasts at most 180 seconds and can cross one hour boundary.
  SELECT bucket, state, extract(epoch FROM
@@ -19,15 +19,17 @@ WITH timeline AS (
 ), hourly AS (
  SELECT bucket,
         coalesce(sum(seconds) FILTER (WHERE state IN ('OK','WARN')),0) AS up,
-        coalesce(sum(seconds) FILTER (WHERE state='CRIT'),0) AS down
+        coalesce(sum(seconds) FILTER (WHERE state='CRIT'),0) AS down,
+        coalesce(sum(seconds) FILTER (WHERE state='UNKNOWN'),0) AS explicit_unknown
  FROM generate_series(now()-interval '24 hours',now()-interval '1 hour',
                       interval '1 hour') AS hours(bucket)
  LEFT JOIN pieces USING(bucket)
  GROUP BY bucket
 ), totals AS (
- SELECT sum(up) AS up, sum(down) AS down,
+ SELECT sum(up) AS up, sum(down) AS down, sum(explicit_unknown) AS explicit_unknown,
         jsonb_agg(jsonb_build_object(
           'start', bucket, 'up_seconds', up, 'down_seconds', down,
+          'unknown_state_seconds', explicit_unknown, 'gap_seconds', 3600-up-down-explicit_unknown,
           'unknown_seconds', 3600-up-down, 'coverage_pct', (up+down)*100/3600,
           'availability_pct', up*100/nullif(up+down,0)) ORDER BY bucket) AS hours
  FROM hourly
@@ -36,6 +38,7 @@ SELECT jsonb_build_object(
  'check', c,
  'sla', jsonb_build_object(
    'end', now(), 'hours', hours, 'window_seconds', 86400, 'up_seconds', up, 'down_seconds', down,
+   'unknown_state_seconds', explicit_unknown, 'gap_seconds', 86400-up-down-explicit_unknown,
    'unknown_seconds', 86400-up-down, 'coverage_pct', (up+down)*100/86400,
    'availability_pct', up*100/nullif(up+down,0)),
  'history', (SELECT jsonb_agg(x ORDER BY ts) FROM (
