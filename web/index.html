@@ -2368,7 +2368,7 @@
         const health = x => x ? badge(x) : "—";
         openHostDialog(`<h2>Laporan · ${esc(site || "Semua site")}</h2>
           <small>${esc(new Date(data.generated).toLocaleString())} · ${data.total} host</small>
-          <details><summary>Excel · Status layanan dan kejadian</summary>
+          <details><summary>Excel · Layanan, SLA, kejadian dan matriks</summary>
           <form id="scopeBook" class="row">
             <label>Site<select id="bookSite" required>
               <option value="">Pilih site</option>
@@ -2378,12 +2378,17 @@
             <datalist id="bookChoices"></datalist>
             <label>Cakupan<select id="bookScope">
               <option value="live_services">Status layanan terkini</option>
+              <option value="service_sla">SLA layanan · 24 jam</option>
+              <option value="rrd_matrix">Matriks dan grafik · 24 jam</option>
               <option value="alerts">Riwayat kejadian · 24 jam</option>
             </select></label>
+            <fieldset id="matrixBox" hidden><legend>Pilih 2–8 layanan dengan satuan sama</legend>
+              <div class="scroll" style="max-height:180px" id="matrixChoices" aria-live="polite"></div>
+            </fieldset>
             <button class="green" id="downloadScope">Unduh XLSX</button>
           </form>
           <small id="bookHint"></small>
-          <p>Waktu UTC · maksimal 10.000 baris. Saran host dari halaman ini. Kosongkan host untuk seluruh site.</p></details>
+          <p>Waktu UTC · maksimal 10.000 baris. Saran host dari halaman ini. Matriks memerlukan satu host dari halaman ini.</p></details>
           <h3>Kondisi site</h3>
           <div class="scroll"><table><thead><tr><th>Site</th><th>Status</th><th>Aktif</th><th>OK</th><th>WARN</th><th>CRIT</th><th>UNKNOWN</th></tr></thead>
           <tbody>${data.sites.map(s=>`<tr><td>${esc(s.site)}</td><td>${health(s.health)}</td><td>${s.enabled}/${s.hosts}</td><td>${s.ok}</td><td>${s.warn}</td><td>${s.crit}</td><td>${s.unknown}</td></tr>`).join("")}</tbody></table></div>
@@ -2395,15 +2400,49 @@
           <button id="exportPage">CSV halaman ini</button><button class="green" id="exportCsv">Ekspor semua CSV</button></div>`);
         const picker = $("bookSite"), target = $("bookHost"), scope = $("bookScope");
         picker.value = site || (data.sites.length === 1 ? data.sites[0].site : "");
+        const choices = $("matrixChoices"), box = $("matrixBox");
+        let version = 0;
+        async function listMetrics() {
+          const ticket = ++version;
+          box.hidden = scope.value !== "rrd_matrix";
+          target.required = !box.hidden;
+          choices.replaceChildren();
+          if (box.hidden) return;
+          const row = data.rows.find(r=>r.site===picker.value && r.host===target.value.trim());
+          if (!row) { choices.textContent = "Pilih host dari halaman ini."; return; }
+          choices.textContent = "Memuat layanan…";
+          try {
+            const result = await api("hosts/" + row.id);
+            if (!box.isConnected || ticket !== version) return;
+            const metrics = result.services.filter(s=>s.decision==="active" && s.unit!=="state" && !s.name.includes("||"));
+            choices.replaceChildren();
+            for (const metric of metrics) {
+              const input = document.createElement("input"), label = document.createElement("label");
+              input.type = "checkbox";
+              input.value = metric.name;
+              input.dataset.unit = metric.unit;
+              label.append(input," " + metric.name + " (" + metric.unit + ")");
+              choices.append(label);
+            }
+            if (!metrics.length) choices.textContent = "Tidak ada layanan numerik aktif.";
+          } catch(err) { if (ticket === version) choices.textContent = err.message; }
+        }
+        target.oninput = () => { ++version; choices.replaceChildren(); };
+        target.onchange = listMetrics;
         picker.onchange = () => {
           target.value = "";
+          listMetrics();
           $("bookChoices").replaceChildren(...data.rows.filter(r=>r.site===picker.value)
             .map(r=>new Option(r.host,r.host)));
         };
         scope.onchange = () => {
-          $("bookHint").textContent = scope.value === "alerts" ?
+          $("bookHint").textContent = scope.value === "rrd_matrix" ?
+            "Rerata per 5 menit. Sel kosong menandakan tidak ada sampel." :
+            scope.value === "service_sla" ? "Maksimal 500 layanan aktif. Ketersediaan kosong bila cakupan nol." :
+            scope.value === "alerts" ?
             "Semua kejadian termasuk discovery dan perubahan ACK. Catatan bebas tidak disertakan." :
             "Layanan aktif pada host enabled. Status terakhir dipisahkan dari penanda STALE dan VANISHED.";
+          return listMetrics();
         };
         picker.onchange();
         scope.onchange();
@@ -2414,7 +2453,15 @@
           const kind = scope.value;
           const query = new URLSearchParams({site:picker.value,scope:kind});
           if (target.value.trim()) query.set("host",target.value.trim());
-          const controls = [button,picker,target,scope];
+          if (kind === "rrd_matrix") {
+            const picked = Array.from(choices.querySelectorAll("input:checked"));
+            if (picked.length < 2 || picked.length > 8 || new Set(picked.map(i=>i.dataset.unit)).size !== 1) {
+              $("hostError").textContent = "Pilih 2–8 layanan dengan satuan sama.";
+              return;
+            }
+            query.set("services",picked.map(i=>i.value).join("||"));
+          }
+          const controls = [button,picker,target,scope,box];
           controls.forEach(c=>c.disabled=true);
           $("hostError").textContent = "";
           try {
@@ -2427,7 +2474,7 @@
             setTimeout(()=>URL.revokeObjectURL(link.href),10000);
           } catch(err) {
             if (button.isConnected) $("hostError").textContent =
-              err.message === "API error 413" ? "Lebih dari 10.000 baris. Pilih satu host atau cakupan lain." :
+              err.message === "API error 413" ? "Batas laporan terlampaui. Pilih satu host atau cakupan lain." :
               err.message === "API error 404" ? "Tidak ada data untuk pilihan ini." : err.message;
           } finally { controls.forEach(c=>c.disabled=false); }
         };
