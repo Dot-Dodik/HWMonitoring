@@ -1581,6 +1581,9 @@
         drafts.delete(Number(b.dataset.drop));
         renderDrafts();
       };
+      $("ruleImpact").replaceChildren();
+      $("previewRules").hidden = !drafts.size;
+      $("previewRules").disabled = false;
       $("activateRules").hidden = !drafts.size;
       $("activateRules").textContent = "Activate Changes (" + drafts.size + ")";
     }
@@ -1593,7 +1596,8 @@
         '"></label><label>CRIT ' + esc(c.unit) + '<input required type="number" step="any" id="crit" value="' +
         (match ? c.rule_crit : '') + '"></label><button class="green">Simpan</button>' +
         '<button id="resetRule" type="button">Gunakan agen</button><button id="stageRule" type="button">Tambah draf</button></form>' +
-        '<p>Draf ambang sementara · WARN / CRIT · per layanan · hilang saat muat ulang</p><div id="ruleQueue"></div><button id="activateRules" hidden></button></details>';
+        '<p>Draf ambang sementara · WARN / CRIT · per layanan · hilang saat muat ulang</p><div id="ruleQueue"></div><button id="previewRules" type="button" hidden>Simulasikan dampak</button>' +
+        '<div id="ruleImpact" aria-live="polite"></div><button id="activateRules" hidden></button></details>';
     }
     function slaReport(s) {
       if (!s) return "";
@@ -1762,6 +1766,33 @@
         }
         renderDrafts();
         $("stageRule").onclick = () => { if ($("rule").reportValidity()) updateRule(false,true); };
+        $("previewRules").onclick = async e => {
+          const button = e.currentTarget, panel = $("ruleImpact");
+          const batch = [...drafts];
+          if (!batch.length) return;
+          const current = () => button.isConnected && $("modal").open && batch.length === drafts.size &&
+            batch.every(([key,d]) => drafts.get(key) === d);
+          button.disabled = true;
+          panel.textContent = "Menghitung dampak…";
+          try {
+            const rows = await api("checks/" + batch[0][0] + "/rule", {
+              preview: batch.map(([id,d]) => ({id,rule:d.rule}))
+            });
+            if (!current()) return;
+            const changed = rows.filter(r => r.pending != null && r.current !== r.pending).length;
+            panel.innerHTML = '<h3>Simulasi · ' + changed + ' dari ' + rows.length + ' status berubah</h3>' +
+              '<p>Berdasarkan sampel terakhir. Nilai hilang atau UNKNOWN tetap UNKNOWN. Aktivasi berlaku pada laporan berikutnya.</p>' +
+              '<div class="scroll"><table><thead><tr><th>Site / Host / Service</th><th>Revisi</th>' +
+              '<th>Sampel · waktu lokal</th><th>Sekarang</th><th>Simulasi</th></tr></thead><tbody>' +
+              rows.map(r => '<tr><td>' + [r.site,r.host,r.service].map(esc).join(" / ") +
+                '</td><td>' + esc(r.revision) + '</td><td>' + measurement(r) + ' · ' +
+                (r.seen ? esc(new Date(r.seen).toLocaleString()) : "—") + '</td><td>' + badge(r.current) +
+                '</td><td>' + (r.pending == null ? "Menunggu agen" : badge(r.pending)) + '</td></tr>').join("") +
+              '</tbody></table></div>';
+          } catch (err) {
+            if (current()) panel.textContent = err.message + " · Periksa revisi dan batas ambang.";
+          } finally { if (current()) button.disabled = false; }
+        };
         $("activateRules").onclick = async e => {
           const batch = [...drafts];
           if (!batch.length) return;
