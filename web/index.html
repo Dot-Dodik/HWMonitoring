@@ -638,6 +638,8 @@
     #overview .metrics > * { margin:0; padding:16px; text-align:left; font-size:13px; border-radius:4px; overflow-wrap:anywhere }
     #dashStates { padding:0 12px }
     #dashStates button { border-left:5px solid }
+    #dashData .metrics > [draggable="true"] { cursor:grab }
+    #dashData .metrics > .dropTarget { outline:2px dashed currentColor; outline-offset:-4px }
     .metrics strong { display:block; margin:8px 0; font-size:28px; font-variant-numeric:tabular-nums }
     #dashTrend { height:104px; display:flex; align-items:flex-end; gap:3px; margin:18px; border-bottom:1px solid var(--line) }
     #dashTrend div { flex:1; max-width:38px; background:var(--green); border-radius:2px 2px 0 0 }
@@ -725,7 +727,7 @@
         </div>
         <p id="dashMessage" role="status"></p>
         <div id="dashData" hidden>
-          <details><summary>Atur widget · per site di browser ini</summary><div id="widgetEdit" class="row"></div><small id="widgetStatus" role="status"></small></details>
+          <details><summary>Atur widget · per site di browser ini</summary><p>Seret kartu ke posisi tujuan atau gunakan tombol panah untuk mengubah urutan.</p><div id="widgetEdit" class="row"></div><small id="widgetStatus" role="status"></small></details>
           <div class="metrics">
             <article>Laporan terkini<strong id="dashRecent"></strong>≤ 180 detik</article>
             <article>Terlambat<strong id="dashStale"></strong>&gt; 180 detik</article>
@@ -1274,6 +1276,41 @@
       const grid = $("dashData").querySelector(".metrics");
       const cards = ["dashRecent","dashStale","dashPending","dashProblems"].map(id => $(id).closest("article,button"));
       const names = ["Terkini","Terlambat","Tanpa layanan","Masalah"];
+      const controls = $("widgetEdit").closest("details");
+      let dragged = null;
+      function clearDrag() {
+        dragged = null;
+        for (const card of cards) card.classList.remove("dropTarget");
+      }
+      controls.ontoggle = () => {
+        clearDrag();
+        for (const card of cards) card.draggable = controls.open;
+      };
+      controls.ontoggle();
+      cards.forEach((card,i) => {
+        card.ondragstart = e => {
+          if (!controls.open) return;
+          dragged = i;
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain",names[i]);
+        };
+        card.ondragover = e => {
+          if (!controls.open || dragged === null || dragged === i) return;
+          e.preventDefault();
+          card.classList.add("dropTarget");
+        };
+        card.ondragleave = () => card.classList.remove("dropTarget");
+        card.ondragend = clearDrag;
+        card.ondrop = e => {
+          if (!controls.open || dragged === null || dragged === i) return;
+          e.preventDefault();
+          const target = order.indexOf(i), moved = dragged;
+          clearDrag();
+          order.splice(order.indexOf(moved),1);
+          order.splice(target,0,moved);
+          render(true,"size-" + moved);
+        };
+      });
       let order = [0,1,2,3], wide = [];
       try {
         const raw = localStorage.getItem(key);
