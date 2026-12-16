@@ -227,12 +227,11 @@ pub struct LocalLogin {
 }
 
 pub async fn local_status(State(a): Shared) -> Result<impl axum::response::IntoResponse> {
-    let setup: bool = a
-        .db
-        .query_one("SELECT NOT EXISTS (SELECT FROM local_admin)", &[])
-        .await
-        .map_err(db_err)?
-        .get(0);
+    let setup: bool =
+        a.db.query_one("SELECT NOT EXISTS (SELECT FROM local_admin)", &[])
+            .await
+            .map_err(db_err)?
+            .get(0);
     Ok((
         [("cache-control", "no-store")],
         Json(serde_json::json!({"setup":setup})),
@@ -267,11 +266,10 @@ pub async fn local_login(
     let permit = HASH_SLOTS
         .try_acquire()
         .map_err(|_| Code::TOO_MANY_REQUESTS)?;
-    let row = a
-        .db
-        .query_opt("SELECT salt, verifier FROM local_admin", &[])
-        .await
-        .map_err(db_err)?;
+    let row =
+        a.db.query_opt("SELECT salt, verifier FROM local_admin", &[])
+            .await
+            .map_err(db_err)?;
     let (salt, expected): (Vec<u8>, Option<Vec<u8>>) = match (setup, row) {
         (true, None) => {
             let mut salt = vec![0; 16];
@@ -305,9 +303,8 @@ pub async fn local_login(
     }
     drop(permit);
     if let Some((salt, hash)) = result? {
-        let inserted = a
-            .db
-            .execute(
+        let inserted =
+            a.db.execute(
                 "INSERT INTO local_admin(salt, verifier) VALUES ($1,$2) ON CONFLICT DO NOTHING",
                 &[&salt, &&hash[..]],
             )
