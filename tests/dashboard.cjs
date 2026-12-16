@@ -372,6 +372,31 @@ async function test() {
   metrics[1].checked = true;
   await $("scopeBook").onsubmit({preventDefault(){}});
   assert.equal(filename,"hwmonitoring-rrd_matrix.xlsx");
+  $("bookScope").value = "full";
+  await $("bookScope").onchange();
+  assert.equal($("bookHost").required,true);
+  assert.match($("matrixLegend").textContent,/opsional/);
+  assert.equal($("matrixChoices").querySelectorAll("input:checked").length,0);
+  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.equal(filename,"hwmonitoring-full.xlsx");
+  filename = "";
+  const fullMetrics = $("matrixChoices").querySelectorAll('input[data-unit="%"]');
+  fullMetrics[0].checked = true;
+  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.equal(filename,"");
+  assert.match($("hostError").textContent,/satuan sama/);
+  fullMetrics[1].checked = true;
+  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.equal(filename,"hwmonitoring-full.xlsx");
+  assert.equal($("hostError").textContent,"");
+  const fullUrl = url + "/api/reports/xlsx?" + new URLSearchParams({
+    scope:"full",site:"ci",host:$("bookHost").value
+  });
+  assert.equal((await fetch(fullUrl)).status,401);
+  const fullViewer = await fetch(fullUrl,{headers:{Authorization:"Bearer " + process.env.VIEWER_TOKEN}});
+  assert.equal(fullViewer.status,200);
+  await fullViewer.arrayBuffer();
+  console.log("PASS full workbook form, optional metrics, Viewer and anonymous denial");
   $("bookScope").value = "alerts";
   await $("bookScope").onchange();
   assert.equal($("matrixChoices").childElementCount,0);
