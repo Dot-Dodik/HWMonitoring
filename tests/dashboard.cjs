@@ -519,6 +519,41 @@ async function test() {
     await $("scopeBook").onsubmit({preventDefault(){}});
     assert.equal(filename,"hwmonitoring-group.xlsx");
   }
+  const temporaryHost = w.document.createElement("input");
+  temporaryHost.type = "checkbox";
+  temporaryHost.value = "synthetic-peer";
+  temporaryHost.checked = true;
+  $("groupChoices").append(temporaryHost);
+  if (groupInputs.length >= 2) groupInputs[1].checked = false;
+  $("groupChoices").onchange();
+  assert.equal($("findMetrics").disabled,false);
+  const originalLookup = w.fetch;
+  let finishLookup;
+  try {
+    let calls = 0;
+    w.fetch = async (path,options) => {
+      if (!path.startsWith("/api/reports/metrics?")) return originalLookup(path,options);
+      calls++;
+      if (calls === 2) await new Promise(resolve=>{finishLookup=resolve;});
+      return Response.json([{name:"CPU",unit:"%"}]);
+    };
+    await $("findMetrics").onclick();
+    assert.equal($("commonMetrics").options[0].value,"CPU");
+    assert.equal(calls,1);
+    const late = $("findMetrics").onclick();
+    temporaryHost.checked = false;
+    $("groupChoices").onchange();
+    finishLookup();
+    await late;
+    assert.equal($("commonMetrics").options.length,0);
+    assert.equal($("findMetrics").disabled,true);
+  } finally { w.fetch = originalLookup; }
+  temporaryHost.remove();
+  const viewerMetrics = await fetch(url + "/api/reports/metrics?site=ci&hosts=fixtureA,fixtureB", {
+    headers:{Authorization:"Bearer " + process.env.VIEWER_TOKEN}
+  });
+  assert.equal(viewerMetrics.status,200);
+  console.log("PASS shared metric picker, single request, stale response and Viewer access");
   $("groupMetric").value = "metric";
   $("bookSite").onchange();
   assert.equal($("groupMetric").value,"");

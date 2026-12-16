@@ -717,6 +717,7 @@ async fn main() {
         .route("/api/hosts/{id}/services/{check}", post(management::decide))
         .route("/api/workers", get(management::workers))
         .route("/api/reports", get(management::reporting))
+        .route("/api/reports/metrics", get(scoped_export::metrics))
         .route("/api/reports/xlsx", get(scoped_export::download))
         .route("/api/dashboard", get(dashboard))
         .route("/api/layouts", get(layouts::list).post(layouts::save))

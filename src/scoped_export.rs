@@ -213,6 +213,40 @@ fn host_set(raw: &str, chart: bool) -> Result<Vec<String>> {
     Ok(targets)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    site: String,
+    hosts: String,
+}
+
+pub async fn metrics(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Query(group): Query<Group>,
+) -> Result<Json<Vec<Value>>> {
+    user.require(Role::Viewer)?;
+    if !rustmon::valid_id(&group.site) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let hosts = host_set(&group.hosts, true)?;
+    // Match the chart query and never combine names across units or sites.
+    let sql = "SELECT jsonb_build_object('name',c.service,'unit',c.unit)
+        FROM checks c JOIN monitored_hosts h USING(site,host)
+        WHERE c.site=$1 AND c.host=ANY($2::text[]) AND h.status='enabled'
+          AND c.decision='active' AND c.unit<>'state' AND octet_length(c.service)<=256
+          AND c.service !~ '[[:cntrl:]]'
+        GROUP BY c.service,c.unit HAVING count(DISTINCT c.host)=cardinality($2::text[])
+        ORDER BY c.service,c.unit LIMIT 501";
+    let db = &a.db;
+    let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&group.site, &hosts];
+    let rows = db.query(sql, args).await.map_err(db_err)?;
+    if rows.len() > 500 {
+        return Err(Code::PAYLOAD_TOO_LARGE);
+    }
+    Ok(Json(rows.iter().map(|row| row.get(0)).collect()))
+}
+
 fn selected_names(raw: &str) -> Result<Vec<String>> {
     let mut names = Vec::new();
     for name in raw.split("||") {

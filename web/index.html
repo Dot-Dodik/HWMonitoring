@@ -2644,7 +2644,9 @@
             </select></label>
             <fieldset id="groupBox" hidden><legend>Host di halaman ini</legend>
               <div class="scroll" style="max-height:180px" id="groupChoices"></div>
-              <label>Layanan bersama untuk grafik (opsional)<input id="groupMetric" maxlength="256" placeholder="Nama layanan persis"></label>
+              <button type="button" id="findMetrics" disabled>Cari layanan bersama</button>
+              <label>Layanan bersama untuk grafik (opsional)<input id="groupMetric" list="commonMetrics" maxlength="256" placeholder="Pilih atau ketik nama persis"></label>
+              <datalist id="commonMetrics"></datalist><small id="metricStatus" role="status"></small>
             </fieldset>
             <fieldset id="matrixBox" hidden><legend id="matrixLegend">Pilih 2–8 layanan dengan satuan sama</legend>
               <div class="scroll" style="max-height:180px" id="matrixChoices" aria-live="polite"></div>
@@ -2667,13 +2669,43 @@
         const groupBox = $("groupBox"), groupChoices = $("groupChoices");
         const choices = $("matrixChoices"), box = $("matrixBox");
         let version = 0;
+        const find = $("findMetrics"), common = $("commonMetrics"), status = $("metricStatus");
+        const selectedHosts = () => Array.from(groupChoices.querySelectorAll("input:checked"),i=>i.value);
+        let lookup = 0;
+        function resetMetrics() {
+          lookup++;
+          common.replaceChildren();
+          $("groupMetric").value = "";
+          const count = selectedHosts().length;
+          find.disabled = count < 2 || count > 8;
+          status.textContent = find.disabled ? "Pilih 2–8 host untuk mencari layanan." : "";
+        }
+        groupChoices.onchange = resetMetrics;
+        find.onclick = async () => {
+          if (find.disabled) return;
+          const request = ++lookup;
+          const query = new URLSearchParams({site:picker.value,hosts:selectedHosts().join(",")});
+          find.disabled = true;
+          common.replaceChildren();
+          status.textContent = "Mencari layanan numerik…";
+          try {
+            const matches = await api("reports/metrics?" + query);
+            if (lookup !== request || !find.isConnected) return;
+            common.replaceChildren(...matches.map(m=>new Option(m.name+" ("+m.unit+")",m.name)));
+            status.textContent = matches.length ? matches.length+" layanan cocok. Pilih pada kolom grafik." :
+              "Tidak ada layanan bersama dengan satuan yang sama. Ekspor tanpa grafik tetap tersedia.";
+            if (matches.length) $("groupMetric").focus();
+          } catch(err) {
+            if (lookup === request) status.textContent = err.message;
+          } finally { if (lookup === request) find.disabled = false; }
+        };
         async function listMetrics() {
           const ticket = ++version;
           const full = scope.value === "full";
           groupBox.hidden = scope.value !== "group";
           target.closest("label").hidden = !groupBox.hidden;
           groupChoices.replaceChildren();
-          $("groupMetric").value = "";
+          resetMetrics();
           if (!groupBox.hidden) {
             for (const row of data.rows.filter(r=>r.site===picker.value)) {
               const input = document.createElement("input"), label = document.createElement("label");

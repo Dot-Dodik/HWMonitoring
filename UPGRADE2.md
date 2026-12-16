@@ -222,11 +222,17 @@ Uji `scoped_workbooks` memeriksa 1.515 layanan pada 68 host sintetis, 23 layanan
 - `host_history_check` memeriksa durasi 300 detik UP, 60 DOWN, 60 UNREACHABLE dan 85.980 tidak terukur. Host dengan heartbeat tanpa observasi harus menghasilkan cakupan nol. Periksa konflik revisi, batas peran, pause dan restore tabel berisi data.
 - Acuan [Availability Checkmk](https://docs.checkmk.com/latest/en/availability.html) menyertakan tampilan timeline. Kandidat baru menyediakan pilihan ekspor dan tabel XLSX. Uji visual berdampingan, pengumpulan status independen, pemilihan rentang, maintenance dan validasi kapasitas tetap terbuka. Laporan belum setara dengan histori Livestatus.
 
+### v18 · Cari layanan bersama · 17 Desember 2026
+
+- [CI ac14ea7](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49926349570) lulus uji akses tata letak, pembacaan setelah pencabutan, konflik revisi dan pemulihan 16 tabel.
+- Di Laporan → Excel → banyak host, centang 2–8 host lalu klik Cari layanan bersama. Pilih saran pada kolom grafik. Mengubah pilihan menghapus nama dan mengabaikan respons lama. Tanpa grafik masih dapat memilih hingga 50 host.
+- Viewer dapat memanggil `GET /api/reports/metrics?site=compare&hosts=peer,probe`. Satu kueri memeriksa nama dan satuan di seluruh host aktif. Hasil kosong jika target hilang. Duplikat dan jumlah di luar batas ditolak. Unduhan selalu memvalidasi lagi. Uji lab mencakup perbedaan satuan, izin, respons terlambat dan isi workbook. Pilihan eksplisit masih berbeda dari pola host AddOn.
+
 ### v18 · Pemilihan banyak host · 17 Desember 2026
 
 - Prasyarat [filter riwayat host](https://github.com/Dot-Dodik/HWMonitoring/commit/0c17bfe9410353866a23d6d3eee843267abd751848498a30ec6dd63c36b4cfa6). Di Laporan → Excel pilih site dan Workbook gabungan · banyak host. Centang 2–50 host pada halaman yang sama. Perubahan site mengosongkan pilihan. Batas 500 layanan dan 10.000 kejadian berlaku untuk seluruh pilihan.
 - Contoh sintetis `GET /api/reports/xlsx?scope=full&site=compare&hosts=peer,probe&metric=Loss%20A`. Tanpa `metric` tersedia lima lembar. Dengan grafik, pilih 2–8 host dengan layanan numerik aktif yang sama dan satuan identik. Urutan seri mengikuti parameter hosts. Layanan atau host hilang menghasilkan 404. Duplikat, satuan campuran dan kombinasi dengan host atau services menghasilkan 400.
-- Uji penerimaan melalui `scripts/test-upgrade.py` dan `tests/dashboard.cjs` di Rust and Compose. Periksa isolasi site, pengecualian host lain, nilai dan urutan seri serta reset pilihan. Portal AddOn memiliki hostRegex. Di sini pilihan eksplisit terbatas pada halaman aktif dan pengguna mengetik nama layanan. Pemilihan lintas halaman, kesetaraan visual Ultimate dan pemeriksaan di Excel masih terbuka.
+- Uji penerimaan melalui `scripts/test-upgrade.py` dan `tests/dashboard.cjs` di Rust and Compose. Periksa isolasi site, pengecualian host lain, nilai dan urutan seri serta reset pilihan. Portal AddOn memiliki hostRegex. Di sini pilihan eksplisit terbatas pada halaman aktif dan pengguna dapat mengetik atau mencari nama layanan. Pemilihan lintas halaman, kesetaraan visual Ultimate dan pemeriksaan di Excel masih terbuka.
 
 ### v19 · Ekspor saat ingest
 

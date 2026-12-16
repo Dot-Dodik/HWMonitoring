@@ -612,7 +612,23 @@ def comparison_workbooks(port, admin, sql):
         SELECT id,now()-interval '20 minutes',value,state,unit FROM checks
         WHERE site IN ('compare','other-lab') AND host IN ('peer','outside') AND service='Loss A';
         COMMIT;""")
+    def common(hosts, code=200, with_auth=True):
+        params = urlencode(dict(site="compare", hosts=",".join(hosts)))
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("GET", "/api/reports/metrics?" + params,
+                         headers={"Authorization": "Bearer " + admin} if with_auth else {})
+            response = conn.getresponse()
+            assert response.status == code, (response.status, response.read())
+            if code == 200:
+                return json.load(response)
+
     group = ["peer", "probe"]
+    assert common(group) == [{"name": "Loss A", "unit": "%"}]
+    assert common(["peer", "missing"]) == []
+    common(group, 401, False)
+    common(["peer", "peer"], 400)
+    common([f"peer{i}" for i in range(9)], 400)
+    print("PASS one shared metric, mixed units omitted, missing host, role and group bounds")
     for metric in (None, "Loss A"):
         with fetch("full", host=None, hosts=group, metric=metric) as book:
             assert book.testzip() is None
