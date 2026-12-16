@@ -316,6 +316,35 @@ async function test() {
   });
   assert.match(content,/site,host,alias/);
   assert.match(content,/"ci","test-/);
+  const serviceBook = url + "/api/reports/xlsx?site=ci&scope=live_services";
+  assert.equal((await fetch(serviceBook)).status,401);
+  const viewerBook = await fetch(serviceBook, {
+    headers:{Authorization:"Bearer " + process.env.VIEWER_TOKEN}
+  });
+  assert.equal(viewerBook.status,200);
+  assert.match(viewerBook.headers.get("content-type"), /spreadsheetml/);
+  await viewerBook.arrayBuffer();
+  $("bookSite").value = "ci";
+  $("bookSite").onchange();
+  assert.ok($("bookChoices").options.length);
+  $("bookHost").value = $("bookChoices").options[0].value;
+  $("bookScope").value = "alerts";
+  $("bookScope").onchange();
+  assert.match($("bookHint").textContent,/ACK/);
+  let filename;
+  const oldClick = w.HTMLAnchorElement.prototype.click;
+  w.HTMLAnchorElement.prototype.click = function() { filename = this.download; };
+  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.equal(filename,"hwmonitoring-alerts.xlsx");
+  assert.ok(csv.size > 0);
+  $("bookHost").value = "missing-fixture-host";
+  filename = "";
+  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.match($("hostError").textContent,/Tidak ada data/);
+  assert.equal(filename,"");
+  assert.equal($("downloadScope").disabled,false);
+  w.HTMLAnchorElement.prototype.click = oldClick;
+  console.log("PASS report scope selector, viewer download, anonymous denial and empty host");
   $("modal").close();
   console.log("PASS DOM site report and inventory");
   $("status").value = "WARN";
