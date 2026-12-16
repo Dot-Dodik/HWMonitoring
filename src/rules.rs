@@ -172,11 +172,10 @@ pub async fn save(
       SELECT batch.activation,l.id,$2,l.site,l.host,l.service,l.unit,c.rule_revision,
              l.old_warn,l.old_crit,c.rule_warn,c.rule_crit,$3
       FROM changed c JOIN locked l USING(id) CROSS JOIN batch";
-    let n = a
-        .db
-        .execute(sql, &[&params, &user.actor, &source])
-        .await
-        .map_err(db_err)?;
+    let n =
+        a.db.execute(sql, &[&params, &user.actor, &source])
+            .await
+            .map_err(db_err)?;
     if n == 0 {
         return Err(Code::CONFLICT);
     }

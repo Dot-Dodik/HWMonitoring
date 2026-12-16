@@ -276,6 +276,7 @@ async function test() {
   $("activateRules").click();
   await wait(() => $("rule") && $("rule") !== oldForm && $("crit").value === "90");
   await assert.rejects(w.api(checkPath + "/rule",{changes:[item]}),/berubah/);
+  assert.match($("effectiveRule").querySelector("tbody tr").textContent,/70 \/ 90.*✓ Berlaku/);
   const custom = $("rule");
   await $("ruleHistory").onclick({currentTarget:$("ruleHistory")});
   const restoreRule = $("ruleVersions").querySelector("button");
@@ -289,6 +290,7 @@ async function test() {
   await restoreRule.onclick();
   w.confirm = originalConfirm;
   await wait(() => $("rule") && $("rule") !== custom && $("warn").value === "");
+  assert.match($("effectiveRule").querySelector("tbody tr:last-child").textContent,/Agen.*✓ Berlaku/);
   const history = await w.api(checkPath + "/rule");
   assert.equal(history[0].restored_from,history[1].activation);
   assert.equal(history[1].available,false);

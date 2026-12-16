@@ -1643,8 +1643,17 @@
     }
     function ruleForm(c) {
       const match = c.rule_unit === c.unit;
+      const status = active => active ? '<strong style="color:var(--green)">✓ Berlaku</strong>' :
+        '<span class="muted">— Tidak berlaku</span>';
+      const source = '<div class="scroll"><table id="effectiveRule"><thead><tr><th>Sumber</th>' +
+        '<th>Berlaku untuk</th><th>WARN / CRIT</th><th>Status aturan</th></tr></thead><tbody>' +
+        '<tr><td>Kustom · r' + esc(c.rule_revision) + '</td><td>' + [c.site,c.host,c.service].map(esc).join(" / ") +
+        '</td><td>' + (c.rule_unit == null ? "Belum diatur" : esc(c.rule_warn) + " / " + esc(c.rule_crit) +
+        " " + esc(c.rule_unit) + (match ? "" : " · satuan berbeda")) + '</td><td>' + status(match) +
+        '</td></tr><tr><td>Agen</td><td>Laporan layanan ini</td><td>Dari laporan</td><td>' +
+        status(!match) + '</td></tr></tbody></table></div>';
       return '<details class="admin-only"><summary>Aturan ambang · ' + (match ? 'Kustom' : 'Dari agen') +
-        '</summary><p>WARN lebih besar dari CRIT berarti nilai rendah lebih buruk. Berlaku mulai laporan berikutnya.</p>' +
+        '</summary><p>WARN lebih besar dari CRIT berarti nilai rendah lebih buruk. Berlaku mulai laporan berikutnya.</p>' + source +
         '<form id="rule" class="row"><label>WARN ' + esc(c.unit) +
         '<input required type="number" step="any" id="warn" value="' + (match ? c.rule_warn : '') +
         '"></label><label>CRIT ' + esc(c.unit) + '<input required type="number" step="any" id="crit" value="' +
