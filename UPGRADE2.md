@@ -13,7 +13,7 @@
 | v15 parsial | Admin dapat meninjau dan membatalkan draf ambang di detail layanan. Activate Changes memvalidasi 1–50 target dalam satu pernyataan PostgreSQL dengan kunci baris terurut dan revisi per layanan. Simulasikan dampak menampilkan status per layanan berdasarkan sampel terakhir dan evaluator ingest. Uji dua editor, batas terbalik, revisi lama dan pembatalan pratinjau ada di lab. | Simpan dan Gunakan agen tetap langsung berlaku. Draf hilang saat halaman dimuat ulang. Prioritas folder, simulasi, riwayat aktivasi dan rollback grup belum tersedia. |
 | v16 parsial | Grafik membandingkan rerata titik awal dan akhir serta memperbesar separuh seri. Panel SLA menampilkan zona waktu, penyebut, durasi UNKNOWN dan jeda data per jam dan harian. | Rerata tanpa pembobotan durasi. Kalender dan rekonsiliasi SLA lintas hari masih terbuka. |
 | v17 parsial | Atur urutan dan lebar empat widget ringkasan. Reset mengembalikan tata letak. Penyimpanan lokal v2 per aktor, peran dan site dengan pembacaan v1 sebagai cadangan. Gunakan tombol atau seret kartu saat editor terbuka. | Belum ada pembagian akses atau sinkronisasi tata letak antarperangkat. |
-| v18 parsial | Ekspor CSV halaman inventaris memakai hasil yang ditampilkan, nomor halaman dan waktu laporan. | Matriks kesetaraan AddOn dan uji kegagalan eskalasi tetap terbuka. |
+| v18 parsial | CSV halaman inventaris serta XLSX status layanan dan kejadian 24 jam per site atau host. | Matriks kesetaraan AddOn dan uji kegagalan eskalasi tetap terbuka. |
 | v19 parsial | Verifikator menolak metrik tidak valid dan hasil akhir yang mendahului putaran terakhir. Persentil 95 dari p95 tiap putaran berbeda dari persentil semua permintaan. | Fixture sintetis hanya menguji parser. Perlu beban campuran bertahap, gangguan dan bukti 24 jam kontinu. |
 | v20 parsial | Lab membandingkan SHA-256 sebelum restore serta isi sepuluh tabel termasuk notifikasi dan sesi sebelum mencabut sesi salinan. | Perlu VM Ubuntu dan OMV, pemulihan konfigurasi, antrean dan rollback image. |
 
@@ -160,6 +160,24 @@ Uji instalasi Ubuntu dan OMV di mesin lab terpisah, migrasi, backup, restore, pe
 | Excel | Petakan tujuh cakupan dari [AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust) pada revisi yang dicatat. Uji 14 preset referensi dan satu opsi lama, offline, SLA serta loss dan latency multi-target | Bandingkan nama kolom, baris, nilai, grafik, zona waktu dan cakupan filter. Tandai ekspor halaman secara eksplisit |
 | Jadwal dan eskalasi | WIB, WITA, WIT, akhir pekan, cooldown, ACK, gangguan provider dan pengulangan | Simulator email, WhatsApp dan Telegram mencatat penerima fiktif yang benar, waktu dan ID korelasi tanpa duplikasi |
 | [Agen custom](https://github.com/Dot-Dodik/cmkagent-rust) | Dua snapshot identik, satu layanan diabaikan dan satu menghilang | Hasil UI cocok dengan data tersimpan dan daftar pilihan agen |
+
+### Excel native · 16 Desember 2026
+
+Acuan baca [portal AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/main/crates/cmk-exporter/src/portal.html), blob Git `e2762cf33d2462471f711f95a3f879deecd49eab`. Pemetaan ini membandingkan pilihan dan alur. Belum ada pembandingan tampilan berdampingan atau verifikasi kesamaan workbook dengan sumber.
+
+| Cakupan AddOn | Implementasi dan kesenjangan |
+|---|---|
+| live_services | Laporan → Excel → Status layanan terkini. Host enabled dan layanan aktif saja. Waktu UTC, nilai numerik, satuan dan status laporan CURRENT, STALE atau VANISHED. Belum ada pemilih daftar layanan. |
+| alerts | Laporan → Excel → Riwayat kejadian. Jendela tetap 24 jam, termasuk discovery, perubahan status dan kejadian lain termasuk ACK. Teks bebas dikecualikan. Rentang kustom masih terbuka. |
+| service_sla | Detail layanan → XLSX harian, ringkasan dan 24 jam. Belum lintas layanan. |
+| host_sla | Belum tersedia. Status host terkini tidak boleh dipakai sebagai SLA historis. |
+| rrd | Detail layanan → XLSX dari sampel dan agregat internal. Belum ada nilai terakhir per bucket. |
+| rrd_matrix | Belum ada matriks lintas target untuk loss dan latency. |
+| full | Belum ada gabungan semua lembar. Parameter yang belum didukung ditolak. |
+
+`GET /api/reports/xlsx?scope=live_services&site=fixture&host=node-1` menerima Viewer ke atas. Site wajib, host opsional dan dicocokkan persis. Filter ini tidak memberikan pemisahan hak akses per site. Tanpa host, hasil mencakup seluruh site terpilih meskipun tabel inventaris berpaginasi. Ekspor berbagi dua slot proses dengan workbook layanan. Respons kosong 404, parameter salah 400, lebih dari 10.000 baris 413 tanpa pemotongan. Batas ini menghitung baris, bukan kapasitas host.
+
+Uji `scoped_workbooks` memeriksa 1.515 layanan pada 68 host sintetis, 23 layanan satu host, waktu kejadian, catatan privat dan overflow. `tests/dashboard.cjs` memeriksa akses Viewer, permintaan anonim, pilihan host dan hasil kosong. Bukti ini belum mencakup pengujian 10.000 host selama 24 jam.
 
 ## Ukuran penerimaan kapasitas
 
