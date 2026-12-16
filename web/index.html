@@ -1238,7 +1238,8 @@
               esc(c.site) +
               '</td><td><button class="chip">' +
               (c.ack ? "✓ ACK" : "Details") +
-              "</button>" + (canBulk ? pickBox(c, previous) : "") + "</td></tr>",
+              '</button> <button class="chip" data-export title="Pilih rentang laporan layanan">XLSX</button>' +
+              (canBulk ? pickBox(c, previous) : "") + "</td></tr>",
           )
           .join("");
         syncBulk();
@@ -1341,7 +1342,22 @@
         <small>OK dan WARN dihitung tersedia, CRIT sebagai gangguan. UNKNOWN dan jeda
         setelah 180 detik tidak masuk perhitungan ketersediaan.</small>${hourly}</section>`;
     }
-    async function detail(id, back = null) {
+    // Sub-day options carry seconds. Whole-day values preserve old links and saved choices.
+    const reportWindows = [
+      ["s300","5 menit"], ["s900","15 menit"], ["s1800","30 menit"],
+      ["s3600","1 jam"], ["s18000","5 jam"], ["s43200","12 jam"],
+      ["1","24 jam"], ["7","7 hari"], ["30","30 hari"], ["90","90 hari"],
+      ["180","180 hari"], ["365","365 hari"], ["730","730 hari"],
+      ["1460","1.460 hari"], ["1825","1.825 hari"]
+    ];
+    function reportOptions() {
+      return reportWindows.map(([value,label]) =>
+        '<option value="' + value + '"' + (value === "1" ? " selected" : "") + '>' + label + '</option>').join("");
+    }
+    function reportQuery(value) {
+      return value.startsWith("s") ? "seconds=" + value.slice(1) : "days=" + value;
+    }
+    async function detail(id, back = null, focusExport = false) {
       try {
         const path = "checks/" + id,
           d = await api(path),
@@ -1365,12 +1381,10 @@
             '</p><code style="overflow-wrap:anywhere">' + esc(c.agent_perfdata || "") + "</code></section>" : "") +
           slaReport(d.sla) +
           '<label>Grafik <select id="period"><option value="">Terbaru</option>' +
-          '<option value="1">24 jam</option><option value="30">30 hari</option>' +
-          '<option value="365">365 hari</option><option value="1825">1.825 hari</option></select></label>' +
+          reportOptions() + '</select></label>' +
           '<div id="trendPanel" aria-live="polite">' + chart(d.history || [], c.unit || "%") + '</div>' +
           '<p class="row"><select id="xlsxDays" aria-label="Rentang ekspor">' +
-          '<option value="1">24 jam</option><option value="30">30 hari</option>' +
-          '<option value="365">365 hari</option><option value="1825">1.825 hari</option>' +
+          reportOptions() +
           '</select><button class="green" id="xlsx">Unduh XLSX</button><button id="scheduled">Hasil terjadwal</button></p>' +
           ruleForm(c) +
           (c.state === "OK"
@@ -1404,6 +1418,14 @@
         }
         if (!$("modal").open) $("modal").showModal();
         const period = $("period"), panel = $("trendPanel");
+        const range = $("xlsxDays"), scheduled = $("scheduled");
+        period.value = "";
+        range.onchange = () => {
+          scheduled.disabled = !["1","30","365","1825"].includes(range.value);
+          scheduled.title = scheduled.disabled ? "Jadwal tersedia untuk 1, 30, 365 atau 1.825 hari" : "";
+        };
+        range.onchange();
+        if (focusExport) range.focus();
         let version = 0;
         period.onchange = async () => {
           const ticket = ++version;
@@ -1411,10 +1433,11 @@
             panel.innerHTML = chart(d.history || [], c.unit || "%");
             return;
           }
-          $("xlsxDays").value = period.value;
+          range.value = period.value;
+          range.onchange();
           panel.textContent = "Memuat grafik…";
           try {
-            const series = await api(path + "/series?days=" + period.value);
+            const series = await api(path + "/series?" + reportQuery(period.value));
             if (ticket === version) panel.innerHTML = chart(series.points, series.unit, series.seconds);
           } catch (error) {
             if (ticket === version) panel.textContent = error.message === "API error 404"
@@ -1425,10 +1448,11 @@
           const button = e.currentTarget, days = $("xlsxDays").value;
           button.disabled = true;
           try {
-            const blob = await api(path + "/" + button.id + "?days=" + days, null, true);
+            const blob = await api(path + "/" + button.id + "?" + reportQuery(days), null, true);
             const link = document.createElement("a");
             link.href = URL.createObjectURL(blob);
-            link.download = "rustmon-" + id + "-" + days + "d.xlsx";
+            const suffix = days.startsWith("s") ? days.slice(1) + "s" : days + "d";
+            link.download = "rustmon-" + id + "-" + suffix + ".xlsx";
             link.click();
             setTimeout(() => URL.revokeObjectURL(link.href), 30000);
           } catch (err) {
@@ -1576,7 +1600,7 @@
     $("rows").onclick = (e) => {
       if (e.target.closest(".pick")) return;
       const row = e.target.closest("tr");
-      if (row) detail(row.dataset.i);
+      if (row) detail(row.dataset.i, null, !!e.target.closest("[data-export]"));
     };
     $("directory").hidden = !(location.protocol === "https:" || ["localhost","127.0.0.1"].includes(location.hostname));
     $("directoryLogin").onsubmit = async e => {
