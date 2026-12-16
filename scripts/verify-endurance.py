@@ -20,8 +20,16 @@ def verify(path, server=None):
     require(all(row["mode"] == "24h" for row in rows), "mode")
     require(first["event"] == "start" and first["hosts"] == 10000
             and first["interval"] == 120 and first["rounds"] == 720, "start")
+    run_id = first.get("run_id")
+    if any("run_id" in row or "verified_samples" in row for row in rows):
+        require(isinstance(run_id, str) and re.fullmatch("[0-9a-f]{32}", run_id)
+                and all(row.get("run_id") == run_id for row in rows), "run identity")
+        for i, row in enumerate(rows[1:], 1):
+            samples = row.get("verified_samples")
+            require(type(samples) is int and samples == min(i, 720)*30000, f"samples {i}")
     digest = first.get("server_sha256")
     if server is not None:
+        require(run_id is not None, "missing run identity or sample evidence")
         require(hashlib.sha256(server.read_bytes()).hexdigest() == digest, "server binary")
     if digest is not None:
         require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)
@@ -55,6 +63,7 @@ def verify(path, server=None):
             and 86400 <= last["seconds"] <= 86415 and abs(duration-last["seconds"]) < 10,
             "completion")
     return dict(start=first["utc"], end=last["utc"], seconds=last["seconds"],
+                run_id=run_id, verified_samples=last.get("verified_samples"),
                 server_sha256=digest, binary_checked=server is not None,
                 server_peak_kib=peak or None, minimum_free_bytes=minimum_free,
                 peak_database_bytes=peak_db, reports=last["accepted"], round_p95_percentile95_ms=sorted(p95)[683],

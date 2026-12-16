@@ -33,6 +33,26 @@ class Evidence(unittest.TestCase):
     def test_parser(self):
         self.assertEqual(self.check()["reports"], 7200000)
 
+    def add_identity(self):
+        for i, row in enumerate(self.rows):
+            row["run_id"] = "a" * 32
+            if i:
+                row["verified_samples"] = min(i, 720) * 30000
+
+    def test_mixed_runs_and_missing_measurements(self):
+        self.add_identity()
+        self.assertEqual(self.check()["verified_samples"], 21600000)
+        for i, key, invalid in [(300, "run_id", "b"*32), (1, "verified_samples", 29999),
+                                (-1, "verified_samples", 21600001), (0, "run_id", None)]:
+            old = self.rows[i][key]
+            self.rows[i][key] = invalid
+            with self.assertRaises(ValueError):
+                self.check()
+            self.rows[i][key] = old
+        del self.rows[719]["verified_samples"]
+        with self.assertRaises(ValueError):
+            self.check()
+
     def test_resource_evidence(self):
         import hashlib
         binary = self.path.with_name("fixture.bin")
@@ -42,6 +62,10 @@ class Evidence(unittest.TestCase):
         for row in self.rows[1:-1]:
             row.update(server_peak_kib=128, free_bytes=2**31)
         self.assertEqual(self.check()["server_peak_kib"], 128)
+        with self.assertRaises(ValueError):
+            verify(self.path, binary)
+        self.add_identity()
+        self.check()
         self.assertTrue(verify(self.path, binary)["binary_checked"])
         binary.write_bytes(b"other")
         with self.assertRaises(ValueError):

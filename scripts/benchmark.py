@@ -171,6 +171,8 @@ def candidate_recovery(folder, env, sql):
             INSERT INTO checks(site,host,service,value,state,seen)
             VALUES ('restorelab','marker','CPU',5,'OK',now());""")
 
+        readiness = {}
+
         def probe(port, agent, admin, query, server):
             account(port, agent, admin, query, server)
             for site, count in (("restorelab", 1), ("fixture", 1515)):
@@ -181,7 +183,26 @@ def candidate_recovery(folder, env, sql):
                     if res.status != 200 or json.load(res)["matches"] != count:
                         raise RuntimeError("restored HTTP inventory mismatch")
 
+            readiness["read"] = time.monotonic() - restore_start
+            body = json.dumps(dict(site="restorelab", host="write-probe", cpu=17, memory=28, disk=39))
+            with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+                conn.request("POST", "/api/ingest", body, {"Content-Type": "application/json",
+                                                          "Authorization": "Bearer " + agent})
+                assert conn.getresponse().status == 204
+            with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+                conn.request("GET", "/api/dashboard?site=restorelab&q=write-probe",
+                             headers={"Authorization": "Bearer " + admin})
+                res = conn.getresponse()
+                assert res.status == 200
+                values = {row["service"]: row["value"] for row in json.load(res)["rows"]}
+                assert values == {"CPU": 17, "Memory": 28, "Filesystem /": 39}
+            readiness["write_visible"] = time.monotonic() - restore_start
+
         launch(env, sql, probe)
+        persisted = sql("""SELECT count(*),count(DISTINCT c.id)
+            FROM checks c JOIN samples s ON c.id=s.check_id
+            WHERE c.site='restorelab' AND c.host='write-probe'""")
+        assert persisted == "3|3", persisted
         recovered = time.monotonic() - restore_start
         after = manifest()
         if any(after[table] != original[table] for table in queues):
@@ -191,7 +212,8 @@ def candidate_recovery(folder, env, sql):
     if manifest() != original:
         raise RuntimeError("original lab database changed during recovery")
     print(f"PASS candidate recovery: {len(original)} table checksums, sha256={fingerprint}, hwadmin login, cleared sessions, isolated marker, original preserved, queues unchanged, "
-          f"restore_probe_seconds={recovered:.2f}, "
+          f"read_seconds={readiness['read']:.3f}, write_visible_seconds={readiness['write_visible']:.3f}, "
+          f"persisted_samples=3, restore_probe_seconds={recovered:.2f}, "
           f"seconds={time.monotonic()-started:.2f}", flush=True)
 
 
@@ -318,6 +340,113 @@ def launch(env, sql, exercise, local_agent_port=None):
                 server.wait(timeout=5)
             except sp.TimeoutExpired:
                 server.kill()
+
+
+def mixed_load(port, agent, admin, sql, server):
+    """Grow a fresh loopback fleet. Each of 20 waves has one API visibility probe."""
+    from io import BytesIO
+    from math import ceil
+    from threading import Barrier
+    from xml.etree import ElementTree
+    from zipfile import ZipFile
+
+    def request(path, body=None):
+        key = agent if body is not None else admin
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        with closing(HTTPConnection(LOCAL, port, timeout=60)) as conn:
+            conn.request("POST" if body else "GET", "/api/" + path, body, headers)
+            response = conn.getresponse()
+            raw = response.read()
+            if response.status != (204 if body else 200):
+                raise RuntimeError(f"{path}: HTTP {response.status}")
+            return raw
+
+    def name(i):
+        return f"lab-{i:05d}"
+
+    def send(i, cpu):
+        payload = json.dumps(dict(site="load", host=name(i), cpu=cpu, memory=33, disk=40,
+                                  services={f"queue{k}": k for k in range(7)}))
+        begin = time.perf_counter()
+        request("ingest", payload)
+        return begin, 1000 * (time.perf_counter() - begin)
+
+    def writer(offset, first, stop, value, gate):
+        gate.wait()
+        return [send(i, value)[1] for i in range(first + offset, stop, 8)]
+
+    def view(count, gate):
+        gate.wait()
+        begin = time.perf_counter()
+        result = json.loads(request("dashboard?site=load"))
+        elapsed = 1000 * (time.perf_counter() - begin)
+        assert (result["hosts"], result["matches"], len(result["rows"])) == (count, count*10, 50)
+        return elapsed
+
+    def workbook(gate):
+        gate.wait()
+        hosts = ",".join(name(i) for i in range(20))
+        begin = time.perf_counter()
+        data = request("reports/xlsx?scope=full&site=load&hosts=" + hosts)
+        elapsed = 1000 * (time.perf_counter() - begin)
+        with ZipFile(BytesIO(data)) as book:
+            assert book.testzip() is None
+            root = ElementTree.fromstring(book.read("xl/worksheets/sheet2.xml"))
+            rows = root.findall(".//{*}row")[1:]
+            assert len(rows) == 200
+            assert {r.findall(".//{*}t")[1].text for r in rows} == {name(i) for i in range(20)}
+        return elapsed
+
+    def stats(values):
+        ordered = sorted(values)
+        return dict(n=len(values), p95_ms=round(ordered[ceil(len(values)*.95)-1], 3),
+                    max_ms=round(ordered[-1], 3))
+
+    previous = 0
+    with ThreadPoolExecutor(10) as pool:
+        for count, cpu in ((1000, 31), (5000, 32), (10000, 33)):
+            # Discovery activates the seven synthetic extras before the measured wave.
+            list(pool.map(lambda i: send(i, 20), range(previous, count)))
+            sql("UPDATE checks SET decision='active' WHERE decision='new'; ANALYZE checks")
+            before = int(sql("SELECT count(*) FROM samples"))
+            width = count // 20
+            ingest, visible, search, dashboard, books = [], [], [], [], []
+            for first in range(0, count, width):
+                gate = Barrier(11, timeout=30)
+                tasks = [pool.submit(writer, n, first+1, first+width, cpu, gate) for n in range(8)]
+                overview = pool.submit(view, count, gate)
+                report = pool.submit(workbook, gate)
+                gate.wait()
+                started, latency = send(first, cpu)
+                ingest.append(latency)
+                begin = time.perf_counter()
+                result = json.loads(request("dashboard?site=load&q=" + name(first) + "%20CPU"))
+                end = time.perf_counter()
+                row, = result["rows"]
+                assert result["matches"] == 1 and row["host"] == name(first)
+                assert row["service"] == "CPU" and row["value"] == cpu
+                visible.append(1000 * (end - started))
+                search.append(1000 * (end - begin))
+                dashboard.append(overview.result())
+                books.append(report.result())
+                for task in tasks:
+                    ingest.extend(task.result())
+            assert len(ingest) == count and server.poll() is None
+            assert int(sql("SELECT count(*) FROM samples")) - before == count * 10
+            # Exactly one sample per active service in this stage, including older hosts.
+            mismatch = sql(f"""SELECT count(*) FROM (
+                SELECT c.id FROM checks c LEFT JOIN samples s ON c.id=s.check_id
+                GROUP BY c.id HAVING count(s.check_id) <>
+                  (CASE WHEN c.service IN ('CPU','Memory','Filesystem /') THEN 1 ELSE 0 END)
+                  + 1 + (c.host<'lab-01000' AND {count}>1000)::int
+                  + (c.host<'lab-05000' AND {count}>5000)::int
+                ) bad""")
+            assert mismatch == "0", mismatch
+            print(json.dumps(dict(profile="concurrent", hosts=count, services=count*10,
+                                  ingest=stats(ingest), probe_to_dashboard=stats(visible),
+                                  exact_search=stats(search), dashboard=stats(dashboard),
+                                  xlsx=stats(books))), flush=True)
+            previous = count
 
 
 def operator_lab(port, agent, operator, sql, server, env):
@@ -471,6 +600,8 @@ def operator_lab(port, agent, operator, sql, server, env):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         run(Path(directory), operator_lab)
+    with tempfile.TemporaryDirectory() as directory:
+        run(Path(directory), mixed_load)
     with tempfile.TemporaryDirectory() as directory:
         run(Path(directory))
 

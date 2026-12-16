@@ -59,6 +59,8 @@ test "$(git rev-parse HEAD)" = "$(cat "$proof/commit.txt")"
 python3 scripts/verify-endurance.py "$proof/endurance.jsonl" target/release/server | tee "$proof/result.json"
 ```
 
+Mulai 17 Desember 2026, jalankan penghasil dan pemeriksa bukti dari revisi yang sama. Setiap baris memakai run_id yang sama. Setiap putaran harus mencatat verified_samples sebesar nomor putaran × 30.000, hingga 21.600.000 pada penutupan. Penghasil memeriksa sampel setiap putaran sebelum mencatat hasil. Pemeriksaan dengan binary menolak bukti lama tanpa identitas sesi atau jumlah sampel. Log lama masih bisa dibaca tanpa binary untuk analisis historis. Jangan menambahkan kolom secara manual atau menyambung log. Identitas sesi membantu mendeteksi pencampuran log, tanpa menjamin keaslian isi.
+
 Acara akhir harus menunjukkan 720 putaran, 7.200.000 laporan dan sedikitnya 86.400 detik. Pastikan `binary_checked` bernilai true. Pemeriksa memeriksa hash binary server, kontinuitas waktu, latensi, sisa disk dan puncak RSS proses server. RSS tidak mencakup PostgreSQL atau sistem operasi. Mode 24h memakai tiga metrik per host dengan pengiriman bertahap, bukan 10.000 koneksi serentak. Jangan menyambung dua log. Jika percobaan gagal, simpan bukti, perbaiki penyebabnya dan ulangi dari awal.
 
 ### v10 · Instalasi dan pemulihan kandidat
