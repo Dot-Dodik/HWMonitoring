@@ -646,6 +646,9 @@
     #summary { border-top:2px solid var(--green) }
     #summary strong { font-variant-numeric:tabular-nums }
     @media(max-width:550px) { #workspace > header button { padding:6px; font-size:12px } }
+    #folderLayers fieldset { min-width:0; border:1px solid var(--line); margin:10px 0; padding:10px }
+    #folderLayers legend, #folderResult { overflow-wrap:anywhere }
+    #folderLayers input { max-width:100% }
   </style>
 
   <main>
@@ -750,6 +753,7 @@
             <option>archived</option></select
           ><button onclick="hosts()">Refresh</button
           ><button id="workers" onclick="showWorkers()">Poll workers</button
+          ><button id="folderDraft" class="admin-only" disabled>Pratinjau folder</button
           ><button id="groupHost" class="admin-only" disabled>Ubah status · 0</button
           ><button class="green end" id="addHost" onclick="editHost()">
             + Add host
@@ -2047,7 +2051,7 @@
       $("hostMatrix").hidden = !matrixMode;
       $("hostAdminTable").hidden = matrixMode;
       $("hostHeading").textContent = matrixMode ? "All Hosts" : "Host management";
-      for (const id of ["addHost","workers","hostStatus","groupHost"]) $(id).hidden = matrixMode;
+      for (const id of ["addHost","workers","hostStatus","groupHost","folderDraft"]) $(id).hidden = matrixMode;
       $("monitor").hidden = on;
       $("hostView").hidden = !on;
       syncLocation(on);
@@ -2439,10 +2443,98 @@
     }
     function syncGroup() {
       const count = pickedHosts().length;
+      $("folderDraft").disabled = !count;
       $("groupHost").disabled = !count;
       $("groupHost").textContent = "Ubah status · " + count;
     }
     $("hostRows").onchange = syncGroup;
+    $("folderDraft").onclick = () => {
+      const selected = pickedHosts();
+      if (!selected.length || document.body.dataset.role !== "admin") return;
+      const site = selected[0].site;
+      if (selected.some(h => h.site !== site)) {
+        openHostDialog("<p>Pilih host dari satu site saja.</p>");
+        return;
+      }
+      const targets = selected.map(({id,revision}) => ({id,revision}));
+      openHostDialog(`<h2>Pratinjau folder · ${esc(site)}</h2>
+        <p>${targets.length} host dipilih. Simulasi ini tidak disimpan atau diterapkan.</p>
+        <form id="folderForm">
+          <label>Jalur folder <input id="folderPath" placeholder="Wilayah/Cabang" required maxlength="807"></label>
+          <p>Tulis pasangan nama=nilai, pisahkan dengan koma. Nilai pada tingkat lebih dalam menggantikan nilai induk.</p>
+          <div id="folderLayers"></div>
+          <button class="green" id="folderCheck">Periksa hasil</button>
+        </form><div id="folderResult" aria-live="polite"></div>`);
+      const form = $("folderForm"), fields = $("folderLayers"), output = $("folderResult");
+      const error = $("hostError"), path = $("folderPath");
+      let generation = 0;
+      const previous = new Map();
+      function renderPath() {
+        for (const row of fields.children) previous.set(row.dataset.key,
+          Array.from(row.querySelectorAll("input"), element => element.value));
+        fields.replaceChildren();
+        const parts = path.value.trim().split("/");
+        if (parts.length > 8 || parts.some(v => !/^[A-Za-z0-9_.-]{1,100}$/.test(v) || v === "." || v === "..")) {
+          error.textContent = "Masukkan 1–8 tingkat folder. Gunakan huruf, angka, titik, garis bawah atau tanda hubung.";
+          return;
+        }
+        let key = "";
+        for (const name of [...parts,""]) {
+          key = name ? key + "/" + name : "host";
+          const row = document.createElement("fieldset");
+          row.dataset.key = key;
+          row.dataset.name = name;
+          row.innerHTML = '<legend></legend><div class="row"><label>Tag <input maxlength="500" placeholder="jenis=server"></label>' +
+            '<label>Atribut <input maxlength="500" placeholder="zona=barat"></label></div>';
+          row.querySelector("legend").textContent = name ? key : "Nilai lokal untuk host terpilih";
+          row.querySelectorAll("input").forEach((input,i) => input.value = previous.get(key)?.[i] || "");
+          fields.append(row);
+        }
+      }
+      function pairs(raw) {
+        const result = Object.create(null);
+        if (!raw.trim()) return result;
+        for (const pair of raw.split(",")) {
+          const at = pair.indexOf("="), key = pair.slice(0,at).trim(), value = pair.slice(at+1).trim();
+          if (at < 1 || !/^[A-Za-z0-9_.-]{1,100}$/.test(key) || !value || key in result)
+            throw Error("Periksa pasangan nama=nilai dan hindari nama ganda.");
+          result[key] = value;
+        }
+        return result;
+      }
+      form.oninput = e => {
+        generation++;
+        output.replaceChildren();
+        error.textContent = "";
+        if (e.target === path) renderPath();
+      };
+      form.onsubmit = async e => {
+        e.preventDefault();
+        const ticket = ++generation;
+        error.textContent = "";
+        output.replaceChildren();
+        renderPath();
+        if (!fields.childElementCount) return;
+        try {
+          const folders = Array.from(fields.children, row => {
+            const [tags,attrs] = row.querySelectorAll("input");
+            return {name:row.dataset.name,tags:pairs(tags.value),attributes:pairs(attrs.value)};
+          });
+          const overrides = folders.pop();
+          const data = await api("folder-preview",{site,targets,folders,overrides});
+          if (generation !== ticket || !form.isConnected) return;
+          const rows = ["tags","attributes"].flatMap(kind =>
+            Object.entries(data.effective[kind]).map(([key,entry]) =>
+              "<tr><td>" + (kind==="tags"?"Tag":"Atribut") + "</td><td>" + esc(key) +
+              "</td><td>" + esc(entry.value) + "</td><td>" + esc(entry.source) + "</td></tr>"));
+          output.innerHTML = "<h3>" + esc(data.site + data.path) + "</h3><p>" +
+            data.hosts.map(h => esc(h.host) + " (r" + Number(h.revision) + ")").join(", ") + "</p>" +
+            (rows.length ? '<div class="scroll"><table><thead><tr><th>Jenis</th><th>Nama</th><th>Nilai</th><th>Sumber</th></tr></thead><tbody>' +
+            rows.join("") + "</tbody></table></div>" : "<p>Tanpa tag dan atribut.</p>");
+        } catch (ex) { if (ticket === generation) error.textContent = ex.message; }
+      };
+      path.focus();
+    };
     $("groupHost").onclick = () => {
       const selected = pickedHosts();
       if (!selected.length) return;
