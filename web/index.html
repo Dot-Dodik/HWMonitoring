@@ -727,7 +727,7 @@
         </div>
         <p id="dashMessage" role="status"></p>
         <div id="dashData" hidden>
-          <details><summary>Atur widget · per site di browser ini</summary><p>Seret kartu ke posisi tujuan atau gunakan tombol panah untuk mengubah urutan.</p><div id="widgetEdit" class="row"></div><small id="widgetStatus" role="status"></small></details>
+          <details><summary>Atur widget · per site di browser ini</summary><p>Seret kartu ke posisi tujuan atau gunakan tombol panah untuk mengubah urutan. Pulihkan hingga 10 revisi lokal. Pemulihan membuat revisi baru.</p><div id="widgetEdit" class="row"></div><small id="widgetStatus" role="status"></small></details>
           <div class="metrics">
             <article>Laporan terkini<strong id="dashRecent"></strong>≤ 180 detik</article>
             <article>Terlambat<strong id="dashStale"></strong>&gt; 180 detik</article>
@@ -1311,17 +1311,26 @@
           render(true,"size-" + moved);
         };
       });
-      let order = [0,1,2,3], wide = [];
+      let order = [0,1,2,3], wide = [], revision = 0, past = [], raw = null;
+      const valid = v => v && Array.isArray(v.order) && v.order.every(Number.isInteger) &&
+        [...v.order].sort().join() === "0,1,2,3" && Array.isArray(v.wide) &&
+        v.wide.every(i => v.order.includes(i)) && new Set(v.wide).size === v.wide.length;
+      const snapshot = () => ({revision,order:[...order],wide:[...wide]});
       try {
-        const raw = localStorage.getItem(key);
+        raw = localStorage.getItem(key);
         const saved = JSON.parse(raw ?? localStorage.getItem("hw.widgets.v1/" + viewOwner));
-        if (saved && (raw === null || (saved.version === 2 && saved.site === site)) &&
-            Array.isArray(saved.order) && saved.order.every(Number.isInteger) &&
-            [...saved.order].sort().join() === "0,1,2,3" && Array.isArray(saved.wide)) {
+        if (valid(saved) && (raw === null || (saved.version === 2 && saved.site === site))) {
           order = saved.order;
-          wide = order.filter(i => saved.wide.includes(i));
+          wide = saved.wide;
+          if (raw !== null && Number.isSafeInteger(saved.revision) && saved.revision > 0) {
+            revision = saved.revision;
+            if (Array.isArray(saved.past)) {
+              past = saved.past.slice(0,10).filter((v,n)=>valid(v) && v.revision === revision-n-1);
+            }
+          }
         }
       } catch {}
+      let committed = snapshot();
       function render(save, focus) {
         const editor = $("widgetEdit");
         editor.textContent = "";
@@ -1347,11 +1356,42 @@
             () => { [order[n],order[n+1]] = [order[n+1],i]; });
         });
         action("Reset", "reset", () => { order = [0,1,2,3]; wide = []; });
+        if (save) {
+          try {
+            if (localStorage.getItem(key) !== raw) {
+              widgetOwner = null;
+              arrangeWidgets(site);
+              feedback.textContent = "Tata letak berubah di tab lain. Versi tersimpan dimuat ulang. Ulangi perubahan.";
+              $("widgetEdit").querySelector('[data-layout="reset"]').focus();
+              return;
+            }
+            const next = [committed,...past].slice(0,10);
+            const payload = JSON.stringify({version:2,site,order,wide,revision:revision+1,past:next});
+            localStorage.setItem(key,payload);
+            raw = payload;
+            revision++;
+            past = next;
+            committed = snapshot();
+            feedback.textContent = (site || "Semua site") + " · Tersimpan · r" + revision + " · " + order.map(i => names[i]).join(", ");
+          } catch { feedback.textContent = "Perubahan hanya berlaku sementara. Penyimpanan lokal gagal."; }
+        }
+        if (past.length) {
+          const versions = document.createElement("select");
+          versions.id = "widgetVersions";
+          versions.style.maxWidth = "100%";
+          versions.style.minWidth = "0";
+          versions.setAttribute("aria-label","Revisi tata letak sebelumnya");
+          for (const v of past) {
+            const label = v.order.map(i=>names[i]+(v.wide.includes(i)?" (lebar)":"")).join(" / ");
+            versions.add(new Option("r"+v.revision+" · "+label,String(v.revision)));
+          }
+          editor.append(versions);
+          action("Pulihkan revisi","restore",()=>{
+            const old = past.find(v=>String(v.revision)===versions.value);
+            if (old) { order = [...old.order]; wide = [...old.wide]; }
+          });
+        }
         if (!save) return;
-        try {
-          localStorage.setItem(key,JSON.stringify({version:2,site,order,wide}));
-          feedback.textContent = (site || "Semua site") + " · Tersimpan · " + order.map(i => names[i]).join(", ");
-        } catch { feedback.textContent = "Perubahan hanya berlaku sementara. Penyimpanan lokal gagal."; }
         const select = name => editor.querySelector('[data-layout="' + name + '"]');
         (select(focus) || select("size-" + focus.split("-")[1])).focus();
       }

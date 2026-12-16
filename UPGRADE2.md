@@ -34,6 +34,13 @@
 3. Uji `period_comparison` di scripts/test-upgrade.py memeriksa urutan, nilai nol, celah, satuan berbeda, observasi mentah bercampur ringkasan, batas durasi dan akses anonim. tests/dashboard.cjs memeriksa legenda, zoom dan reset. Interval kosong tidak dihitung. Rerata ini tidak menyatakan SLA.
 4. [Contoh resmi grafik CPU](https://docs.checkmk.com/latest/images/graphing_cpu_utilization.png) menggunakan area bertumpuk, kisi dan statistik per seri. HWMonitoring membandingkan satu metrik lintas waktu. Zoom roda tetikus, geser bebas dan pin serentak seperti [navigasi grafik Checkmk](https://docs.checkmk.com/latest/en/graphing.html) masih terbuka. Belum ada verifikasi kesetaraan visual Ultimate.
 
+### v17 · Revisi lokal tata letak · 17 Desember 2026
+
+- [CI v16 · 0148d59](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49915700424) lulus untuk jendela berurutan, bobot sampel, celah dan zoom bersama. Tiga putaran sintetis menerima masing-masing 10.000 laporan. Uji 24 jam masih terbuka.
+- Dashboard → Atur widget. Atur urutan dan lebar, buka kembali site, pilih revisi dan Pulihkan revisi. Perubahan dan reset menyimpan hingga sepuluh revisi sebelumnya dalam satu entri v2 per aktor, peran dan site di browser. Pemulihan menambah revisi sehingga bisa dibatalkan. Data v1 tetap tersedia.
+- Uji DOM di tests/dashboard.cjs memeriksa batas riwayat, pemulihan, fokus, perubahan di tab lain dan jumlah permintaan. Bila nilai tersimpan sudah berbeda saat dibaca, editor memuat versi terbaru dan meminta pengulangan. Tidak ada jaminan transaksi lintas tab yang menulis tepat bersamaan.
+- [Contoh tata letak Checkmk](https://docs.checkmk.com/latest/images/dashboards_responsive_01.png) menempatkan widget berbeda ukuran pada kisi dengan pegangan di sudut. Di sini tersedia empat kartu berlebar ringkas atau penuh. Pengaturan bebas, penyimpanan server, hak berbagi, pencabutan akses dan pengujian visual perangkat tetap terbuka.
+
 ### Verifikasi v15–v16 · 16 Desember 2026
 
 - Di detail layanan numerik sebagai admin, pilih Tambah draf lalu Simulasikan dampak. Bandingkan status sekarang dan prediksi dengan nilai serta waktu sampel. Membatalkan draf membersihkan hasil. Aktivasi memeriksa ulang revisi. Sampel bisa berubah antara simulasi dan laporan berikutnya.
