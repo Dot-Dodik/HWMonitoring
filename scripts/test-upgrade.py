@@ -98,7 +98,7 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23)") != "7":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24)") != "8":
         raise RuntimeError("missing migrations")
     if request("local-admin", admin) != {"setup": True}:
         raise RuntimeError("expected uninitialized local admin after legacy upgrade")
@@ -529,6 +529,52 @@ def comparison_workbooks(port, admin, sql):
     print("PASS service SLA, sparse matrix, target order, mean, chart, missing and mixed units")
 
 
+def host_history_check(port, admin, sql):
+    sql("""INSERT INTO monitored_hosts(site,host,last_seen) VALUES
+        ('history','empty',now()),('history','probe',NULL),('history','record',NULL)""")
+    host = int(sql("SELECT id FROM monitored_hosts WHERE site='history' AND host='record'"))
+    sql("""INSERT INTO host_observations(host_id,revision,state,actor,observed_at)
+        SELECT h.id,h.revision,s,'fixture',now()-age*interval '1 second'
+        FROM monitored_hosts h CROSS JOIN (VALUES
+          (7200,'UP'),(7080,'DOWN'),(7020,'UNREACHABLE'),(6960,'UNKNOWN'),(6000,'UP')
+        ) AS fixture(age,s) WHERE h.site='history' AND h.host='probe'""")
+
+    def request(method, path, body=None, expected=200):
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request(method, "/api/" + path, json.dumps(body) if body else None,
+                         {"Authorization": "Bearer " + admin, "Content-Type": "application/json"})
+            res = conn.getresponse()
+            data = res.read()
+            assert res.status == expected, (path, res.status)
+            return data
+
+    endpoint = f"hosts/{host}/observations"
+    request("POST", endpoint, dict(state="STALE", revision=1), 400)
+    request("POST", endpoint, dict(state="UP", revision=2), 409)
+    request("POST", endpoint, dict(state="UP", revision=1), 204)
+    sql(f"UPDATE monitored_hosts SET status='paused' WHERE id={host}")
+    request("POST", endpoint, dict(state="DOWN", revision=1), 409)
+    assert sql(f"SELECT string_agg(state,',' ORDER BY id) FROM host_observations WHERE host_id={host}") == "UP,UNKNOWN"
+    path = "reports/xlsx?scope=host_sla&site=history"
+    request("GET", path + "&host=absent", expected=404)
+    with zipfile.ZipFile(io.BytesIO(request("GET", path))) as book:
+        assert book.testzip() is None
+        sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        rows = sheet.findall(".//{*}row")[1:]
+        assert len(rows) == 3
+        result = {}
+        for row in rows:
+            name = row.findall(".//{*}t")[1].text
+            result[name] = {c.attrib["r"][0]: float(c.findtext("{*}v"))
+                            for c in row.findall("{*}c") if c.find("{*}v") is not None}
+        assert result["empty"]["G"] == 86400 and "I" not in result["empty"]
+        observed = result["probe"]
+        assert [observed[k] for k in "DEFG"] == [300, 60, 60, 85980]
+        assert abs(observed["H"] - 420 * 100 / 86400) < 1e-6
+        assert abs(observed["I"] - 300 * 100 / 420) < 1e-6
+    print("PASS host SLA observations, pause, stale revision, no heartbeat inference and XLSX durations")
+
+
 def dashboard_baseline(port, token, admin, sql, server):
     """Synthetic distribution only. Stale data does not imply a host is down."""
     from time import perf_counter
@@ -585,6 +631,7 @@ def dashboard_baseline(port, token, admin, sql, server):
     hourly_check(sql)
     workbook_sla_check(port, admin, sql)
     comparison_workbooks(port, admin, sql)
+    host_history_check(port, admin, sql)
     sql("""BEGIN;
         INSERT INTO monitored_hosts(site,host)
         SELECT 'noclab',name FROM unnest(ARRAY['router-01','PC-02','PDA-03','switch-4','office']) name;
