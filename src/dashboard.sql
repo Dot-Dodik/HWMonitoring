@@ -20,6 +20,9 @@ WITH scoped AS (
 )
 SELECT jsonb_build_object(
  'sites',(SELECT coalesce(jsonb_agg(DISTINCT site),'[]') FROM monitored_hosts WHERE status='enabled'),
+ -- Count enabled hosts without active services separately from stale reports.
+ 'pending_hosts',(SELECT count(*) FROM monitored_hosts
+                  WHERE status='enabled' AND ($1='' OR site=$1))-h.total,
  'hosts',h.total,'stale',h.stale,'services',s.total,'states',s.totals,
  'matches',(SELECT count(*) FROM filtered),
  'rows',(SELECT coalesce(jsonb_agg(
