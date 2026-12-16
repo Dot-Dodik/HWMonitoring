@@ -68,11 +68,17 @@ def api(path, report=None):
 
 def verify_xlsx(check, scheduled=False):
     path = "scheduled" if scheduled else "xlsx"
-    cases = [(1, 200), (30, 200), (365, 200), (1825, 200), (0, 400)]
-    for days, expected in ([(1, 200), (30, 404)] if scheduled else cases):
+    if scheduled:
+        cases = [("days=1", 200), ("days=30", 404), ("seconds=300", 400), ("days=7", 400)]
+    else:
+        cases = [(f"days={day}", 200) for day in (1, 7, 30, 90, 180, 365, 730, 1460, 1825)]
+        cases += [(f"seconds={span}", 200) for span in (300, 900, 1800, 3600, 18000, 43200, 86400)]
+        cases += [("days=0", 400), ("seconds=1", 400), ("days=1&seconds=300", 400)]
+    for query, expected in cases:
+        daily = query in ("days=1", "seconds=86400")
         conn = HTTPConnection("127.0.0.1", 18085, timeout=4)
         try:
-            conn.request("GET", f"/api/checks/{check}/{path}?days={days}",
+            conn.request("GET", f"/api/checks/{check}/{path}?{query}",
                          headers={"Authorization": "Bearer " + env["ADMIN_TOKEN"]})
             res = conn.getresponse()
             assert res.status == expected, res.status
@@ -93,10 +99,10 @@ def verify_xlsx(check, scheduled=False):
                     sheets = {node.attrib["name"]: node.attrib["sheetId"]
                               for node in manifest.findall(".//{*}sheet")}
                     assert "Data" in sheets and "Grafik" in sheets
-                    assert ("SLA 24 jam" in sheets) == (days == 1)
+                    assert ("SLA 24 jam" in sheets) == daily
                     graph = book.read(f"xl/worksheets/sheet{sheets['Grafik']}.xml")
                     assert b"sample" in graph
-                    if days == 1:
+                    if daily:
                         sla = book.read(f"xl/worksheets/sheet{sheets['SLA 24 jam']}.xml")
                         assert len(ET.fromstring(sla).findall(".//{*}row")) == 25
         finally:
