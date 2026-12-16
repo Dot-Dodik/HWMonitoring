@@ -6,6 +6,7 @@ edition = "2021"
 default-run = "server"
 
 [dependencies]
+ring = {version="0.17.14", optional=true}
 ldap3 = {version="0.12.1",optional=true,default-features=false,features=["tls-rustls-ring"]}
 axum = {optional=true, version="0.8"}
 serde = {version="1", features=["derive"]}
@@ -21,7 +22,7 @@ windows-sys = { version = "0.61.2", optional = true, features = ["Win32_Foundati
 
 [features]
 default = ["runtime"]
-runtime = ["dep:ldap3", "dep:windows-sys", "dep:axum", "dep:tokio", "dep:tokio-postgres", "dep:hyper", "dep:hyper-util", "dep:http-body-util"]
+runtime = ["dep:ring", "dep:ldap3", "dep:windows-sys", "dep:axum", "dep:tokio", "dep:tokio-postgres", "dep:hyper", "dep:hyper-util", "dep:http-body-util"]
 
 [[bin]]
 name = "server"
