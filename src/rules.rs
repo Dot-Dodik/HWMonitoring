@@ -22,18 +22,61 @@ fn valid(v: &Rule) -> bool {
         _ => false,
     }
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    id: i64,
+    rule: Rule,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Request {
+    Single(Rule),
+    Batch { changes: Vec<Change> },
+}
+
 pub async fn save(
     State(a): Shared,
     Extension(user): Extension<User>,
     Path(id): Path<i64>,
-    Json(r): Json<Rule>,
+    Json(request): Json<Request>,
 ) -> Result<Code> {
     user.require(Role::Admin)?;
-    if !valid(&r) {
+    let changes = match request {
+        Request::Single(rule) => vec![Change { id, rule }],
+        Request::Batch { changes } => changes,
+    };
+    if changes.len() > 50 || changes.first().map(|c| c.id) != Some(id) {
         return Err(Code::BAD_REQUEST);
     }
-    let n=a.db.execute("UPDATE checks SET rule_warn=$1,rule_crit=$2,rule_unit=CASE WHEN $1::float8 IS NULL THEN NULL ELSE unit END,rule_revision=rule_revision+1 WHERE id=$3 AND unit=$4 AND rule_revision=$5",
-      &[&r.warn,&r.crit,&id,&r.unit,&r.revision]).await.map_err(db_err)?;
+    let mut ids = std::collections::HashSet::new();
+    let mut draft = Vec::new();
+    for Change { id, rule } in changes {
+        if id <= 0 || !ids.insert(id) || !valid(&rule) {
+            return Err(Code::BAD_REQUEST);
+        }
+        draft.push(serde_json::json!({
+            "id": id, "unit": rule.unit, "revision": rule.revision,
+            "warn": rule.warn, "crit": rule.crit
+        }));
+    }
+    // Lock in deterministic order. A stale or missing target blocks every write.
+    let sql = "WITH draft AS (
+        SELECT * FROM jsonb_to_recordset($1::jsonb) AS d(
+          id bigint, unit text, revision bigint, warn float8, crit float8)
+      ), locked AS MATERIALIZED (
+        SELECT c.id FROM checks c JOIN draft d ON c.id=d.id
+        WHERE c.unit=d.unit AND c.rule_revision=d.revision
+        ORDER BY c.id FOR UPDATE OF c
+      )
+      UPDATE checks c SET rule_warn=d.warn, rule_crit=d.crit,
+        rule_unit=CASE WHEN d.warn IS NULL THEN NULL ELSE c.unit END,
+        rule_revision=c.rule_revision+1
+      FROM draft d JOIN locked l USING(id)
+      WHERE c.id=d.id AND (SELECT count(*) FROM locked)=(SELECT count(*) FROM draft)";
+    let params = Value::Array(draft);
+    let n = a.db.execute(sql, &[&params]).await.map_err(db_err)?;
     if n == 0 {
         return Err(Code::CONFLICT);
     }
