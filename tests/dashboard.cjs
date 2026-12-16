@@ -337,6 +337,25 @@ async function test() {
   await $("scopeBook").onsubmit({preventDefault(){}});
   assert.equal(filename,"hwmonitoring-alerts.xlsx");
   assert.ok(csv.size > 0);
+  $("bookScope").value = "host_sla";
+  await $("bookScope").onchange();
+  assert.match($("bookHint").textContent,/UNREACHABLE/);
+  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.equal(filename,"hwmonitoring-host_sla.xlsx");
+  const historyBook = serviceBook.replace("live_services","host_sla");
+  const historyViewer = await fetch(historyBook, {
+    headers:{Authorization:"Bearer " + process.env.VIEWER_TOKEN}
+  });
+  assert.equal(historyViewer.status,200);
+  await historyViewer.arrayBuffer();
+  for (const role of ["VIEWER_TOKEN","OPERATOR_TOKEN"]) {
+    const deniedObservation = await fetch(url + "/api/hosts/1/observations", {
+      method:"POST", headers:{Authorization:"Bearer " + process.env[role],"Content-Type":"application/json"},
+      body:JSON.stringify({state:"UNKNOWN",revision:1})
+    });
+    assert.equal(deniedObservation.status,403);
+  }
+  console.log("PASS host SLA download and role boundaries for observation writes");
   $("bookScope").value = "service_sla";
   await $("bookScope").onchange();
   await $("scopeBook").onsubmit({preventDefault(){}});
