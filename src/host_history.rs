@@ -60,7 +60,7 @@ pub async fn record(
 
 pub const SUMMARY: &str = "WITH targets AS MATERIALIZED (
     SELECT id,site,host FROM monitored_hosts
-    WHERE site=$1 AND ($2::text IS NULL OR host=$2) LIMIT 501
+    WHERE site=$1 AND ($2::text IS NULL OR host=ANY(string_to_array($2,','))) LIMIT 501
 )
 SELECT t.site,t.host,to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),
     up::float8,down::float8,unreachable::float8,
