@@ -584,26 +584,73 @@
     #hostRows .hostPick { width:18px; height:18px; vertical-align:middle; accent-color:var(--green) }
     #hostRows tr:has(.hostPick:checked) { background:#164b40 }
     #groupPreview { max-height:40vh; overflow:auto }
+    main:has(#login:not([hidden])) { max-width:100%; min-height:100dvh; padding:clamp(20px,10vh,110px) 16px 30px; background:radial-gradient(ellipse at 50% 0%,#21433f,transparent 65%),#141c20 }
+    #login { margin:0 auto; max-width:400px; padding:28px; background:#202b30; color:#f3f7f8; border:1px solid #39494e; border-top:3px solid #3de4a1; border-radius:5px; box-shadow:0 12px 48px #0003 }
+    #login .brand { display:flex; align-items:center; gap:12px; font-size:22px; font-weight:bold; margin-bottom:24px }
+    #login .brand svg { color:#42e3a4 }
+    #login h2 { font-size:18px; margin:0 0 16px }
+    #login label { display:block; font-size:13px; margin:14px 0; color:#d9e4e6 }
+    #login input { width:100%; margin-top:6px; padding:10px; border-radius:3px; background:#141d21; border-color:#536167; color:white; font-size:16px }
+    #login input:focus { outline:2px solid #45db9e; outline-offset:1px }
+    #login button { background:#43e3a0; color:#102b25; width:100%; padding:11px; font-weight:bold }
+    #login button:hover { background:#70efb9 }
+    #login details { margin-top:16px; border-top:1px solid #3d4b50; padding-top:14px; font-size:13px; color:#cad6d8 }
+    #login p { color:#c4d0d4; font-size:13px; line-height:1.5 }
+    #login #localError:not(:empty), #login:not([hidden]) + #error { margin:12px auto; max-width:400px; color:#ffabab }
+    body:not(.light):not(.contrast) #rail { background:#1d282c; border-right:1px solid #344045 }
+    #rail button svg { width:21px; height:21px; margin:0 auto 5px }
+    #rail button:first-child svg { margin:0 auto }
+    #rail button { padding:12px 2px; font-size:11px }
+    #hostMatrix #matrixRows td:nth-child(n+4):nth-child(-n+7) { padding:0 }
+    #hostMatrix #matrixRows button[data-state] { border-radius:0; padding:8px 12px; text-align:right }
+    #hostMatrix #matrixRows td.muted { padding-right:12px; text-align:right }
+    #matrixRows td:first-child { font-size:11px; font-weight:bold; text-align:center }
+    body:not(.contrast) #matrixRows :is(.report-fresh,.report-current) { background:#51e897; color:#112a20 }
+    body:not(.contrast) #matrixRows .report-stale { background:#ffda61; color:#30250c }
+    #matrixRows small:empty { display:none }
+    #matrixRows tr:hover { outline:1px solid var(--green); outline-offset:-1px }
+    @media(min-width:821px) {
+      #rail { width:72px }
+      #launcher { left:72px }
+      main:has(#panel:not([hidden])) { padding-left:88px }
+      #workspace > header { padding:10px 0; gap:6px }
+      #workspace > header button, #workspace > section > .row :is(button,input,select) { padding:6px 9px; font-size:13px }
+      #workspace h1 { font-size:20px }
+      #workspace table { font-size:13px }
+      #workspace th { padding-block:7px }
+      #rows td { padding-block:5px }
+      body:not(.light):not(.contrast) #rows tr:nth-child(even):not(:has(input:checked)):not(:hover) { background:#253035 }
+    }
+    @media(max-width:820px) {
+      #rail button svg { display:none }
+      #rail button { font-size:clamp(9px,2.55vw,11px) }
+    }
   </style>
 
   <main>
     <article id="login">
-      <h3>RustMon · Login</h3>
-      <form class="pad" id="signin">
-        <p>Masukkan token Viewer, Operator, atau Admin.</p>
-        <div class="row">
-          <input
-            id="key"
-            type="password"
-            autocomplete="off"
-            required
-            aria-label="Token akses"
-          /><button class="green">Masuk</button>
-        </div>
+      <div class="brand"><svg width="38" height="42" viewBox="0 0 38 42" aria-hidden="true"><path fill="currentColor" d="M19 1 37 11v20L19 41 1 31V11Z"/><path stroke="#102c26" stroke-width="3" fill="none" d="M5 22h7l4-10 6 17 4-7h7"/></svg>HWMonitoring</div>
+      <form id="localForm" hidden>
+        <h2 id="loginTitle">Masuk</h2>
+        <p id="setupHelp" class="muted" hidden>Gunakan ADMIN_TOKEN dari .env server untuk aktivasi pertama. Buat kata sandi baru minimal 15 karakter.</p>
+        <label>Username<input id="localName" name="username" autocomplete="username" value="hwadmin" required readonly></label>
+        <label id="setupLabel" hidden>Kunci aktivasi<input id="setupKey" type="password" autocomplete="off" disabled></label>
+        <label><span id="passLabel">Kata sandi</span><input id="localPassword" name="password" type="password" autocomplete="current-password" maxlength="1024" required></label>
+        <label id="repeatLabel" hidden>Ulangi kata sandi baru<input id="repeatPassword" type="password" autocomplete="new-password" disabled></label>
+        <button class="green" id="localSubmit">Masuk</button>
       </form>
-      <details class="pad" id="directory" hidden>
+      <p id="localStatus" role="status">Memeriksa akun lokal…</p>
+      <div class="err" role="alert" id="localError"></div>
+      <details id="tokenLogin">
+        <summary>Masuk dengan token</summary>
+        <form id="signin">
+          <label>Token Viewer, Operator atau Admin<input id="key" type="password" autocomplete="off" required aria-label="Token akses"></label>
+          <button class="green">Masuk dengan token</button>
+        </form>
+      </details>
+      <details id="directory" hidden>
         <summary>Masuk dengan LDAP</summary>
-        <form id="directoryLogin" class="pad">
+        <form id="directoryLogin">
           <label>UID <input id="uid" autocomplete="username" required maxlength="100"></label>
           <label>Kata sandi <input id="password" type="password" autocomplete="current-password" required></label>
           <button class="green">Masuk LDAP</button>
@@ -613,13 +660,13 @@
     <div id="error" class="err" role="alert"></div>
     <div id="panel" hidden>
       <nav id="rail" aria-label="Navigasi utama">
-        <button id="goMonitor" onclick="navigateTo('services')" aria-label="Dashboard layanan">RM</button>
-        <button id="menuSearch" data-group="Search">Search</button>
-        <button id="menuMonitor" data-group="Monitor">Monitor</button>
-        <button id="menuSetup" data-group="Setup">Setup</button>
-        <button id="menuCustomize" data-group="Customize">Customize</button>
-        <button id="goNoc" onclick="navigateTo('noc')">NOC</button>
-        <button id="goHosts" onclick="navigateTo('hosts')">Hosts</button>
+        <button id="goMonitor" onclick="navigateTo('services')" aria-label="Dashboard layanan"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M3 8 12 3l9 5v9l-9 5-9-5Z M5 13h4l2-5 3 9 2-4h3"/></svg>RM</button>
+        <button id="menuSearch" data-group="Search"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0 M15 15l6 6"/></svg>Search</button>
+        <button id="menuMonitor" data-group="Monitor"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M4 19v-5h2v5z M11 19V9h2v10z M18 19V4h2v15z"/></svg>Monitor</button>
+        <button id="menuSetup" data-group="Setup"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M3 7h18M3 17h18 M7 4v6 M16 14v6"/></svg>Setup</button>
+        <button id="menuCustomize" data-group="Customize"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z"/></svg>Customize</button>
+        <button id="goNoc" onclick="navigateTo('noc')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>NOC</button>
+        <button id="goHosts" onclick="navigateTo('hosts')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M3 4h18v12H3z M12 16v4 M7 20h10"/></svg>Hosts</button>
       </nav>
       <dialog id="launcher" aria-labelledby="menuHeading">
         <div class="menuTop"><h2 id="menuHeading"></h2>
@@ -629,7 +676,7 @@
       </dialog>
       <div id="workspace">
       <div id="crumbs" aria-label="Lokasi halaman">
-        <button onclick="navigateTo('services')">Monitor</button> / <span id="crumbPage">Services</span>
+        <button onclick="navigateTo('services')">Monitor</button> › Overview › <span id="crumbPage">Services</span>
       </div>
       <header>
         <h1 id="viewTitle">Services</h1>
@@ -674,7 +721,7 @@
           </h3>
           <div class="scroll" id="hostMatrix" hidden>
             <table aria-label="Layanan aktif per host">
-              <thead><tr><th>Laporan</th><th>Host</th><th>Site</th>
+              <thead><tr><th>Last report</th><th>Host</th><th>Site</th>
                 <th>OK</th><th>WARN</th><th>CRIT</th><th>UNKNOWN</th><th>Total</th>
               </tr></thead>
               <tbody id="matrixRows"></tbody>
@@ -1159,8 +1206,9 @@
         $("pageCsv").onclick = () => saveCsv(r.rows, fields, filename);
         $("pageCsv").disabled = !r.rows.length;
         document.body.dataset.role = r.role || "viewer";
-        $("role").textContent = document.body.dataset.role.toUpperCase() + (r.actor?.startsWith("ldap/") ? " · " + r.actor.slice(5) : "");
+        $("role").textContent = document.body.dataset.role.toUpperCase() + (/^(ldap|local)\//.test(r.actor) ? " · " + r.actor.split("/")[1] : "");
         $("login").hidden = true;
+        for (const id of ["localForm","signin","directoryLogin"]) $(id).reset();
         $("panel").hidden = false;
         inbox();
         $("key").value = "";
@@ -1602,7 +1650,72 @@
       const row = e.target.closest("tr");
       if (row) detail(row.dataset.i, null, !!e.target.closest("[data-export]"));
     };
-    $("directory").hidden = !(location.protocol === "https:" || ["localhost","127.0.0.1"].includes(location.hostname));
+    const trustedLogin = location.protocol === "https:" || ["localhost","127.0.0.1","[::1]"].includes(location.hostname);
+    $("directory").hidden = !trustedLogin;
+    $("tokenLogin").hidden = !trustedLogin;
+    async function localStatus() {
+      if (!trustedLogin) {
+        $("localStatus").textContent = "Gunakan HTTPS atau tunnel SSH ke localhost untuk masuk.";
+        return;
+      }
+      try {
+        const {setup} = await api("local-admin");
+        if (typeof setup !== "boolean") throw Error();
+        $("localForm").hidden = false;
+        $("localStatus").hidden = true;
+        $("loginTitle").textContent = setup ? "Aktivasi administrator" : "Masuk";
+        $("passLabel").textContent = setup ? "Kata sandi baru" : "Kata sandi";
+        $("localSubmit").textContent = setup ? "Buat kata sandi dan masuk" : "Masuk";
+        $("localPassword").autocomplete = setup ? "new-password" : "current-password";
+        $("localPassword").minLength = setup ? 15 : 1;
+        for (const id of ["setupLabel","repeatLabel","setupHelp"]) $(id).hidden = !setup;
+        for (const id of ["setupKey","repeatPassword"]) {
+          $(id).disabled = !setup;
+          $(id).required = setup;
+        }
+      } catch {
+        $("localStatus").hidden = false;
+        $("localStatus").textContent = "Status akun tidak tersedia. Muat ulang halaman.";
+      }
+    }
+    localStatus();
+    $("localForm").onsubmit = async e => {
+      e.preventDefault();
+      if (!trustedLogin || $("localSubmit").disabled) return;
+      const setup = !$("setupKey").disabled;
+      const data = {username:$("localName").value, password:$("localPassword").value};
+      const headers = {"Content-Type":"application/json"};
+      $("localError").textContent = "";
+      if (setup) {
+        if (data.password !== $("repeatPassword").value) {
+          $("localError").textContent = "Kedua kata sandi belum sama.";
+          $("repeatPassword").focus();
+          return;
+        }
+        data.confirmation = data.password;
+        headers.Authorization = "Bearer " + $("setupKey").value.trim();
+      }
+      $("localSubmit").disabled = true;
+      for (const id of ["setupKey","localPassword","repeatPassword"]) $(id).value = "";
+      try {
+        const res = await fetch("/api/local-admin", {method:"POST", headers, body:JSON.stringify(data), cache:"no-store"});
+        if (!res.ok) {
+          if (res.status === 409) await localStatus();
+          $("localError").textContent = res.status === 409 ? "Akun sudah aktif. Masuk dengan kata sandi yang dibuat." :
+            res.status === 429 ? "Terlalu banyak permintaan. Coba lagi sebentar." :
+            res.status === 400 ? "Gunakan minimal 15 karakter dan jangan pakai token sebagai kata sandi." :
+            setup ? "Aktivasi gagal. Periksa kunci aktivasi." : "Login gagal. Periksa kata sandi.";
+          return;
+        }
+        token = (await res.json()).token;
+        await refresh();
+        if (!$("panel").hidden) navigateTo("matrix");
+        else await localStatus();
+      } catch {
+        $("localError").textContent = "Koneksi terputus. Periksa status akun sebelum mencoba kembali.";
+        await localStatus();
+      } finally { $("localSubmit").disabled = false; }
+    };
     $("directoryLogin").onsubmit = async e => {
       e.preventDefault();
       const password = $("password").value;
@@ -1680,7 +1793,7 @@
           colors[totals.indexOf(state)] + '" aria-label="' + state + ' ' + count +
           '">' + count + '</button></td>';
       }).join("");
-      return '<tr data-host="' + Number(h.id) + '"><td>' + esc(h.freshness.toUpperCase()) +
+      return '<tr data-host="' + Number(h.id) + '"><td class="report-' + esc(h.freshness.toLowerCase()) + '">' + esc(h.freshness.toUpperCase()) +
         '</td><td><button>' + esc(h.host) + '</button><small>' + esc(h.alias) +
         '</small></td><td>' + esc(h.site) + '</td>' + cells + '<td>' + h.active + '</td></tr>';
     }
