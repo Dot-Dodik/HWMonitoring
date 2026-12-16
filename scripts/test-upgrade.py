@@ -332,6 +332,61 @@ def poll_window_check(sql):
     print("PASS 10000 synthetic candidates, two disjoint poll windows and hybrid eligibility")
 
 
+def workbook_sla_check(port, admin, sql):
+    # Fixed, expired spans keep totals stable across two independent HTTP reads.
+    from math import isclose
+    check = int(sql("SELECT min(id) FROM checks WHERE site='fixture'"))
+    def get(suffix, status=200):
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("GET", f"/api/checks/{check}{suffix}",
+                         headers={"Authorization": "Bearer " + admin})
+            res = conn.getresponse()
+            assert res.status == status, (suffix, res.status)
+            return res.read()
+
+    def verify(empty):
+        sla = json.loads(get(""))["sla"]
+        with zipfile.ZipFile(io.BytesIO(get("/xlsx?days=1"))) as book:
+            assert book.testzip() is None
+            manifest = ElementTree.fromstring(book.read("xl/workbook.xml"))
+            ids = {node.attrib["name"]: node.attrib["sheetId"]
+                   for node in manifest.findall(".//{*}sheet")}
+            assert ("Grafik" in ids) == (not empty)
+            def numbers(name):
+                sheet = ElementTree.fromstring(book.read(f"xl/worksheets/sheet{ids[name]}.xml"))
+                return {c.attrib["r"]: float(c.findtext("{*}v")) for c in sheet.findall(".//{*}c")
+                        if c.find("{*}v") is not None and c.get("t") != "s"}
+            summary = numbers("Ringkasan SLA")
+            hours = numbers("SLA 24 jam")
+            assert summary["B5"] == 86400
+            for col, row, field in [("B", 6, "up_seconds"), ("C", 7, "down_seconds"),
+                                    ("G", 8, "unknown_state_seconds"), ("H", 9, "gap_seconds")]:
+                total = sum(hours[f"{col}{i}"] for i in range(2, 26))
+                assert isclose(total, summary[f"B{row}"]) and isclose(total, sla[field])
+            for i in range(2, 26):
+                measured = hours[f"I{i}"]
+                assert isclose(measured, hours[f"B{i}"] + hours[f"C{i}"])
+                assert isclose(hours[f"D{i}"], hours[f"G{i}"] + hours[f"H{i}"])
+                assert isclose(measured + hours[f"D{i}"], 3600)
+                assert (f"F{i}" in hours) == (measured > 0)
+            assert isclose(summary["B11"], sla["coverage_pct"])
+            if empty:
+                assert summary["B10"] == 0 and "B12" not in summary
+                assert sla["availability_pct"] is None and summary["B9"] == 86400
+            else:
+                assert summary["B10"] == 360 and summary["B8"] == 180
+                assert summary["B12"] == sla["availability_pct"] == 50
+
+    verify(True)
+    get("/xlsx?days=7", 404)
+    sql(f"""INSERT INTO samples(check_id,ts,value,state,unit)
+        SELECT c.id,now()-age*interval '1 second',1,t.state,c.unit FROM checks c
+        CROSS JOIN (VALUES (7200,'OK'),(5400,'CRIT'),(3600,'UNKNOWN')) AS t(age,state)
+        WHERE c.id={check}""")
+    verify(False)
+    print("PASS daily XLSX and API reconciliation, UNKNOWN, gaps and zero coverage")
+
+
 def hourly_check(sql):
     # Keep the query and all samples on a single transaction clock.
     query = (Path(__file__).resolve().parents[1] / "src/detail.sql").read_text()
@@ -423,6 +478,7 @@ def dashboard_baseline(port, token, admin, sql, server):
     setup_check(port, admin, sql)
     poll_window_check(sql)
     hourly_check(sql)
+    workbook_sla_check(port, admin, sql)
     sql("""BEGIN;
         INSERT INTO monitored_hosts(site,host)
         SELECT 'noclab',name FROM unnest(ARRAY['router-01','PC-02','PDA-03','switch-4','office']) name;
