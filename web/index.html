@@ -2374,16 +2374,17 @@
               <option value="">Pilih site</option>
               ${data.sites.map(s=>`<option>${esc(s.site)}</option>`).join("")}
             </select></label>
-            <label>Host (opsional)<input id="bookHost" list="bookChoices" placeholder="Semua host di site"></label>
+            <label><span id="bookHostLabel">Host (opsional)</span><input id="bookHost" list="bookChoices" placeholder="Semua host di site"></label>
             <datalist id="bookChoices"></datalist>
             <label>Cakupan<select id="bookScope">
               <option value="live_services">Status layanan terkini</option>
+              <option value="full">Workbook gabungan · 1 host · 24 jam</option>
               <option value="host_sla">SLA host · 24 jam</option>
               <option value="service_sla">SLA layanan · 24 jam</option>
               <option value="rrd_matrix">Matriks dan grafik · 24 jam</option>
               <option value="alerts">Riwayat kejadian · 24 jam</option>
             </select></label>
-            <fieldset id="matrixBox" hidden><legend>Pilih 2–8 layanan dengan satuan sama</legend>
+            <fieldset id="matrixBox" hidden><legend id="matrixLegend">Pilih 2–8 layanan dengan satuan sama</legend>
               <div class="scroll" style="max-height:180px" id="matrixChoices" aria-live="polite"></div>
             </fieldset>
             <button class="green" id="downloadScope">Unduh XLSX</button>
@@ -2405,7 +2406,11 @@
         let version = 0;
         async function listMetrics() {
           const ticket = ++version;
-          box.hidden = scope.value !== "rrd_matrix";
+          const full = scope.value === "full";
+          box.hidden = !full && scope.value !== "rrd_matrix";
+          $("bookHostLabel").textContent = box.hidden ? "Host (opsional)" : "Host (wajib)";
+          target.placeholder = box.hidden ? "Semua host di site" : "Pilih satu host";
+          $("matrixLegend").textContent = (full ? "Grafik opsional · " : "") + "Pilih 2–8 layanan dengan satuan sama";
           target.required = !box.hidden;
           choices.replaceChildren();
           if (box.hidden) return;
@@ -2437,7 +2442,10 @@
             .map(r=>new Option(r.host,r.host)));
         };
         scope.onchange = () => {
-          $("bookHint").textContent = scope.value === "rrd_matrix" ?
+          $("hostError").textContent = "";
+          $("bookHint").textContent = scope.value === "full" ?
+            "Ringkasan, status, SLA host dan layanan, serta kejadian. Maksimal 500 layanan dan 10.000 kejadian. Biarkan pilihan grafik kosong untuk lima lembar." :
+            scope.value === "rrd_matrix" ?
             "Rerata per 5 menit. Sel kosong menandakan tidak ada sampel." :
             scope.value === "host_sla" ? "Maksimal 500 host. Hanya observasi host eksplisit, berlaku hingga 180 detik. DOWN dan UNREACHABLE mengurangi ketersediaan. Tanpa cakupan, persentase kosong." :
             scope.value === "service_sla" ? "Maksimal 500 layanan aktif. Ketersediaan kosong bila cakupan nol." :
@@ -2455,8 +2463,8 @@
           const kind = scope.value;
           const query = new URLSearchParams({site:picker.value,scope:kind});
           if (target.value.trim()) query.set("host",target.value.trim());
-          if (kind === "rrd_matrix") {
-            const picked = Array.from(choices.querySelectorAll("input:checked"));
+          const picked = Array.from(choices.querySelectorAll("input:checked"));
+          if (kind === "rrd_matrix" || (kind === "full" && picked.length)) {
             if (picked.length < 2 || picked.length > 8 || new Set(picked.map(i=>i.dataset.unit)).size !== 1) {
               $("hostError").textContent = "Pilih 2–8 layanan dengan satuan sama.";
               return;
