@@ -481,6 +481,35 @@ async function test() {
   $("modal").close();
   const pickHost = () => $("hostRows").querySelector('tr[data-i="' + id + '"] .hostPick');
   pickHost().click();
+  $("folderDraft").click();
+  $("folderPath").value = "region/branch";
+  $("folderPath").dispatchEvent(new w.Event("input",{bubbles:true}));
+  const layers = $("folderLayers").querySelectorAll("fieldset");
+  assert.equal(layers.length,3);
+  layers[0].querySelector("input").value = "type=server,zone=east";
+  layers[1].querySelector("input").value = "zone=west";
+  layers[2].querySelectorAll("input")[1].value = "owner=lab";
+  $("folderCheck").click();
+  await wait(() => $("folderResult").querySelectorAll("tbody tr").length === 3);
+  assert.match($("folderResult").textContent,/zonewest\/region\/branch/);
+  assert.match($("folderResult").textContent,/typeserver\/region/);
+  assert.match($("folderResult").textContent,/ownerlabhost/);
+  $("modal").close();
+  const folderRequest = (payload, headers=auth) => fetch(url + "/api/folder-preview", {
+    method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify(payload)
+  });
+  const layer = {name:"region",tags:{type:"server"},attributes:{}};
+  const target = {id,revision:restoredHost.revision};
+  const draft = {site,targets:[target],folders:[layer],overrides:{name:"",tags:{type:"local"},attributes:{}}};
+  const responseDraft = await folderRequest(draft);
+  assert.equal(responseDraft.status,200);
+  assert.deepEqual((await responseDraft.json()).effective.tags.type,{source:"host",value:"local"});
+  assert.equal((await folderRequest({...draft,site:"different-site"})).status,409);
+  assert.equal((await folderRequest({...draft,targets:[target,target]})).status,400);
+  assert.equal((await folderRequest({...draft,targets:[{id,revision}]})).status,409);
+  assert.equal((await folderRequest({...draft,folders:[{...layer,name:".."}]})).status,400);
+  assert.equal((await currentHost()).revision,restoredHost.revision);
+  console.log("PASS folder inheritance, overrides, site isolation, stale revisions and unchanged host");
   $("groupHost").click();
   assert.equal($("applyGroup").disabled, true);
   $("groupStatus").value = "paused";
@@ -492,6 +521,7 @@ async function test() {
   $("modal").close();
   for (const role of ["VIEWER_TOKEN","OPERATOR_TOKEN"]) {
     const headers = {Authorization:"Bearer " + process.env[role], "Content-Type":"application/json"};
+    assert.equal((await folderRequest(draft,headers)).status,403);
     const history = await fetch(url + "/api/hosts/" + id + "/history", {headers});
     assert.equal(history.status, 403);
     const selection = JSON.stringify({revision:1,ids:[1],seen:["expired"]});
