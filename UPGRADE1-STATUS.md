@@ -2,6 +2,13 @@
 
 Cabang [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) masih kandidat. Checkmk Ultimate menjadi acuan fitur. Target jangka panjang adalah 10.000 host pada satu server. Seluruh pengujian dilakukan di lab tanpa perubahan ke OMV produksi. Jangan menjalankan benchmark di sana.
 
+## Akses awal dan tampilan · 16 Desember 2026
+
+- [Panduan aktivasi](README.md#login-pertama-di-lab) dan [PRD](PRD.md). Akun lokal tetap `hwadmin`, migrasi 23. Kunci pemilik diperlukan untuk membuat kata sandi pertama. Token dan LDAP tetap jalur terpisah. ADMIN_TOKEN tidak otomatis dicabut. Belum ada reset kata sandi mandiri.
+- Login lokal membuka All Hosts. Tampilan mengikuti foto referensi melalui navigasi kiri, breadcrumb, tabel rapat dan sel berwarna. Last report menampilkan ONLINE, STALE atau PENDING sesuai kesegaran data. Kesetaraan visual penuh dengan halaman login dan seluruh menu belum diverifikasi.
+- [Build backend](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49717588388) lulus. [CI integrasi](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49718185504) untuk [41f10eb9f2](https://github.com/Dot-Dodik/HWMonitoring/commit/41f10eb9f249ff9ddf5f6cec3db5087815959789c73b21780992c51a44fe74ce) menambahkan pemeriksaan aktivasi, penolakan aktivasi ulang, logout, migrasi lama dan login setelah restore. Periksa hasil aktual pada run dan HEAD terbaru. Bukti yang dicari adalah `PASS hwadmin first-use` dan `PASS candidate recovery: eight table checksums`.
+- Batas lab tetap berlaku. Uji 24 jam, pemulihan seluruh mesin dan pemeriksaan visual langsung masih terbuka.
+
 ## v8 · Rentang grafik dan Excel · 16 Desember 2026
 
 Paket cabang kandidat masih 3.0.0. v8–v10 adalah tahap roadmap. Lihat [PRD](PRD.md) untuk persyaratan, kontrak API dan kriteria penerimaan.
@@ -56,7 +63,7 @@ Acara akhir harus menunjukkan 720 putaran, 7.200.000 laporan dan sedikitnya 86.4
 
 ### v10 · Instalasi dan pemulihan kandidat
 
-`scripts/test-upgrade.py` menjalankan server dari build lokal dengan basis data sementara dan port loopback dinamis. Uji pemulihan membaca dump buatan lab ke database baru, membandingkan tujuh tabel sebelum startup, memeriksa penanda khusus salinan dan 1.515 layanan melalui API, lalu memastikan sumber tidak berubah. Cari `PASS candidate recovery`. Pemulihan dump versi lama diuji terpisah. Ini belum membuktikan pemulihan seluruh mesin, konfigurasi rahasia atau volume Compose.
+`scripts/test-upgrade.py` menjalankan server dari build lokal dengan basis data sementara dan port loopback dinamis. Uji pemulihan membaca dump buatan lab ke database baru, membandingkan delapan tabel termasuk local_admin, menghapus sesi lama khusus di salinan sebelum startup, menguji login ulang, memeriksa penanda khusus salinan dan 1.515 layanan melalui API, lalu memastikan sumber tidak berubah. Cari `PASS candidate recovery`. Pemulihan dump versi lama diuji terpisah. Ini belum membuktikan pemulihan seluruh mesin, konfigurasi rahasia atau volume Compose.
 
 Hentikan evaluasi bila ada CI gagal, checksum berbeda, alarm keliru, laporan hilang, atau bukti ketahanan belum lengkap. Sebelum beralih ke uji fisik, tinjau ukuran basis data, latensi serta penggunaan memori terhadap kapasitas mesin tujuan. Mesin produksi dan agen aktif tetap di luar cakupan.
 
