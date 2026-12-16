@@ -9,6 +9,7 @@ enum Scope {
     ServiceSla,
     HostSla,
     RrdMatrix,
+    Full,
 }
 
 #[derive(Deserialize)]
@@ -68,7 +69,7 @@ FROM targets t CROSS JOIN LATERAL (
     ) spans
 ) totals ORDER BY t.host,t.service";
 
-fn sla_book(data: Vec<tokio_postgres::Row>, hosts: bool) -> Vec<u8> {
+fn sla_sheet(data: Rows, hosts: bool) -> Worksheet {
     let service_headers = [
         "Site",
         "Host",
@@ -105,11 +106,10 @@ fn sla_book(data: Vec<tokio_postgres::Row>, hosts: bool) -> Vec<u8> {
         }
         rows.push(cells);
     }
-    let sheet = Worksheet {
+    Worksheet {
         name: title.into(),
         rows,
-    };
-    xlsx::build_xlsx_bytes(&[sheet], None)
+    }
 }
 
 // Align all targets to the same 288 five-minute intervals. Missing values
@@ -136,6 +136,7 @@ fn matrix(
     names: Vec<String>,
     site: String,
     host: String,
+    mut sheets: Vec<Worksheet>,
 ) -> Vec<u8> {
     let unit: String = data[0].get(1);
     let mut header = vec![StyledText("Mulai (UTC)".into(), 1)];
@@ -178,7 +179,159 @@ fn matrix(
         name: "Grafik".into(),
         rows: vec![vec![Text(site), Text(host), Text(unit)]],
     };
-    xlsx::build_xlsx_bytes(&[sheet], Some((&meta, &[chart])))
+    sheets.push(sheet);
+    xlsx::build_xlsx_bytes(&sheets, Some((&meta, &[chart])))
+}
+
+type Rows = Vec<tokio_postgres::Row>;
+
+struct Snapshot {
+    hosts: Rows,
+    services: Rows,
+    live: Rows,
+    alerts: Rows,
+    points: Rows,
+}
+
+fn selected_names(raw: &str) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    for name in raw.split("||") {
+        if name.is_empty() || name.len() > 256 || names.len() >= 8 {
+            return Err(Code::BAD_REQUEST);
+        }
+        if names.iter().any(|v| v == name) {
+            return Err(Code::BAD_REQUEST);
+        }
+        names.push(name.to_owned());
+    }
+    if names.len() < 2 {
+        return Err(Code::BAD_REQUEST);
+    }
+    Ok(names)
+}
+
+fn validate_points(data: &[tokio_postgres::Row], count: usize) -> Result<()> {
+    if data.len() != count * 288 {
+        return Err(Code::NOT_FOUND);
+    }
+    let unit: &str = data[0].get(1);
+    if data.iter().any(|r| r.get::<_, &str>(1) != unit) {
+        return Err(Code::BAD_REQUEST);
+    }
+    Ok(())
+}
+
+// Do not start a transaction on the shared client. All sheets use the
+// same MVCC snapshot and now(), with one connection per export permit.
+async fn snapshot(site: &str, host: &str, names: &[String]) -> Result<Snapshot> {
+    let url = std::env::var("DATABASE_URL").map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+    let config = ingestion::writable_config(&url);
+    let (mut db, connection) = config.connect(NoTls).await.map_err(db_err)?;
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let tx = db
+        .build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .await
+        .map_err(db_err)?;
+    tx.batch_execute("SET LOCAL statement_timeout = '12s'")
+        .await
+        .map_err(db_err)?;
+    let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&site, &host];
+    let hosts = tx.query(host_history::SUMMARY, args).await.map_err(db_err)?;
+    if hosts.is_empty() {
+        return Err(Code::NOT_FOUND);
+    }
+    let services = tx.query(SLA, args).await.map_err(db_err)?;
+    if services.len() > 500 {
+        return Err(Code::PAYLOAD_TOO_LARGE);
+    }
+    let live = tx.query(LIVE, args).await.map_err(db_err)?;
+    let alerts = tx.query(ALERTS, args).await.map_err(db_err)?;
+    if live.len() > 10000 || alerts.len() > 10000 {
+        return Err(Code::PAYLOAD_TOO_LARGE);
+    }
+    let points = if names.is_empty() {
+        Vec::new()
+    } else {
+        let query = tx.query(MATRIX, &[&site, &host, &names]).await;
+        let data = query.map_err(db_err)?;
+        validate_points(&data, names.len())?;
+        data
+    };
+    tx.commit().await.map_err(db_err)?;
+    Ok(Snapshot {
+        hosts,
+        services,
+        live,
+        alerts,
+        points,
+    })
+}
+
+fn combined(data: Snapshot, site: String, host: String, names: Vec<String>) -> Vec<u8> {
+    let end: String = data.hosts[0].get(2);
+    let label = |name: &str| StyledText(name.into(), 1);
+    let summary = Worksheet {
+        name: "Ringkasan".into(),
+        rows: vec![
+            vec![label("Site"), Text(site.clone())],
+            vec![label("Host"), Text(host.clone())],
+            vec![label("Akhir (UTC)"), Text(end)],
+            vec![label("Jendela (jam)"), Num(24.0)],
+            vec![label("Layanan aktif"), Num(data.live.len() as f64)],
+            vec![label("Kejadian"), Num(data.alerts.len() as f64)],
+            vec![label("Seri grafik"), Num(names.len() as f64)],
+            vec![label("Ketersediaan kosong bila waktu terukur nol")],
+        ],
+    };
+    let sheets = vec![
+        summary,
+        listing(data.live, true),
+        sla_sheet(data.hosts, true),
+        sla_sheet(data.services, false),
+        listing(data.alerts, false),
+    ];
+    if names.is_empty() {
+        xlsx::build_xlsx_bytes(&sheets, None)
+    } else {
+        matrix(data.points, names, site, host, sheets)
+    }
+}
+
+fn listing(data: Rows, live: bool) -> Worksheet {
+    let (name, extra) = if live {
+        ("Status layanan", &["Nilai", "Satuan", "Data"][..])
+    } else {
+        ("Kejadian 24 jam", &["Jenis"][..])
+    };
+    let header = ["Site", "Host", "Layanan", "Status", "Waktu (UTC)"];
+    let mut rows = Vec::with_capacity(data.len() + 1);
+    rows.push(
+        header
+            .iter()
+            .chain(extra)
+            .map(|s| StyledText((*s).into(), 1))
+            .collect(),
+    );
+    for row in data {
+        let mut cells: Vec<_> = (0usize..5).map(|i| Text(row.get(i))).collect();
+        if live {
+            cells.push(row.get::<_, Option<f64>>(5).map_or(Empty, Num));
+            cells.push(Text(row.get(6)));
+            cells.push(Text(row.get(7)));
+        } else {
+            cells.push(Text(row.get(5)));
+        }
+        rows.push(cells);
+    }
+    Worksheet {
+        name: name.into(),
+        rows,
+    }
 }
 
 pub async fn download(
@@ -193,7 +346,7 @@ pub async fn download(
         host,
         services,
     } = selection;
-    if services.is_some() != matches!(scope, Scope::RrdMatrix) {
+    if services.is_some() && !matches!(scope, Scope::RrdMatrix | Scope::Full) {
         return Err(Code::BAD_REQUEST);
     }
     if !rustmon::valid_id(&site) || host.as_deref().is_some_and(|v| !rustmon::valid_id(v)) {
@@ -202,7 +355,23 @@ pub async fn download(
     let permit = export::EXPORTS
         .try_acquire()
         .map_err(|_| Code::TOO_MANY_REQUESTS)?;
-    let (sql, name, extra) = match scope {
+    let (sql, live) = match scope {
+        Scope::Full => {
+            let host = host.ok_or(Code::BAD_REQUEST)?;
+            let names = services
+                .as_deref()
+                .map(selected_names)
+                .transpose()?
+                .unwrap_or_default();
+            let data = snapshot(&site, &host, &names).await?;
+            let bytes = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                combined(data, site, host, names)
+            })
+            .await
+            .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+            return Ok(export::attachment(bytes));
+        }
         Scope::ServiceSla | Scope::HostSla => {
             let hosts = matches!(scope, Scope::HostSla);
             let query = if hosts { host_history::SUMMARY } else { SLA };
@@ -215,7 +384,7 @@ pub async fn download(
             }
             let bytes = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                sla_book(data, hosts)
+                xlsx::build_xlsx_bytes(&[sla_sheet(data, hosts)], None)
             })
             .await
             .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
@@ -223,38 +392,20 @@ pub async fn download(
         }
         Scope::RrdMatrix => {
             let host = host.ok_or(Code::BAD_REQUEST)?;
-            let mut names = Vec::new();
-            for name in services.as_deref().unwrap_or_default().split("||") {
-                if name.is_empty() || name.len() > 256 || names.len() >= 8 {
-                    return Err(Code::BAD_REQUEST);
-                }
-                if names.iter().any(|v| v == name) {
-                    return Err(Code::BAD_REQUEST);
-                }
-                names.push(name.to_owned());
-            }
-            if names.len() < 2 {
-                return Err(Code::BAD_REQUEST);
-            }
+            let names = selected_names(services.as_deref().unwrap_or_default())?;
             let query = a.db.query(MATRIX, &[&site, &host, &names]).await;
             let data = query.map_err(db_err)?;
-            if data.len() != names.len() * 288 {
-                return Err(Code::NOT_FOUND);
-            }
-            let unit: &str = data[0].get(1);
-            if data.iter().any(|r| r.get::<_, &str>(1) != unit) {
-                return Err(Code::BAD_REQUEST);
-            }
+            validate_points(&data, names.len())?;
             let bytes = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                matrix(data, names, site, host)
+                matrix(data, names, site, host, Vec::new())
             })
             .await
             .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
             return Ok(export::attachment(bytes));
         }
-        Scope::LiveServices => (LIVE, "Status layanan", &["Nilai", "Satuan", "Data"][..]),
-        Scope::Alerts => (ALERTS, "Kejadian 24 jam", &["Jenis"][..]),
+        Scope::LiveServices => (LIVE, true),
+        Scope::Alerts => (ALERTS, false),
     };
     let data = a.db.query(sql, &[&site, &host]).await.map_err(db_err)?;
     if data.len() > 10000 {
@@ -265,33 +416,7 @@ pub async fn download(
     }
     let bytes = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let header = ["Site", "Host", "Layanan", "Status", "Waktu (UTC)"];
-        let mut rows = Vec::with_capacity(data.len() + 1);
-        rows.push(
-            header
-                .iter()
-                .chain(extra)
-                .map(|s| StyledText((*s).into(), 1))
-                .collect(),
-        );
-        for row in data {
-            let mut cells: Vec<_> = (0usize..5).map(|i| Text(row.get(i))).collect();
-            match scope {
-                Scope::LiveServices => {
-                    cells.push(row.get::<_, Option<f64>>(5).map_or(Empty, Num));
-                    cells.push(Text(row.get(6)));
-                    cells.push(Text(row.get(7)));
-                }
-                Scope::Alerts => cells.push(Text(row.get(5))),
-                Scope::ServiceSla | Scope::HostSla | Scope::RrdMatrix => unreachable!(),
-            }
-            rows.push(cells);
-        }
-        let sheet = Worksheet {
-            name: name.into(),
-            rows,
-        };
-        xlsx::build_xlsx_bytes(&[sheet], None)
+        xlsx::build_xlsx_bytes(&[listing(data, live)], None)
     })
     .await
     .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
