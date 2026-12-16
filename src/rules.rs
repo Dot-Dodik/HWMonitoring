@@ -1,4 +1,5 @@
 use super::*;
+use axum::response::{IntoResponse, Response};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +35,7 @@ pub struct Change {
 pub enum Request {
     Single(Rule),
     Batch { changes: Vec<Change> },
+    Preview { preview: Vec<Change> },
 }
 
 pub async fn save(
@@ -41,11 +43,12 @@ pub async fn save(
     Extension(user): Extension<User>,
     Path(id): Path<i64>,
     Json(request): Json<Request>,
-) -> Result<Code> {
+) -> Result<Response> {
     user.require(Role::Admin)?;
+    let preview = matches!(&request, Request::Preview { .. });
     let changes = match request {
         Request::Single(rule) => vec![Change { id, rule }],
-        Request::Batch { changes } => changes,
+        Request::Batch { changes } | Request::Preview { preview: changes } => changes,
     };
     if changes.len() > 50 || changes.first().map(|c| c.id) != Some(id) {
         return Err(Code::BAD_REQUEST);
@@ -61,6 +64,29 @@ pub async fn save(
             "warn": rule.warn, "crit": rule.crit
         }));
     }
+    let count = draft.len();
+    let params = Value::Array(draft);
+    if preview {
+        // A single snapshot, using the ingestion evaluator. Never infer agent
+        // status after a reset from the already overridden stored state.
+        let sql = "SELECT jsonb_build_object(
+            'id',c.id,'site',c.site,'host',c.host,'service',c.service,
+            'value',c.value,'unit',c.unit,'seen',c.seen,'revision',c.rule_revision,
+            'current',c.state,'pending',CASE
+              WHEN d.warn IS NULL THEN NULL
+              WHEN c.state='UNKNOWN' OR c.value IS NULL OR c.misses>0 THEN 'UNKNOWN'
+              ELSE evaluate_rule(c.value,c.state,d.warn,d.crit) END)
+          FROM jsonb_to_recordset($1::jsonb) AS d(
+            id bigint, unit text, revision bigint, warn float8, crit float8)
+          JOIN checks c ON c.id=d.id AND c.unit=d.unit AND c.rule_revision=d.revision
+          ORDER BY c.site,c.host,c.service,c.id";
+        let rows = a.db.query(sql, &[&params]).await.map_err(db_err)?;
+        if rows.len() != count {
+            return Err(Code::CONFLICT);
+        }
+        let items: Vec<Value> = rows.iter().map(|row| row.get(0)).collect();
+        return Ok(Json(items).into_response());
+    }
     // Lock in deterministic order. A stale or missing target blocks every write.
     let sql = "WITH draft AS (
         SELECT * FROM jsonb_to_recordset($1::jsonb) AS d(
@@ -75,12 +101,11 @@ pub async fn save(
         rule_revision=c.rule_revision+1
       FROM draft d JOIN locked l USING(id)
       WHERE c.id=d.id AND (SELECT count(*) FROM locked)=(SELECT count(*) FROM draft)";
-    let params = Value::Array(draft);
     let n = a.db.execute(sql, &[&params]).await.map_err(db_err)?;
     if n == 0 {
         return Err(Code::CONFLICT);
     }
-    Ok(Code::NO_CONTENT)
+    Ok(Code::NO_CONTENT.into_response())
 }
 pub async fn list(State(a): Shared, Extension(user): Extension<User>) -> Result<Json<Value>> {
     user.require(Role::Viewer)?;
