@@ -55,11 +55,13 @@ def cycle(port, token, number):
 
 def candidate_recovery(folder, env, sql):
     """Cold restore on an independent database in the disposable loopback cluster."""
+    queues = ("host_cardbook", "contact_queue", "webhook_queue")
+
     def manifest():
         result = {}
         for table in ("rustmon_migrations", "monitored_hosts", "host_config_history",
                       "checks", "samples", "host_inventory", "events", "local_admin",
-                      "notifications", "directory_sessions", "host_observations"):
+                      "notifications", "directory_sessions", "host_observations", *queues):
             result[table] = sql(f"""SELECT count(*),md5(string_agg(payload, ',' ORDER BY payload))
                 FROM (SELECT to_jsonb(t)::text AS payload FROM public.{table} t) records""")
         return result
@@ -85,6 +87,33 @@ def candidate_recovery(folder, env, sql):
            SELECT id,revision,'UP','restore-lab' FROM monitored_hosts ORDER BY id LIMIT 1""")
     if sql("SELECT count(*) FROM host_observations WHERE actor='restore-lab'") != "1":
         raise RuntimeError("missing observation for restore test")
+    # Seed both terminal and delayed jobs while the synthetic server is stopped.
+    # No dispatcher, destination URL or external delivery credentials in launch().
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host) VALUES ('queuelab','synthetic');
+        INSERT INTO checks(site,host,service,value,state)
+            VALUES ('queuelab','synthetic','CPU',1,'OK');
+        INSERT INTO notifications(check_id,state)
+            SELECT c.id,s FROM checks c CROSS JOIN (VALUES ('CRIT'),('OK')) AS states(s)
+            WHERE site='queuelab';
+        INSERT INTO host_cardbook(host_id,revision,contacts)
+            SELECT id,1,'{}' FROM monitored_hosts WHERE site='queuelab';
+        INSERT INTO contact_queue(notification,host_id,revision,channel,person,attempts,due,delivered)
+            SELECT n.id,h.id,1,'email','pic',2,
+                CASE WHEN n.state='OK' THEN now()+interval '1 day' END,
+                CASE WHEN n.state='CRIT' THEN now() END
+            FROM notifications n JOIN checks c ON c.id=n.check_id
+            JOIN monitored_hosts h USING(site,host) WHERE h.site='queuelab';
+        INSERT INTO webhook_queue(notification,channel,attempts,due,delivered)
+            SELECT q.notification,'synthetic',q.attempts,q.due,q.delivered
+            FROM contact_queue q JOIN monitored_hosts h ON q.host_id=h.id WHERE h.site='queuelab';
+        COMMIT;""")
+    for table in queues[1:]:
+        counts = sql(f"""SELECT count(due),count(delivered) FROM {table} q
+            JOIN notifications n ON n.id=q.notification JOIN checks c ON c.id=n.check_id
+            WHERE c.site='queuelab'""")
+        if counts != "1|1":
+            raise RuntimeError("incomplete queue fixture")
     started = time.monotonic()
     original = manifest()
     backup = folder / "candidate.dump"
@@ -100,6 +129,7 @@ def candidate_recovery(folder, env, sql):
     sql("CREATE DATABASE candidate_restore TEMPLATE template0")
     if checksum() != fingerprint:
         raise RuntimeError("backup changed before restore")
+    restore_start = time.monotonic()
     sp.run(["pg_restore", "--exit-on-error", "--single-transaction",
             "-d", "candidate_restore", backup], env=env, check=True)
     env["PGDATABASE"] = "candidate_restore"
@@ -129,11 +159,16 @@ def candidate_recovery(folder, env, sql):
                         raise RuntimeError("restored HTTP inventory mismatch")
 
         launch(env, sql, probe)
+        recovered = time.monotonic() - restore_start
+        after = manifest()
+        if any(after[table] != original[table] for table in queues):
+            raise RuntimeError("restored queue changed after isolated restart")
     finally:
         env["PGDATABASE"] = "postgres"
     if manifest() != original:
         raise RuntimeError("original lab database changed during recovery")
-    print(f"PASS candidate recovery: {len(original)} table checksums, sha256={fingerprint}, hwadmin login, cleared sessions, isolated marker, original preserved, "
+    print(f"PASS candidate recovery: {len(original)} table checksums, sha256={fingerprint}, hwadmin login, cleared sessions, isolated marker, original preserved, queues unchanged, "
+          f"restore_probe_seconds={recovered:.2f}, "
           f"seconds={time.monotonic()-started:.2f}", flush=True)
 
 
@@ -312,7 +347,7 @@ def operator_lab(port, agent, operator, sql, server, env):
                 lock.wait(timeout=5)  # EOF rolls back the lock transaction.
 
     start_bytes = db_size()
-    with ThreadPoolExecutor(9) as pool:
+    with ThreadPoolExecutor(8) as pool, ThreadPoolExecutor(1) as reader:
         assert list(pool.map(push, range(1000))) == [204] * 1000
         sql("UPDATE checks SET decision='active' WHERE decision='new'")
         sql("ANALYZE checks")
@@ -341,7 +376,7 @@ def operator_lab(port, agent, operator, sql, server, env):
         selected = [f"host-{n:04d}" for n in range(20)]
         report = "reports/xlsx?scope=full&site=fleet&hosts=" + ",".join(selected)
         assert request(report + ",host-0020", expected=(413,)) == 413
-        download = pool.submit(workbook)
+        download = reader.submit(workbook)
 
         def load(offset):
             start.wait()

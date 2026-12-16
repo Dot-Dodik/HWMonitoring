@@ -201,6 +201,12 @@ Uji `scoped_workbooks` memeriksa 1.515 layanan pada 68 host sintetis, 23 layanan
 
 Di lab loopback 1.000 host, `scripts/benchmark.py` memulai unduhan 20 host × 25 layanan bersamaan dengan delapan penulis dan pembacaan dashboard. Periksa isi lembar status dan SLA, ukuran dan durasi respons serta penolakan 525 layanan (413). Satu unduhan tidak mengukur p95 ekspor atau membuktikan kontinuitas 10.000 host selama 24 jam.
 
+Pada [ef78182](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49892637093/job/153757416138), penyiapan 1.000 host mendapat HTTP 429 sebelum ekspor karena sembilan pekerja berbagi delapan slot ingest. Pisahkan satu pembaca dari delapan pengirim. Pertahankan pemeriksaan 1.000 respons 204 tanpa mengulang permintaan yang ditolak.
+
+### v20 · Antrean setelah pemulihan di PostgreSQL sementara
+
+Rust and Compose menjalankan `scripts/test-upgrade.py`. Di basis data sementara, buat satu pekerjaan tertunda dan satu selesai untuk masing-masing antrean kontak dan webhook. Bandingkan 14 tabel setelah restore, cabut sesi salinan, lalu periksa ulang isi kedua antrean dan Cardbook setelah server salinan berhenti. Tidak ada tujuan pengiriman yang dikonfigurasi. Catat `restore_probe_seconds` dari pg_restore sampai proses pemeriksaan HTTP dan penghentian server salinan selesai. Angka ini tidak mengukur pemulihan sistem penuh. Pengiriman oleh worker aktif, pemulihan volume serta konfigurasi VM Ubuntu dan OMV tetap terbuka.
+
 ### Workbook gabungan · 17 Desember 2026
 
 1. Buka Laporan → Excel, pilih site, satu host dan Workbook gabungan. Tanpa seri grafik, periksa Ringkasan, Status layanan, SLA host 24 jam, SLA layanan 24 jam dan Kejadian 24 jam.
