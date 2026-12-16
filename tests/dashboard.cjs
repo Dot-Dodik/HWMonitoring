@@ -33,11 +33,13 @@ async function test() {
   assert.equal($("summarySite").textContent, "Semua site");
   const request = w.fetch;
   try {
+    let overviewCalls = 0;
     let release;
     const delayed = new Promise(resolve => { release = resolve; });
     w.fetch = async (path, options) => {
       if (!path.startsWith("/api/dashboard?")) return request(path, options);
       const site = new URL(path,url).searchParams.get("site");
+      overviewCalls++;
       if (site === "slow") await delayed;
       if (site === "failure") return new Response(null,{status:503});
       return Response.json({sites:["slow","fast","empty","failure"], hosts:site==="empty"?0:70,
@@ -50,6 +52,15 @@ async function test() {
     assert.equal($("dashIssues").textContent,"10");
     assert.equal($("menuMonitor").getAttribute("aria-current"),"page");
     const switchSite = site => { $("dashSite").value = site; $("dashSite").onchange(); };
+    const layoutButton = name => $("widgetEdit").querySelector('[data-layout="' + name + '"]');
+    const firstCard = () => $("dashData").querySelector(".metrics").firstElementChild;
+    const recent = $("dashRecent").closest("article");
+    const callsBeforeEdit = overviewCalls;
+    layoutButton("size-0").click();
+    assert.equal(w.document.activeElement,layoutButton("size-0"));
+    layoutButton("right-0").click();
+    assert.equal(firstCard(),$("dashStale").closest("article"));
+    assert.equal(overviewCalls,callsBeforeEdit);
     switchSite("slow");
     switchSite("fast");
     await wait(() => !$("dashData").hidden);
@@ -59,6 +70,18 @@ async function test() {
     assert.equal($("dashTrend").childElementCount,1);
     await w.loadOverview();
     assert.equal($("dashTrend").childElementCount,2);
+    assert.equal(firstCard(),recent);
+    assert.equal(recent.style.gridColumn,"");
+    switchSite("");
+    await wait(() => !$("dashData").hidden);
+    assert.equal(firstCard(),$("dashStale").closest("article"));
+    assert.equal(recent.style.gridColumn,"1 / -1");
+    layoutButton("left-0").click();
+    assert.equal(w.document.activeElement,layoutButton("size-0"));
+    layoutButton("reset").click();
+    assert.equal(firstCard(),recent);
+    assert.equal(recent.style.gridColumn,"");
+    console.log("PASS scoped dashboard layout, focus recovery and zero extra widget requests");
     switchSite("empty");
     await wait(() => $("dashMessage").textContent.includes("Tidak ada"));
     assert.equal($("dashData").hidden,true);
