@@ -473,8 +473,12 @@ def scoped_workbooks(port, admin, sql):
 def comparison_workbooks(port, admin, sql):
     from urllib.parse import urlencode
 
-    def fetch(scope, names=None, code=200, host="probe"):
+    def fetch(scope, names=None, code=200, host="probe", hosts=None, metric=None):
         query = dict(site="compare", scope=scope)
+        if hosts is not None:
+            query["hosts"] = ",".join(hosts)
+        if metric is not None:
+            query["metric"] = metric
         if host:
             query["host"] = host
         if names:
@@ -554,6 +558,49 @@ def comparison_workbooks(port, admin, sql):
                 assert any("Matriks" in ref and "$C$289" in ref for ref in refs), refs
             else:
                 assert "xl/charts/chart1.xml" not in book.namelist()
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host) VALUES
+            ('compare','peer'),('compare','outside'),('other-lab','peer');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        VALUES ('compare','peer','Loss A',73,'OK','%'),
+               ('compare','peer','Delay',1,'OK','%'),
+               ('compare','outside','Loss A',85,'OK','%'),
+               ('other-lab','peer','Loss A',92,'OK','%');
+        INSERT INTO samples(check_id,ts,value,state,unit)
+        SELECT id,now()-interval '20 minutes',value,state,unit FROM checks
+        WHERE site IN ('compare','other-lab') AND host IN ('peer','outside') AND service='Loss A';
+        COMMIT;""")
+    group = ["peer", "probe"]
+    for metric in (None, "Loss A"):
+        with fetch("full", host=None, hosts=group, metric=metric) as book:
+            assert book.testzip() is None
+            assert int(sheet_rows(1)[8].findtext(".//{*}v")) == 2
+            for index, count in [(2, 5), (3, 2), (4, 5)]:
+                rows = sheet_rows(index)[1:]
+                assert len(rows) == count
+                assert {tuple(n.text for n in r.findall(".//{*}t")[:2]) for r in rows} == {
+                    ("compare", "peer"), ("compare", "probe")}
+            if metric:
+                matrix = sheet_rows(6)
+                assert [n.text for n in matrix[0].findall(".//{*}t")][1:] == [
+                    "peer / Loss A", "probe / Loss A"]
+                numbers = [(c.attrib["r"][0], float(c.findtext("{*}v")))
+                           for row in matrix for c in row.findall("{*}c") if c.find("{*}v") is not None]
+                assert numbers == [("C", 15), ("C", 40), ("B", 73)], numbers
+                assert "xl/charts/chart1.xml" in book.namelist()
+            else:
+                assert "xl/worksheets/sheet6.xml" not in book.namelist()
+    for invalid in [["probe"], ["probe", "probe"], ["probe", ""], [f"h{i}" for i in range(51)]]:
+        fetch("full", host=None, hosts=invalid, code=400)
+    fetch("full", host=None, hosts=[f"h{i}" for i in range(9)], metric="Loss A", code=400)
+    fetch("full", host=None, hosts=["probe", "missing"], code=404)
+    fetch("full", host=None, hosts=group, metric="Loss B", code=404)
+    fetch("full", host=None, hosts=group, metric="Delay", code=400)
+    fetch("full", hosts=group, code=400)
+    fetch("full", names, host=None, hosts=group, code=400)
+    fetch("alerts", host=None, hosts=group, code=400)
+    fetch("full", metric="Loss A", code=400)
+    print("PASS multi-host workbook isolation, ordered series, limits and unit mismatch")
     fetch("full", names, 400, host=None)
     fetch("full", names, 404, host="missing")
     fetch("full", ["Loss A", "Delay"], 400)

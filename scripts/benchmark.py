@@ -268,7 +268,7 @@ def operator_lab(port, agent, operator, sql, server, env):
     from concurrent.futures import wait
     from contextlib import contextmanager
 
-    def request(path, key=operator, body=None, expected=(200,)):
+    def request(path, key=operator, body=None, expected=(200,), binary=False):
         with closing(HTTPConnection(LOCAL, port, timeout=20)) as conn:
             conn.request("POST" if body is not None else "GET", "/api/" + path,
                          json.dumps(body) if body is not None else None,
@@ -277,6 +277,8 @@ def operator_lab(port, agent, operator, sql, server, env):
             raw = response.read()
             if response.status not in expected:
                 raise RuntimeError(f"{path}: HTTP {response.status}")
+            if binary:
+                return raw
             return json.loads(raw) if raw and response.status == 200 else response.status
 
     def push(n, cpu=30, allow_busy=False):
@@ -310,14 +312,36 @@ def operator_lab(port, agent, operator, sql, server, env):
                 lock.wait(timeout=5)  # EOF rolls back the lock transaction.
 
     start_bytes = db_size()
-    with ThreadPoolExecutor(8) as pool:
+    with ThreadPoolExecutor(9) as pool:
         assert list(pool.map(push, range(1000))) == [204] * 1000
         sql("UPDATE checks SET decision='active' WHERE decision='new'")
         sql("ANALYZE checks")
         assert samples() == 3000
-        # Release the dashboard and all eight writers together.
+        # Release the dashboard, a full 500-service report and eight writers together.
         from threading import Barrier
-        start = Barrier(9, timeout=10)
+        start = Barrier(10, timeout=10)
+
+        def workbook():
+            from io import BytesIO
+            from xml.etree import ElementTree
+            from zipfile import ZipFile
+            start.wait()
+            begin = time.perf_counter()
+            raw = request(report, binary=True)
+            elapsed = 1000 * (time.perf_counter() - begin)
+            with ZipFile(BytesIO(raw)) as book:
+                assert book.testzip() is None
+                for index, count in ((2, 500), (3, 20), (4, 500)):
+                    sheet = ElementTree.fromstring(book.read(f"xl/worksheets/sheet{index}.xml"))
+                    rows = sheet.findall(".//{*}row")[1:]
+                    assert len(rows) == count
+                    assert {row.findall(".//{*}t")[1].text for row in rows} == set(selected)
+            print(f"PASS concurrent workbook services=500 ms={elapsed:.2f} bytes={len(raw)}", flush=True)
+
+        selected = [f"host-{n:04d}" for n in range(20)]
+        report = "reports/xlsx?scope=full&site=fleet&hosts=" + ",".join(selected)
+        assert request(report + ",host-0020", expected=(413,)) == 413
+        download = pool.submit(workbook)
 
         def load(offset):
             start.wait()
@@ -334,6 +358,7 @@ def operator_lab(port, agent, operator, sql, server, env):
             assert (view["hosts"], view["services"], len(view["rows"])) == (1000, 25000, 50)
         for task in workers:
             task.result()
+        download.result()
         assert timings and samples() == 28000
         p95 = sorted(timings)[math.ceil(.95 * len(timings)) - 1]
         print(f"PASS concurrent dashboard reads={len(timings)} p95_ms={p95:.2f}", flush=True)

@@ -18,6 +18,8 @@ pub struct Selection {
     scope: Scope,
     site: String,
     host: Option<String>,
+    hosts: Option<String>,
+    metric: Option<String>,
     services: Option<String>,
 }
 
@@ -28,7 +30,7 @@ const LIVE: &str = "SELECT c.site,c.host,c.service,c.state,
     CASE WHEN c.misses>=2 THEN 'VANISHED'
          WHEN c.seen<now()-interval '180 seconds' THEN 'STALE' ELSE 'CURRENT' END
     FROM checks c JOIN monitored_hosts h USING(site,host)
-    WHERE c.site=$1 AND ($2::text IS NULL OR c.host=$2)
+    WHERE c.site=$1 AND ($2::text IS NULL OR c.host=ANY(string_to_array($2,',')))
       AND h.status='enabled' AND c.decision='active'
     ORDER BY c.host,c.service,c.id LIMIT 10001";
 
@@ -40,7 +42,7 @@ const ALERTS: &str = "SELECT c.site,c.host,c.service,e.state,
       WHEN 'State changed' THEN 'Status' WHEN 'ACK removed' THEN 'ACK removed'
       ELSE 'Other' END
     FROM checks c JOIN events e ON c.id=e.check_id
-    WHERE c.site=$1 AND ($2::text IS NULL OR c.host=$2)
+    WHERE c.site=$1 AND ($2::text IS NULL OR c.host=ANY(string_to_array($2,',')))
       AND e.ts>now()-interval '24 hours' AND e.ts<=now()
     ORDER BY e.ts DESC,e.id DESC LIMIT 10001";
 
@@ -48,7 +50,7 @@ const ALERTS: &str = "SELECT c.site,c.host,c.service,e.state,
 // Bound the target list before reading samples. Overflow is never a partial report.
 const SLA: &str = "WITH targets AS MATERIALIZED (
     SELECT c.id,c.site,c.host,c.service FROM checks c JOIN monitored_hosts h USING(site,host)
-    WHERE c.site=$1 AND ($2::text IS NULL OR c.host=$2)
+    WHERE c.site=$1 AND ($2::text IS NULL OR c.host=ANY(string_to_array($2,',')))
       AND h.status='enabled' AND c.decision='active' LIMIT 501
 )
 SELECT t.site,t.host,t.service,to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),
@@ -115,8 +117,8 @@ fn sla_sheet(data: Rows, hosts: bool) -> Worksheet {
 // Align all targets to the same 288 five-minute intervals. Missing values
 // stay blank, including targets that have no observations in this window.
 const MATRIX: &str = "WITH targets AS (
-    SELECT c.id,c.unit,r.pos FROM unnest($3::text[]) WITH ORDINALITY r(name,pos)
-    JOIN checks c ON c.service=r.name AND c.site=$1 AND c.host=$2
+    SELECT c.id,c.unit,r.pos FROM unnest($2::text[],$3::text[]) WITH ORDINALITY r(target,name,pos)
+    JOIN checks c ON c.service=r.name AND c.site=$1 AND c.host=r.target
     JOIN monitored_hosts h ON h.site=c.site AND h.host=c.host
     WHERE c.decision='active' AND h.status='enabled' AND c.unit<>'state'
 ), points AS (
@@ -193,6 +195,24 @@ struct Snapshot {
     points: Rows,
 }
 
+fn host_set(raw: &str, chart: bool) -> Result<Vec<String>> {
+    let mut targets = Vec::new();
+    let limit = if chart { 8 } else { 50 };
+    for host in raw.split(',') {
+        if !rustmon::valid_id(host) || targets.len() >= limit {
+            return Err(Code::BAD_REQUEST);
+        }
+        if targets.iter().any(|v| v == host) {
+            return Err(Code::BAD_REQUEST);
+        }
+        targets.push(host.to_owned());
+    }
+    if targets.len() < 2 {
+        return Err(Code::BAD_REQUEST);
+    }
+    Ok(targets)
+}
+
 fn selected_names(raw: &str) -> Result<Vec<String>> {
     let mut names = Vec::new();
     for name in raw.split("||") {
@@ -245,7 +265,8 @@ async fn snapshot(site: &str, host: &str, names: &[String]) -> Result<Snapshot> 
         .query(host_history::SUMMARY, args)
         .await
         .map_err(db_err)?;
-    if hosts.is_empty() {
+    let selected: Vec<_> = host.split(',').collect();
+    if hosts.len() != selected.len() {
         return Err(Code::NOT_FOUND);
     }
     let services = tx.query(SLA, args).await.map_err(db_err)?;
@@ -260,7 +281,12 @@ async fn snapshot(site: &str, host: &str, names: &[String]) -> Result<Snapshot> 
     let points = if names.is_empty() {
         Vec::new()
     } else {
-        let query = tx.query(MATRIX, &[&site, &host, &names]).await;
+        let targets = if selected.len() == 1 {
+            vec![host; names.len()]
+        } else {
+            selected
+        };
+        let query = tx.query(MATRIX, &[&site, &targets, &names]).await;
         let data = query.map_err(db_err)?;
         validate_points(&data, names.len())?;
         data
@@ -289,6 +315,7 @@ fn combined(data: Snapshot, site: String, host: String, names: Vec<String>) -> V
             vec![label("Kejadian"), Num(data.alerts.len() as f64)],
             vec![label("Seri grafik"), Num(names.len() as f64)],
             vec![label("Ketersediaan kosong bila waktu terukur nol")],
+            vec![label("Jumlah host"), Num(data.hosts.len() as f64)],
         ],
     };
     let sheets = vec![
@@ -347,8 +374,17 @@ pub async fn download(
         scope,
         site,
         host,
+        hosts,
+        metric,
         services,
     } = selection;
+    let group_allowed = matches!(scope, Scope::Full) && host.is_none() && services.is_none();
+    if hosts.is_some() && !group_allowed {
+        return Err(Code::BAD_REQUEST);
+    }
+    if metric.is_some() && hosts.is_none() {
+        return Err(Code::BAD_REQUEST);
+    }
     if services.is_some() && !matches!(scope, Scope::RrdMatrix | Scope::Full) {
         return Err(Code::BAD_REQUEST);
     }
@@ -360,16 +396,33 @@ pub async fn download(
         .map_err(|_| Code::TOO_MANY_REQUESTS)?;
     let (sql, live) = match scope {
         Scope::Full => {
-            let host = host.ok_or(Code::BAD_REQUEST)?;
-            let names = services
-                .as_deref()
-                .map(selected_names)
-                .transpose()?
-                .unwrap_or_default();
+            let (host, names, labels) = if let Some(group) = hosts {
+                let targets = host_set(&group, metric.is_some())?;
+                let mut names = Vec::new();
+                let mut labels = Vec::new();
+                if let Some(name) = metric {
+                    if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
+                        return Err(Code::BAD_REQUEST);
+                    }
+                    for target in targets {
+                        labels.push(format!("{target} / {name}"));
+                        names.push(name.clone());
+                    }
+                }
+                (group, names, labels)
+            } else {
+                let host = host.ok_or(Code::BAD_REQUEST)?;
+                let names = services
+                    .as_deref()
+                    .map(selected_names)
+                    .transpose()?
+                    .unwrap_or_default();
+                (host, names.clone(), names)
+            };
             let data = snapshot(&site, &host, &names).await?;
             let bytes = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                combined(data, site, host, names)
+                combined(data, site, host, labels)
             })
             .await
             .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
@@ -396,7 +449,8 @@ pub async fn download(
         Scope::RrdMatrix => {
             let host = host.ok_or(Code::BAD_REQUEST)?;
             let names = selected_names(services.as_deref().unwrap_or_default())?;
-            let query = a.db.query(MATRIX, &[&site, &host, &names]).await;
+            let targets = vec![host.as_str(); names.len()];
+            let query = a.db.query(MATRIX, &[&site, &targets, &names]).await;
             let data = query.map_err(db_err)?;
             validate_points(&data, names.len())?;
             let bytes = tokio::task::spawn_blocking(move || {

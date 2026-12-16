@@ -173,9 +173,9 @@ Acuan baca [portal AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/main/
 | host_sla | Laporan → Excel → SLA host. Observasi eksplisit di lab, durasi per status dan cakupan 24 jam. [Exporter AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/main/crates/cmk-exporter/src/main.rs) (blob `e6e05ba1a533ee07f397d46b348d4089fd1e0ff4`) memakai statehist host, membedakan UP, DOWN, UNREACHABLE dan tidak terpantau. Sampel layanan tidak cukup untuk menyimpulkan riwayat host. |
 | rrd | Detail layanan → XLSX dari sampel dan agregat internal. Belum ada nilai terakhir per bucket. |
 | rrd_matrix | Laporan → Excel → Matriks dan grafik. Satu host, 2–8 layanan numerik aktif dengan satuan sama. Bandingkan loss (%) dan latency (ms) dalam workbook terpisah. Belum ada pemilih rentang atau pengelompokan otomatis menurut target. |
-| full | Gabungan 24 jam untuk satu host dengan lima lembar dasar. Dua lembar tambahan untuk matriks dan grafik bila dipilih. Rentang kustom, banyak host dan kesamaan visual masih terbuka. |
+| full | Gabungan 24 jam untuk satu host atau 2–50 host dalam satu site dengan lima lembar dasar. Dua lembar tambahan untuk matriks dan grafik bila dipilih. Rentang kustom, pola nama host dan kesamaan visual masih terbuka. |
 
-`GET /api/reports/xlsx?scope=live_services&site=fixture&host=node-1` menerima Viewer ke atas. Site wajib. Host dicocokkan persis dan wajib untuk matriks dan workbook gabungan. Filter ini tidak memberikan pemisahan hak akses per site. Untuk cakupan selain matriks dan workbook gabungan, tanpa host hasil mencakup seluruh site terpilih meskipun tabel inventaris berpaginasi. Ekspor berbagi dua slot proses dengan workbook layanan. Respons kosong 404, parameter salah 400, melewati batas 413 tanpa pemotongan (500 host atau layanan untuk SLA, 10.000 baris untuk status dan kejadian). Batas ini menghitung baris, bukan kapasitas host.
+`GET /api/reports/xlsx?scope=live_services&site=fixture&host=node-1` menerima Viewer ke atas. Site wajib. Matriks memerlukan satu host. Workbook gabungan menerima satu host atau daftar nama persis. Filter ini tidak memberikan pemisahan hak akses per site. Untuk cakupan selain matriks dan workbook gabungan, tanpa host hasil mencakup seluruh site terpilih meskipun tabel inventaris berpaginasi. Ekspor berbagi dua slot proses dengan workbook layanan. Respons kosong 404, parameter salah 400, melewati batas 413 tanpa pemotongan (500 host atau layanan untuk SLA, 10.000 baris untuk status dan kejadian). Batas ini menghitung baris, bukan kapasitas host.
 
 Uji `scoped_workbooks` memeriksa 1.515 layanan pada 68 host sintetis, 23 layanan satu host, waktu kejadian, catatan privat dan overflow. `tests/dashboard.cjs` memeriksa akses Viewer, permintaan anonim, pilihan host dan hasil kosong. Bukti ini belum mencakup pengujian 10.000 host selama 24 jam.
 
@@ -190,6 +190,16 @@ Uji `scoped_workbooks` memeriksa 1.515 layanan pada 68 host sintetis, 23 layanan
 - Migrasi 24 menambahkan riwayat terpisah. [Kontrak API](PRD.md#sla-02--observasi-host-eksplisit) memerlukan Admin untuk menulis. Tidak ada perubahan pada agen. Tanpa sumber observasi, seluruh rentang tidak terukur.
 - `host_history_check` memeriksa durasi 300 detik UP, 60 DOWN, 60 UNREACHABLE dan 85.980 tidak terukur. Host dengan heartbeat tanpa observasi harus menghasilkan cakupan nol. Periksa konflik revisi, batas peran, pause dan restore tabel berisi data.
 - Acuan [Availability Checkmk](https://docs.checkmk.com/latest/en/availability.html) menyertakan tampilan timeline. Kandidat baru menyediakan pilihan ekspor dan tabel XLSX. Uji visual berdampingan, pengumpulan status independen, pemilihan rentang, maintenance dan validasi kapasitas tetap terbuka. Laporan belum setara dengan histori Livestatus.
+
+### v18 · Pemilihan banyak host · 17 Desember 2026
+
+- Prasyarat [filter riwayat host](https://github.com/Dot-Dodik/HWMonitoring/commit/0c17bfe9410353866a23d6d3eee843267abd751848498a30ec6dd63c36b4cfa6). Di Laporan → Excel pilih site dan Workbook gabungan · banyak host. Centang 2–50 host pada halaman yang sama. Perubahan site mengosongkan pilihan. Batas 500 layanan dan 10.000 kejadian berlaku untuk seluruh pilihan.
+- Contoh sintetis `GET /api/reports/xlsx?scope=full&site=compare&hosts=peer,probe&metric=Loss%20A`. Tanpa `metric` tersedia lima lembar. Dengan grafik, pilih 2–8 host dengan layanan numerik aktif yang sama dan satuan identik. Urutan seri mengikuti parameter hosts. Layanan atau host hilang menghasilkan 404. Duplikat, satuan campuran dan kombinasi dengan host atau services menghasilkan 400.
+- Uji penerimaan melalui `scripts/test-upgrade.py` dan `tests/dashboard.cjs` di Rust and Compose. Periksa isolasi site, pengecualian host lain, nilai dan urutan seri serta reset pilihan. Portal AddOn memiliki hostRegex. Di sini pilihan eksplisit terbatas pada halaman aktif dan pengguna mengetik nama layanan. Pemilihan lintas halaman, kesetaraan visual Ultimate dan pemeriksaan di Excel masih terbuka.
+
+### v19 · Ekspor saat ingest
+
+Di lab loopback 1.000 host, `scripts/benchmark.py` memulai unduhan 20 host × 25 layanan bersamaan dengan delapan penulis dan pembacaan dashboard. Periksa isi lembar status dan SLA, ukuran dan durasi respons serta penolakan 525 layanan (413). Satu unduhan tidak mengukur p95 ekspor atau membuktikan kontinuitas 10.000 host selama 24 jam.
 
 ### Workbook gabungan · 17 Desember 2026
 

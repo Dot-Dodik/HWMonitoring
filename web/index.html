@@ -2379,11 +2379,16 @@
             <label>Cakupan<select id="bookScope">
               <option value="live_services">Status layanan terkini</option>
               <option value="full">Workbook gabungan · 1 host · 24 jam</option>
+              <option value="group">Workbook gabungan · banyak host · 24 jam</option>
               <option value="host_sla">SLA host · 24 jam</option>
               <option value="service_sla">SLA layanan · 24 jam</option>
               <option value="rrd_matrix">Matriks dan grafik · 24 jam</option>
               <option value="alerts">Riwayat kejadian · 24 jam</option>
             </select></label>
+            <fieldset id="groupBox" hidden><legend>Host di halaman ini</legend>
+              <div class="scroll" style="max-height:180px" id="groupChoices"></div>
+              <label>Layanan bersama untuk grafik (opsional)<input id="groupMetric" maxlength="256" placeholder="Nama layanan persis"></label>
+            </fieldset>
             <fieldset id="matrixBox" hidden><legend id="matrixLegend">Pilih 2–8 layanan dengan satuan sama</legend>
               <div class="scroll" style="max-height:180px" id="matrixChoices" aria-live="polite"></div>
             </fieldset>
@@ -2402,11 +2407,26 @@
           <button id="exportPage">CSV halaman ini</button><button class="green" id="exportCsv">Ekspor semua CSV</button></div>`);
         const picker = $("bookSite"), target = $("bookHost"), scope = $("bookScope");
         picker.value = site || (data.sites.length === 1 ? data.sites[0].site : "");
+        const groupBox = $("groupBox"), groupChoices = $("groupChoices");
         const choices = $("matrixChoices"), box = $("matrixBox");
         let version = 0;
         async function listMetrics() {
           const ticket = ++version;
           const full = scope.value === "full";
+          groupBox.hidden = scope.value !== "group";
+          target.closest("label").hidden = !groupBox.hidden;
+          groupChoices.replaceChildren();
+          $("groupMetric").value = "";
+          if (!groupBox.hidden) {
+            for (const row of data.rows.filter(r=>r.site===picker.value)) {
+              const input = document.createElement("input"), label = document.createElement("label");
+              input.type = "checkbox";
+              input.value = row.host;
+              label.append(input," " + row.host);
+              groupChoices.append(label);
+            }
+            if (!groupChoices.childElementCount) groupChoices.textContent = "Pilih site dengan host di halaman ini.";
+          }
           box.hidden = !full && scope.value !== "rrd_matrix";
           $("bookHostLabel").textContent = box.hidden ? "Host (opsional)" : "Host (wajib)";
           target.placeholder = box.hidden ? "Semua host di site" : "Pilih satu host";
@@ -2443,7 +2463,9 @@
         };
         scope.onchange = () => {
           $("hostError").textContent = "";
-          $("bookHint").textContent = scope.value === "full" ?
+          $("bookHint").textContent = scope.value === "group" ?
+            "Pilih 2–50 host dari satu site. Untuk grafik pilih 2–8 host dengan layanan numerik aktif bernama dan bersatuan sama. Maksimal 500 layanan dan 10.000 kejadian." :
+            scope.value === "full" ?
             "Ringkasan, status, SLA host dan layanan, serta kejadian. Maksimal 500 layanan dan 10.000 kejadian. Biarkan pilihan grafik kosong untuk lima lembar." :
             scope.value === "rrd_matrix" ?
             "Rerata per 5 menit. Sel kosong menandakan tidak ada sampel." :
@@ -2461,8 +2483,17 @@
           const button = $("downloadScope");
           if (!picker.value || button.disabled) return;
           const kind = scope.value;
-          const query = new URLSearchParams({site:picker.value,scope:kind});
-          if (target.value.trim()) query.set("host",target.value.trim());
+          const query = new URLSearchParams({site:picker.value,scope:kind==="group"?"full":kind});
+          if (kind === "group") {
+            const names = Array.from(groupChoices.querySelectorAll("input:checked"),i=>i.value);
+            const metric = $("groupMetric").value.trim();
+            if (names.length < 2 || names.length > (metric ? 8 : 50)) {
+              $("hostError").textContent = metric ? "Pilih 2–8 host untuk grafik." : "Pilih 2–50 host.";
+              return;
+            }
+            query.set("hosts",names.join(","));
+            if (metric) query.set("metric",metric);
+          } else if (target.value.trim()) query.set("host",target.value.trim());
           const picked = Array.from(choices.querySelectorAll("input:checked"));
           if (kind === "rrd_matrix" || (kind === "full" && picked.length)) {
             if (picked.length < 2 || picked.length > 8 || new Set(picked.map(i=>i.dataset.unit)).size !== 1) {
@@ -2471,7 +2502,7 @@
             }
             query.set("services",picked.map(i=>i.value).join("||"));
           }
-          const controls = [button,picker,target,scope,box];
+          const controls = [button,picker,target,scope,box,groupBox];
           controls.forEach(c=>c.disabled=true);
           $("hostError").textContent = "";
           try {
@@ -2484,6 +2515,8 @@
             setTimeout(()=>URL.revokeObjectURL(link.href),10000);
           } catch(err) {
             if (button.isConnected) $("hostError").textContent =
+              kind === "group" && err.message === "API error 400" ? "Periksa pilihan host dan satuan layanan bersama." :
+              kind === "group" && err.message === "API error 404" ? "Host atau layanan numerik aktif tidak ditemukan di semua host pilihan." :
               err.message === "API error 413" ? "Batas laporan terlampaui. Pilih satu host atau cakupan lain." :
               err.message === "API error 404" ? "Tidak ada data untuk pilihan ini." : err.message;
           } finally { controls.forEach(c=>c.disabled=false); }

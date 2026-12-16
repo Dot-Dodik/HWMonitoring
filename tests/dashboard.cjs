@@ -397,8 +397,29 @@ async function test() {
   assert.equal(fullViewer.status,200);
   await fullViewer.arrayBuffer();
   console.log("PASS full workbook form, optional metrics, Viewer and anonymous denial");
+  $("bookScope").value = "group";
+  await $("bookScope").onchange();
+  assert.equal($("groupBox").hidden,false);
+  assert.equal($("bookHost").required,false);
+  const groupInputs = $("groupChoices").querySelectorAll("input");
+  assert.ok(groupInputs.length > 0);
+  groupInputs[0].checked = true;
+  filename = "";
+  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.equal(filename,"");
+  assert.match($("hostError").textContent,/2–50/);
+  if (groupInputs.length >= 2) {
+    groupInputs[1].checked = true;
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(filename,"hwmonitoring-group.xlsx");
+  }
+  $("groupMetric").value = "metric";
+  $("bookSite").onchange();
+  assert.equal($("groupMetric").value,"");
+  assert.equal($("groupChoices").querySelectorAll("input:checked").length,0);
   $("bookScope").value = "alerts";
   await $("bookScope").onchange();
+  assert.equal($("groupBox").hidden,true);
   assert.equal($("matrixChoices").childElementCount,0);
   assert.equal($("bookHost").required,false);
   $("bookHost").value = "missing-fixture-host";
