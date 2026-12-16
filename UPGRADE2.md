@@ -169,15 +169,21 @@ Acuan baca [portal AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/main/
 |---|---|
 | live_services | Laporan → Excel → Status layanan terkini. Host enabled dan layanan aktif saja. Waktu UTC, nilai numerik, satuan dan status laporan CURRENT, STALE atau VANISHED. Belum ada pemilih daftar layanan. |
 | alerts | Laporan → Excel → Riwayat kejadian. Jendela tetap 24 jam, termasuk discovery, perubahan status dan kejadian lain termasuk ACK. Teks bebas dikecualikan. Rentang kustom masih terbuka. |
-| service_sla | Detail layanan → XLSX harian, ringkasan dan 24 jam. Belum lintas layanan. |
-| host_sla | Belum tersedia. Status host terkini tidak boleh dipakai sebagai SLA historis. |
+| service_sla | Laporan → Excel → SLA layanan. Satu baris per layanan aktif pada host enabled, maksimal 500 layanan per site atau host. Lembar detail per jam tetap di detail layanan. |
+| host_sla | Belum tersedia. [Exporter AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/main/crates/cmk-exporter/src/main.rs) (blob `e6e05ba1a533ee07f397d46b348d4089fd1e0ff4`) memakai statehist host, membedakan UP, DOWN, UNREACHABLE dan tidak terpantau. Sampel layanan tidak cukup untuk menyimpulkan riwayat host. |
 | rrd | Detail layanan → XLSX dari sampel dan agregat internal. Belum ada nilai terakhir per bucket. |
-| rrd_matrix | Belum ada matriks lintas target untuk loss dan latency. |
+| rrd_matrix | Laporan → Excel → Matriks dan grafik. Satu host, 2–8 layanan numerik aktif dengan satuan sama. Bandingkan loss (%) dan latency (ms) dalam workbook terpisah. Belum ada pemilih rentang atau pengelompokan otomatis menurut target. |
 | full | Belum ada gabungan semua lembar. Parameter yang belum didukung ditolak. |
 
-`GET /api/reports/xlsx?scope=live_services&site=fixture&host=node-1` menerima Viewer ke atas. Site wajib, host opsional dan dicocokkan persis. Filter ini tidak memberikan pemisahan hak akses per site. Tanpa host, hasil mencakup seluruh site terpilih meskipun tabel inventaris berpaginasi. Ekspor berbagi dua slot proses dengan workbook layanan. Respons kosong 404, parameter salah 400, lebih dari 10.000 baris 413 tanpa pemotongan. Batas ini menghitung baris, bukan kapasitas host.
+`GET /api/reports/xlsx?scope=live_services&site=fixture&host=node-1` menerima Viewer ke atas. Site wajib. Host dicocokkan persis dan wajib untuk matriks. Filter ini tidak memberikan pemisahan hak akses per site. Untuk cakupan selain matriks, tanpa host hasil mencakup seluruh site terpilih meskipun tabel inventaris berpaginasi. Ekspor berbagi dua slot proses dengan workbook layanan. Respons kosong 404, parameter salah 400, melewati batas 413 tanpa pemotongan (500 layanan untuk SLA, 10.000 baris untuk status dan kejadian). Batas ini menghitung baris, bukan kapasitas host.
 
 Uji `scoped_workbooks` memeriksa 1.515 layanan pada 68 host sintetis, 23 layanan satu host, waktu kejadian, catatan privat dan overflow. `tests/dashboard.cjs` memeriksa akses Viewer, permintaan anonim, pilihan host dan hasil kosong. Bukti ini belum mencakup pengujian 10.000 host selama 24 jam.
+
+### Uji SLA layanan dan perbandingan metrik
+
+- `scope=service_sla` menghitung 24 jam hingga waktu kueri. Gunakan masa berlaku sampel 180 detik seperti detail. Bila terukur nol, kolom ketersediaan kosong. Data yang sudah dipadatkan tanpa durasi status tidak dipakai untuk mengisi celah.
+- `scope=rrd_matrix` memakai nama layanan persis dengan pemisah `||` seperti portal referensi. Form menampilkan pilihan dari inventaris host pada halaman saat ini. Urutan kolom mengikuti urutan permintaan. Setiap titik adalah rerata sampel pada interval lima menit, termasuk nilai nol, selama 24 jam. Interval tanpa nilai dibiarkan kosong. Nama yang berisi pemisah tidak ditawarkan. Grafik tidak menggabungkan satuan.
+- `comparison_workbooks` memeriksa 50 detik tersedia, 180 detik gangguan dan 180 detik UNKNOWN, cakupan kosong, 288 interval, dua seri, urutan terbalik, rata-rata, target hilang, duplikasi dan satuan berbeda. Uji DOM memeriksa penggantian cakupan, validasi dan nama unduhan. Verifikasi visual Excel dan perbandingan dengan ekspor AddOn nyata tetap terbuka.
 
 ## Ukuran penerimaan kapasitas
 
