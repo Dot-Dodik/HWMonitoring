@@ -1,4 +1,5 @@
 """Isolated HTTP push test. Never accepts external server or database addresses."""
+import hashlib
 import json
 import os
 import secrets
@@ -57,7 +58,8 @@ def candidate_recovery(folder, env, sql):
     def manifest():
         result = {}
         for table in ("rustmon_migrations", "monitored_hosts", "host_config_history",
-                      "checks", "samples", "host_inventory", "events", "local_admin"):
+                      "checks", "samples", "host_inventory", "events", "local_admin",
+                      "notifications", "directory_sessions"):
             result[table] = sql(f"""SELECT count(*),md5(string_agg(payload, ',' ORDER BY payload))
                 FROM (SELECT to_jsonb(t)::text AS payload FROM public.{table} t) records""")
         return result
@@ -83,7 +85,17 @@ def candidate_recovery(folder, env, sql):
     original = manifest()
     backup = folder / "candidate.dump"
     sp.run(["pg_dump", "-Fc", "-f", backup], env=env, check=True)
+    def checksum():
+        with backup.open("rb") as stream:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+            return digest.hexdigest()
+
+    fingerprint = checksum()
     sql("CREATE DATABASE candidate_restore TEMPLATE template0")
+    if checksum() != fingerprint:
+        raise RuntimeError("backup changed before restore")
     sp.run(["pg_restore", "--exit-on-error", "--single-transaction",
             "-d", "candidate_restore", backup], env=env, check=True)
     env["PGDATABASE"] = "candidate_restore"
@@ -117,7 +129,7 @@ def candidate_recovery(folder, env, sql):
         env["PGDATABASE"] = "postgres"
     if manifest() != original:
         raise RuntimeError("original lab database changed during recovery")
-    print(f"PASS candidate recovery: eight table checksums, hwadmin login, cleared sessions, isolated marker, original preserved, "
+    print(f"PASS candidate recovery: {len(original)} table checksums, sha256={fingerprint}, hwadmin login, cleared sessions, isolated marker, original preserved, "
           f"seconds={time.monotonic()-started:.2f}", flush=True)
 
 
