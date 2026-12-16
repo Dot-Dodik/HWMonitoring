@@ -98,8 +98,10 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22)") != "6":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23)") != "7":
         raise RuntimeError("missing migrations")
+    if request("local-admin", admin) != {"setup": True}:
+        raise RuntimeError("expected uninitialized local admin after legacy upgrade")
     if revision == 15:
         verify_export(request("checks/1/xlsx?days=1", admin))
         saved = sql("""SELECT b.revision,b.contacts->'pic'->>'email',q.attempts,
