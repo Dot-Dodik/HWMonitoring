@@ -425,6 +425,49 @@ def hourly_check(sql):
     print("PASS hourly SLA boundaries, gaps, replay, empty coverage and daily totals")
 
 
+def scoped_workbooks(port, admin, sql):
+    def download(query, status=200):
+        with closing(HTTPConnection(LOCAL, port, timeout=12)) as conn:
+            conn.request("GET", "/api/reports/xlsx?" + query,
+                         headers={"Authorization": "Bearer " + admin})
+            response = conn.getresponse()
+            assert response.status == status, (query, response.status)
+            data = response.read()
+            if status != 200:
+                return
+            assert "no-store" in response.getheader("Cache-Control")
+        with zipfile.ZipFile(io.BytesIO(data)) as book:
+            assert book.testzip() is None
+            sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+            assert not sheet.findall(".//{*}f")
+            return [[o.text for o in row.findall(".//{*}t")]
+                    for row in sheet.findall(".//{*}row")][1:]
+
+    live = "scope=live_services&site=fixture"
+    history = "scope=alerts&site=fixture&host=node-1"
+    rows = download(live)
+    assert len(rows) == 1515 and all(r[0] == "fixture" for r in rows)
+    assert any(r[-1] == "STALE" for r in rows)
+    subset = download(live + "&host=node-1")
+    assert len(subset) == 23 and all(r[1] == "node-1" for r in subset)
+    download(live + "&host=absent", 404)
+    download("scope=full&site=fixture", 400)
+    download("scope=alerts", 400)
+    download(live + "&page=1", 400)
+    check = int(sql("SELECT min(id) FROM checks WHERE site='fixture' AND host='node-1'"))
+    sql(f"""INSERT INTO events(check_id,ts,state,note) VALUES
+        ({check},now()-interval '25 hours','CRIT','old fixture'),
+        ({check},now(),'WARN','private fixture')""")
+    events = download(history)
+    assert len(events) == 24 and all(r[1] == "node-1" for r in events)
+    assert events[0][-1] == "Other" and "private fixture" not in str(events)
+    sql(f"""INSERT INTO events(check_id,state,note)
+        SELECT {check},'WARN','overflow fixture' FROM generate_series(1,10001)""")
+    download(history, 413)
+    sql(f"DELETE FROM events WHERE check_id={check} AND note LIKE '% fixture'")
+    print("PASS scoped service and event XLSX, UTC window, note exclusion, host filter and overflow")
+
+
 def dashboard_baseline(port, token, admin, sql, server):
     """Synthetic distribution only. Stale data does not imply a host is down."""
     from time import perf_counter
@@ -438,6 +481,7 @@ def dashboard_baseline(port, token, admin, sql, server):
           CASE WHEN h<=24 THEN now() ELSE now()-interval '10 minutes' END
         FROM (SELECT n,1+(n-1)%68 AS h FROM generate_series(1,1515) AS n) AS fixture;
         COMMIT;""")
+    scoped_workbooks(port, admin, sql)
     inventory_check(port, token, admin, sql)
     expected = dict(OK=1339, WARN=68, CRIT=98, UNKNOWN=10)
     for query, count in [("", 1515), ("PROBLEM", 176), *expected.items()]:
