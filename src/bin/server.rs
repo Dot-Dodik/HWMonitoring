@@ -558,6 +558,12 @@ async fn main() {
                 .await
                 .expect("host observation history");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (25) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("rule migration") == 1 {
+            tx.batch_execute(rules::MIGRATION)
+                .await
+                .expect("rule history");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -672,7 +678,10 @@ async fn main() {
         .route("/api/checks/{id}/xlsx", get(export::download))
         .route("/api/checks/{id}/scheduled", get(export::latest))
         .route("/api/checks/{id}/ack", post(ack))
-        .route("/api/checks/{id}/rule", post(rules::save))
+        .route(
+            "/api/checks/{id}/rule",
+            get(rules::history).post(rules::save),
+        )
         .route("/api/notifications", get(rules::list))
         .route("/api/notifications/{id}/read", post(rules::read))
         .route("/api/delivery", get(delivery::summary))

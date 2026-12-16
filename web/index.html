@@ -1651,7 +1651,8 @@
         (match ? c.rule_crit : '') + '"></label><button class="green">Simpan</button>' +
         '<button id="resetRule" type="button">Gunakan agen</button><button id="stageRule" type="button">Tambah draf</button></form>' +
         '<p>Draf ambang sementara · WARN / CRIT · per layanan · hilang saat muat ulang</p><div id="ruleQueue"></div><button id="previewRules" type="button" hidden>Simulasikan dampak</button>' +
-        '<div id="ruleImpact" aria-live="polite"></div><button id="activateRules" hidden></button></details>';
+        '<div id="ruleImpact" aria-live="polite"></div><button id="activateRules" hidden></button>' +
+        '<button type="button" id="ruleHistory">Riwayat aktivasi</button><div id="ruleVersions" aria-live="polite"></div></details>';
     }
     function slaReport(s) {
       if (!s) return "";
@@ -1825,6 +1826,54 @@
           } catch(e) { $("err").textContent = e.message; }
         }
         renderDrafts();
+        $("ruleHistory").onclick = async e => {
+          const button = e.currentTarget, panel = $("ruleVersions");
+          button.disabled = true;
+          panel.textContent = "Memuat riwayat…";
+          try {
+            const groups = await api(path + "/rule");
+            if (!button.isConnected || !$("modal").open) return;
+            const pair = (warn,crit) => warn == null ? "Agen" : esc(warn) + " / " + esc(crit);
+            panel.textContent = groups.length ? "20 aktivasi terbaru untuk layanan ini · waktu lokal" : "Belum ada aktivasi tercatat.";
+            for (const group of groups) {
+              const entry = document.createElement("details");
+              entry.innerHTML = "<summary>#" + esc(group.activation) + " · " +
+                esc(new Date(group.created).toLocaleString()) + " · " + esc(group.actor) +
+                " · " + group.items.length + " layanan" +
+                (group.restored_from == null ? "" : " · pemulihan #" + esc(group.restored_from)) +
+                '</summary><div class="scroll"><table><thead><tr><th>Site / Host / Service</th>' +
+                '<th>Revisi</th><th>Unit</th><th>Sebelum</th><th>Sesudah</th></tr></thead><tbody>' +
+                group.items.map(r => "<tr><td>" + [r.site,r.host,r.service].map(esc).join(" / ") +
+                  "</td><td>" + esc(r.revision) + "</td><td>" + esc(r.unit) + "</td><td>" +
+                  pair(r.old_warn,r.old_crit) + "</td><td>" + pair(r.new_warn,r.new_crit) +
+                  "</td></tr>").join("") + "</tbody></table></div>";
+              panel.append(entry);
+              if (!group.available) {
+                entry.append("Pemulihan terkunci karena target, revisi atau satuan sudah berubah.");
+                continue;
+              }
+              const undo = document.createElement("button"), result = document.createElement("p");
+              undo.type = "button";
+              undo.textContent = "Pulihkan seluruh kelompok";
+              entry.append("Nilai Sebelum akan menjadi revisi baru pada semua layanan. Berlaku mulai laporan berikutnya.",undo,result);
+              undo.onclick = async () => {
+                if (group.items.some(r=>drafts.has(r.id))) {
+                  result.textContent = "Batalkan draf terkait sebelum memulihkan.";
+                  return;
+                }
+                if (!confirm("Pulihkan " + group.items.length + " layanan ke nilai sebelum aktivasi #" + group.activation + "?")) return;
+                undo.disabled = true;
+                try {
+                  await api(path + "/rule", {restore:group.activation});
+                  if (undo.isConnected && $("modal").open) { $("modal").close(); await detail(id); }
+                } catch(err) {
+                  result.textContent = err.message + " · Muat ulang riwayat sebelum mencoba lagi.";
+                }
+              };
+            }
+          } catch(err) { panel.textContent = err.message; }
+          finally { button.disabled = false; }
+        };
         $("stageRule").onclick = () => { if ($("rule").reportValidity()) updateRule(false,true); };
         $("previewRules").onclick = async e => {
           const button = e.currentTarget, panel = $("ruleImpact");

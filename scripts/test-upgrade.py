@@ -98,7 +98,7 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24)") != "8":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25)") != "9":
         raise RuntimeError("missing migrations")
     if request("local-admin", admin) != {"setup": True}:
         raise RuntimeError("expected uninitialized local admin after legacy upgrade")
@@ -879,6 +879,26 @@ def custom_agent_lab():
         changes[1]["rule"]["revision"] += 1
         api(group, dict(changes=changes), 204)
         assert revisions() == [base[0] + 1, base[1] + 2]
+        activation, = api(group)
+        assert activation["available"] and len(activation["items"]) == 2
+        assert activation["actor"] and activation["restored_from"] is None
+        restore = dict(restore=activation["activation"])
+        api(group, dict(restore=0), 404)
+        api(group, dict(restore=restore["restore"], changes=changes), 422)
+        api(group, restore, 204)
+        assert revisions() == [base[0] + 2, base[1] + 3]
+        assert api(targets[0])["check"]["rule_warn"] is None
+        assert api(targets[1])["check"]["rule_warn"] == 70
+        undo, original = api(group)
+        assert undo["restored_from"] == activation["activation"]
+        assert undo["available"] and not original["available"]
+        api(group, restore, 409)
+        # A newer change on just the second target invalidates the entire undo.
+        api(targets[1] + "/rule", dict(changes[1]["rule"], revision=revisions()[1], warn=60), 204)
+        api(group, dict(restore=undo["activation"]), 409)
+        assert revisions() == [base[0] + 2, base[1] + 4]
+        assert len(api(group)) == 2 and not api(group)[0]["available"]
+        print("PASS rule history, atomic group restore and conflicting second editor")
         print("PASS repeated discovery recovery and two-editor atomic rule activation")
         print("PASS cmkagent-rust add, rescan, guarded Accept All, ignored checks and vanished services")
 

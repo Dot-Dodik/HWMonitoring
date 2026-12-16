@@ -277,8 +277,33 @@ async function test() {
   await wait(() => $("rule") && $("rule") !== oldForm && $("crit").value === "90");
   await assert.rejects(w.api(checkPath + "/rule",{changes:[item]}),/berubah/);
   const custom = $("rule");
-  $("resetRule").click();
+  await $("ruleHistory").onclick({currentTarget:$("ruleHistory")});
+  const restoreRule = $("ruleVersions").querySelector("button");
+  assert.ok(restoreRule);
+  assert.match($("ruleVersions").textContent,/70 \/ 90/);
+  const originalConfirm = w.confirm;
+  w.confirm = () => false;
+  await restoreRule.onclick();
+  assert.equal($("rule"),custom);
+  w.confirm = () => true;
+  await restoreRule.onclick();
+  w.confirm = originalConfirm;
   await wait(() => $("rule") && $("rule") !== custom && $("warn").value === "");
+  const history = await w.api(checkPath + "/rule");
+  assert.equal(history[0].restored_from,history[1].activation);
+  assert.equal(history[1].available,false);
+  const forbidden = await fetch(url + "/api/" + checkPath + "/rule", {
+    headers:{Authorization:"Bearer " + process.env.VIEWER_TOKEN}
+  });
+  assert.equal(forbidden.status,403);
+  const revertedForm = $("rule");
+  $("warn").value = "70";
+  $("crit").value = "90";
+  $("rule").requestSubmit();
+  await wait(() => $("rule") && $("rule") !== revertedForm && $("crit").value === "90");
+  const reapplied = $("rule");
+  $("resetRule").click();
+  await wait(() => $("rule") && $("rule") !== reapplied && $("warn").value === "");
   $("note").value = "test ack";
   $("ack").requestSubmit();
   await wait(() => $("rows").textContent.includes("✓ ACK"));

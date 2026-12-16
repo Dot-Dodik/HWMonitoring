@@ -61,7 +61,7 @@ def candidate_recovery(folder, env, sql):
         result = {}
         for table in ("rustmon_migrations", "monitored_hosts", "host_config_history",
                       "checks", "samples", "host_inventory", "events", "local_admin",
-                      "notifications", "directory_sessions", "host_observations", *queues):
+                      "notifications", "directory_sessions", "host_observations", "rule_history", *queues):
             result[table] = sql(f"""SELECT count(*),md5(string_agg(payload, ',' ORDER BY payload))
                 FROM (SELECT to_jsonb(t)::text AS payload FROM public.{table} t) records""")
         return result
@@ -81,6 +81,15 @@ def candidate_recovery(folder, env, sql):
             res = conn.getresponse()
             if res.status != 200 or json.load(res)["role"] != "admin":
                 raise RuntimeError("local account setup or recovery failed")
+
+        if setup:
+            target = sql("SELECT id,rule_revision FROM checks WHERE site='fixture' AND unit='%' ORDER BY id LIMIT 1")
+            check, revision = target.split("|")
+            rule = dict(unit="%", warn=80, crit=95, revision=int(revision))
+            with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+                conn.request("POST", f"/api/checks/{check}/rule", json.dumps(rule), headers)
+                assert conn.getresponse().status == 204
+            assert sql("SELECT count(*) FROM rule_history") != "0"
 
     launch(env, sql, account)
     sql("""INSERT INTO host_observations(host_id,revision,state,actor)
