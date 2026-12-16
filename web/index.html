@@ -3,7 +3,8 @@
   <meta charset="utf-8" /><meta
     name="viewport"
     content="width=device-width,initial-scale=1"
-  /><title>RustMon · Main dashboard</title>
+  /><title>HWMonitoring</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%233de4a1' d='M16 0L31 8V24L16 32L1 24V8Z'/%3E%3Cpath fill='none' stroke='%23102726' stroke-width='3' d='M4 16H10L14 8L19 23L23 16H28'/%3E%3C/svg%3E">
   <style>
     * {
       box-sizing: border-box;
@@ -628,6 +629,23 @@
       #rail button svg { display:none }
       #rail button { font-size:clamp(9px,2.55vw,11px) }
     }
+    .tools { display:flex; flex-wrap:wrap; gap:3px; max-width:100% }
+    .tools button[aria-pressed=true] { border-color:var(--green); box-shadow:inset 0 -2px var(--green) }
+    #workspace > header { display:flex; flex-wrap:wrap; align-items:center; gap:7px }
+    #workspace > header h1 { flex-basis:100%; margin:0 0 4px }
+    #overview article { background:var(--panel); border:1px solid var(--line); margin:0 0 12px }
+    .metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr)); gap:10px; margin:12px 0 }
+    #overview .metrics > * { margin:0; padding:16px; text-align:left; font-size:13px; border-radius:4px; overflow-wrap:anywhere }
+    #dashStates { padding:0 12px }
+    #dashStates button { border-left:5px solid }
+    .metrics strong { display:block; margin:8px 0; font-size:28px; font-variant-numeric:tabular-nums }
+    #dashTrend { height:104px; display:flex; align-items:flex-end; gap:3px; margin:18px; border-bottom:1px solid var(--line) }
+    #dashTrend div { flex:1; max-width:38px; background:var(--green); border-radius:2px 2px 0 0 }
+    #dashSite { max-width:55vw }
+    #overview [role=status]:empty { display:none }
+    #summary { border-top:2px solid var(--green) }
+    #summary strong { font-variant-numeric:tabular-nums }
+    @media(max-width:550px) { #workspace > header button { padding:6px; font-size:12px } }
   </style>
 
   <main>
@@ -663,13 +681,13 @@
     <div id="error" class="err" role="alert"></div>
     <div id="panel" hidden>
       <nav id="rail" aria-label="Navigasi utama">
-        <button id="goMonitor" onclick="navigateTo('services')" aria-label="Dashboard layanan"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M3 8 12 3l9 5v9l-9 5-9-5Z M5 13h4l2-5 3 9 2-4h3"/></svg>RM</button>
+        <button id="goMonitor" onclick="navigateTo('services')" aria-label="Semua layanan"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M3 8 12 3l9 5v9l-9 5-9-5Z M5 13h4l2-5 3 9 2-4h3"/></svg>RM</button>
         <button id="menuSearch" data-group="Search"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0 M15 15l6 6"/></svg>Search</button>
         <button id="menuMonitor" data-group="Monitor"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M4 19v-5h2v5z M11 19V9h2v10z M18 19V4h2v15z"/></svg>Monitor</button>
         <button id="menuSetup" data-group="Setup"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M3 7h18M3 17h18 M7 4v6 M16 14v6"/></svg>Setup</button>
         <button id="menuCustomize" data-group="Customize"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z"/></svg>Customize</button>
         <button id="goNoc" onclick="navigateTo('noc')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>NOC</button>
-        <button id="goHosts" onclick="navigateTo('hosts')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M3 4h18v12H3z M12 16v4 M7 20h10"/></svg>Hosts</button>
+        <button id="goHosts" onclick="navigateTo('matrix')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M3 4h18v12H3z M12 16v4 M7 20h10"/></svg>Hosts</button>
       </nav>
       <dialog id="launcher" aria-labelledby="menuHeading">
         <div class="menuTop"><h2 id="menuHeading"></h2>
@@ -679,25 +697,46 @@
       </dialog>
       <div id="workspace">
       <div id="crumbs" aria-label="Lokasi halaman">
-        <button onclick="navigateTo('services')">Monitor</button> › Overview › <span id="crumbPage">Services</span>
+        <button id="crumbRoot" onclick="$('menu' + this.textContent).click()">Monitor</button> › <span id="crumbGroup">Overview</span> › <span id="crumbPage">Services</span>
       </div>
       <header>
         <h1 id="viewTitle">Services</h1>
-        <button
-          id="showHosts"
-          class="active"
-          onclick="showHosts($('hostView').hidden)"
-        >
-          Hosts
-        </button>
+        <div class="tools" role="group" aria-label="Monitoring">
+          <button id="goDashboard" onclick="navigateTo('dashboard')">Dashboard</button>
+          <button id="showHosts" onclick="navigateTo('matrix')">All Hosts</button>
+          <button id="goServices" onclick="navigateTo('services')">Services</button>
+        </div>
+        <div class="tools" role="group" aria-label="Tampilan">
         <button id="toggleSummary" aria-controls="summary" aria-expanded="false">Ringkasan</button>
         <button id="light" aria-pressed="false">Tema terang</button>
         <button id="contrast" aria-pressed="false">Kontras tinggi</button>
+        </div>
         <button class="admin-only" id="audit">Audit</button>
         <button id="inbox" onclick="inbox(true)">Notifikasi</button>
         <small id="role"></small><span class="demo">LIVE</span><small id="stamp" class="end"></small
         ><button id="logout">Keluar</button>
       </header>
+      <section id="overview" hidden aria-label="Dashboard operasional">
+        <div class="row"><label>Site <select id="dashSite"><option value="">Semua site</option></select></label>
+          <button onclick="loadOverview()">Refresh</button><small id="dashTime" class="end"></small>
+        </div>
+        <p id="dashMessage" role="status"></p>
+        <div id="dashData" hidden>
+          <div class="metrics">
+            <article>Laporan terkini<strong id="dashRecent"></strong>≤ 180 detik</article>
+            <article>Terlambat<strong id="dashStale"></strong>&gt; 180 detik</article>
+            <article>Tanpa layanan aktif<strong id="dashPending"></strong>Host enabled</article>
+            <button id="dashProblems" onclick="searchServices('', 'PROBLEM')">Layanan bermasalah<strong id="dashIssues"></strong>Lihat layanan →</button>
+          </div>
+          <article><h3>Status layanan <span class="end" id="dashTotal"></span></h3>
+            <div class="metrics" id="dashStates"></div>
+          </article>
+          <article><h3>Tren layanan bermasalah</h3>
+            <div id="dashTrend" role="img"></div>
+            <p class="pad muted" id="dashCaption"></p>
+          </article>
+        </div>
+      </section>
       <section id="hostView" hidden>
         <div class="row">
           <input
@@ -989,6 +1028,7 @@
       root.replaceChildren();
       const groups = {
         Monitor: [
+          ["Dashboard", () => navigateTo("dashboard")],
           ["All Hosts · Host Search", () => searchHosts("", true)],
           ["Semua layanan", () => searchServices("")],
           ["Masalah layanan", () => searchServices("", "PROBLEM")],
@@ -1039,6 +1079,7 @@
     for (const button of document.querySelectorAll("#rail [data-group]")) {
       button.setAttribute("aria-haspopup", "dialog");
       button.onclick = () => {
+        menuOrigin = button;
         menuGroup = button.dataset.group;
         $("menuHeading").textContent = menuGroup;
         $("menuFilter").value = "";
@@ -1048,7 +1089,11 @@
         $("menuFilter").focus();
       };
     }
-    $("menuClose").onclick = () => launcher.close();
+    let menuOrigin;
+    launcher.addEventListener("close", () => {
+      if (document.activeElement === document.body) menuOrigin?.focus();
+    });
+    $("menuClose").onclick = () => { launcher.close(); menuOrigin?.focus(); };
     $("menuFilter").oninput = paintMenu;
     $("menuFilter").onkeydown = e => {
       if (e.key === "Enter" && !e.isComposing) {
@@ -1065,15 +1110,116 @@
       }
     });
     function syncLocation(hostsOpen) {
-      const name = hostsOpen ? (matrixMode ? "All Hosts" : "Host management") : nocMode ? "NOC · Host" : "Services";
+      const setup = hostsOpen && !matrixMode;
+      $("crumbRoot").textContent = setup ? "Setup" : "Monitor";
+      $("crumbGroup").textContent = setup ? "Hosts" : "Overview";
+      const name = dashboardMode ? "Dashboard" : hostsOpen ? (matrixMode ? "All Hosts" : "Host management") : nocMode ? "NOC · Host" : "Services";
       $("viewTitle").textContent = $("crumbPage").textContent = name;
-      const current = hostsOpen ? "goHosts" : nocMode ? "goNoc" : "goMonitor";
-      for (const id of ["goMonitor", "goHosts", "goNoc"]) {
+      document.title = name + " · HWMonitoring";
+      const current = dashboardMode ? "menuMonitor" : setup ? "menuSetup" : hostsOpen ? "goHosts" : nocMode ? "goNoc" : "goMonitor";
+      for (const [id,target] of [["goDashboard","menuMonitor"],["showHosts","goHosts"],["goServices","goMonitor"]])
+        $(id).setAttribute("aria-pressed", String(target === current));
+      for (const id of ["goMonitor", "goHosts", "goNoc", "menuSetup", "menuMonitor"]) {
         if (id === current) $(id).setAttribute("aria-current", "page");
         else $(id).removeAttribute("aria-current");
       }
     }
+    let dashboardMode = false, overviewSeq = 0;
+    const trendSamples = [];
+    let trendSite = null;
+    $("dashSite").onchange = () => {
+      $("scope").value = $("dashSite").value;
+      page = 0;
+      loadOverview();
+    };
+    async function loadOverview() {
+      const ticket = ++overviewSeq;
+      const site = $("scope").value;
+      const changed = trendSite !== site;
+      if (changed) {
+        trendSite = site;
+        trendSamples.length = 0;
+        $("dashData").hidden = true;
+        $("dashTime").textContent = "";
+        $("summarySite").textContent = site || "Semua site";
+        for (const id of ["summaryHosts","summaryProblems","summaryTime"]) $(id).textContent = "—";
+      }
+      if (changed) $("dashSite").replaceChildren(...Array.from($("scope").options, o => new Option(o.text, o.value)));
+      $("dashSite").value = site;
+      $("dashMessage").textContent = $("dashData").hidden ? "Memuat ringkasan…" : "";
+      $("overview").setAttribute("aria-busy","true");
+      try {
+        const r = await api("dashboard?" + new URLSearchParams({site, status:"", noc:false, q:"", page:0}));
+        if (ticket !== overviewSeq || !dashboardMode) return;
+        const sites = [...new Set([...r.sites, ...(site ? [site] : [])])];
+        for (const id of ["scope","dashSite"]) {
+          const picker = $(id);
+          if (Array.from(picker.options).slice(1).map(o => o.value).join("\n") !== sites.join("\n")) {
+            picker.replaceChildren(new Option("Semua site",""), ...sites.map(s=>new Option(s,s)));
+            picker.value = site;
+          }
+        }
+        const issues = r.services - (r.states.OK || 0);
+        const time = new Date().toLocaleTimeString("id-ID");
+        const pending = r.pending_hosts ?? 0;
+        const empty = !r.hosts && !pending;
+        $("dashTime").textContent = $("stamp").textContent = $("summaryTime").textContent = "Diperbarui " + time;
+        $("summarySite").textContent = site || "Semua site";
+        $("summaryHosts").textContent = (r.hosts-r.stale) + " / " + r.hosts;
+        $("summaryProblems").textContent = fmt(issues);
+        $("dashData").hidden = empty;
+        $("dashMessage").textContent = empty ? "Tidak ada host aktif pada site ini." : "";
+        if (empty) { trendSamples.length = 0; return; }
+        $("dashRecent").textContent = fmt(r.hosts-r.stale);
+        $("dashStale").textContent = fmt(r.stale);
+        $("dashPending").textContent = fmt(pending);
+        $("dashIssues").textContent = fmt(issues);
+        $("dashTotal").textContent = fmt(r.services) + " layanan";
+        const states = ["OK","CRIT","WARN","UNKNOWN"];
+        if (!$("dashStates").childElementCount) states.forEach((state, index) => {
+          const button = document.createElement("button");
+          button.style.borderLeftColor = colors[index];
+          button.append(state, document.createElement("strong"));
+          button.onclick = () => searchServices("",state);
+          $("dashStates").append(button);
+        });
+        states.forEach((state,i) => $("dashStates").children[i].lastElementChild.textContent = fmt(r.states[state] || 0));
+        trendSamples.push({time,issues});
+        if (trendSamples.length > 40) trendSamples.shift();
+        const peak = Math.max(1,...trendSamples.map(s=>s.issues));
+        $("dashTrend").replaceChildren(...trendSamples.map(s=>{
+          const bar = document.createElement("div");
+          bar.style.height = (100*s.issues/peak) + "%";
+          bar.title = s.time + " · " + s.issues;
+          return bar;
+        }));
+        $("dashTrend").setAttribute("aria-label",trendSamples.map(s=>s.time+" "+s.issues).join(", "));
+        $("dashCaption").textContent = trendSamples.length + " pembaruan selama sesi dashboard · " +
+          trendSamples[0].time + " – " + time + " · Maks " + Math.max(...trendSamples.map(s=>s.issues));
+        $("error").textContent = "";
+      } catch {
+        if (ticket === overviewSeq) $("dashMessage").textContent = $("dashData").hidden ?
+          "Gagal memuat dashboard. Coba Refresh." : "Pembaruan gagal. Data terakhir mungkin kedaluwarsa.";
+      } finally {
+        if (ticket === overviewSeq) $("overview").setAttribute("aria-busy","false");
+      }
+    }
     function navigateTo(view) {
+      clearTimeout(timer);
+      clearTimeout(hTimer);
+      ++overviewSeq;
+      if (view !== "dashboard") trendSite = null;
+      dashboardMode = view === "dashboard";
+      $("overview").hidden = !dashboardMode;
+      if (dashboardMode) {
+        wallboard(false);
+        ++seq;
+        ++hSeq;
+        $("monitor").hidden = $("hostView").hidden = true;
+        syncLocation(false);
+        loadOverview();
+        return;
+      }
       if (view === "matrix" || view === "hosts") {
         matrixMode = view === "matrix";
         hPage = 0;
@@ -1295,6 +1441,7 @@
           .join("");
         syncBulk();
       } catch (e) {
+        if (ticket !== seq) return;
         $("error").textContent =
           e.message + " · Data sebelumnya mungkin kedaluwarsa.";
       }
@@ -1778,7 +1925,10 @@
       timer = setTimeout(refresh, 250);
     };
     setInterval(() => {
-      if (!$("panel").hidden) $("hostView").hidden ? refresh() : (hosts(), inbox());
+      if ($("panel").hidden || document.hidden) return;
+      if (dashboardMode) { loadOverview(); inbox(); }
+      else if ($("hostView").hidden) refresh();
+      else { hosts(); inbox(); }
     }, 15000);
     let hPage = 0,
       hSeq = 0,
@@ -1901,7 +2051,7 @@
       $("monitor").hidden = on;
       $("hostView").hidden = !on;
       syncLocation(on);
-      $("showHosts").textContent = on ? "Dashboard" : "Hosts";
+
       if (on) {
         ++seq;
         hosts();
