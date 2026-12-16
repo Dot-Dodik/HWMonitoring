@@ -97,7 +97,8 @@ def candidate_recovery(folder, env, sql):
           f"seconds={time.monotonic()-started:.2f}", flush=True)
 
 
-def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None, restore_candidate=False):
+def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None, restore_candidate=False,
+        local_agent_port=None):
     env = dict(PATH=os.environ["PATH"], LC_ALL="C", PGUSER="postgres", PGHOST=LOCAL,
                PGDATABASE="postgres", PGPORT=str(free_port()), PGPASSWORD=secrets.token_hex(24))
     password = folder / "pw"
@@ -121,7 +122,7 @@ def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None, rest
             sp.run(["pg_dump", "-Fc", "-f", backup], env=env, check=True)
         result = None
         for _ in range(starts):
-            result = launch(env, sql, exercise)
+            result = launch(env, sql, exercise, local_agent_port)
         if restore_candidate:
             candidate_recovery(folder, env, sql)
         if verify_restore:
@@ -136,7 +137,11 @@ def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None, rest
         sp.run(ctl + ["-m", "fast", "stop"], env=env, check=True)
 
 
-def launch(env, sql, exercise):
+def launch(env, sql, exercise, local_agent_port=None):
+    targets = ""
+    if local_agent_port is not None:
+        assert type(local_agent_port) is int and 0 < local_agent_port < 65536
+        targets = f"fixture/PC-99=cmkagent:{LOCAL}:{local_agent_port}"
     port = free_port()
     admin, agent = secrets.token_hex(24), secrets.token_hex(24)
     operator = secrets.token_hex(24)
@@ -146,7 +151,7 @@ def launch(env, sql, exercise):
         raise RuntimeError("unexpected lab database")
     url = f"postgresql://postgres:{env['PGPASSWORD']}@{LOCAL}:{env['PGPORT']}/{database}"
     with sp.Popen([SERVER], env=dict(DATABASE_URL=url, ADMIN_TOKEN=admin, AGENT_TOKEN=agent,
-                                     OPERATOR_TOKEN=operator, MAX_PENDING_PUSH=slots,
+                                     OPERATOR_TOKEN=operator, MAX_PENDING_PUSH=slots, PULL_TARGETS=targets,
                                      BIND_ADDR=f"{LOCAL}:{port}", POLL_ROLE="central"),
                   stdout=sp.DEVNULL, stderr=sp.DEVNULL) as server:
         try:
