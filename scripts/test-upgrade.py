@@ -8,6 +8,9 @@ from pathlib import Path
 from contextlib import closing
 from http.client import HTTPConnection
 import subprocess as sp
+import socketserver
+import threading
+import time
 
 from benchmark import run, LOCAL
 
@@ -95,7 +98,7 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21)") != "5":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22)") != "6":
         raise RuntimeError("missing migrations")
     if revision == 15:
         verify_export(request("checks/1/xlsx?days=1", admin))
@@ -464,7 +467,90 @@ def dashboard_baseline(port, token, admin, sql, server):
     print("PASS dashboard pagination, state filters, empty scope and ACK")
 
 
+def custom_agent_lab():
+    payload = (
+        '<<<check_mk>>>\nVersion: Lab\nAgentOS: linux\nHostname: PC-99\n'
+        '<<<uptime>>>\n1234\n<<<local:sep(0)>>>\n'
+        '0 "Info_CPU" load=12%;80;90|temp=30 CPU data\n'
+        '1 "Health_Battery" - Battery warning\n'
+        f'<<<local:cached({int(time.time())},3600):sep(0)>>>\n'
+        '2 "Health_Storage (SSD)" health=5%|temp=47 <b>synthetic</b>\n'
+    )
+
+    class Agent(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.sendall(self.server.payload.encode())
+
+    def exercise(port, token, admin, sql, server):
+        def api(path, body=None, code=200):
+            with closing(HTTPConnection(LOCAL, port, timeout=12)) as conn:
+                conn.request("GET" if body is None else "POST", "/api/" + path,
+                             None if body is None else json.dumps(body),
+                             {"Authorization": "Bearer " + admin, "Content-Type": "application/json"})
+                response = conn.getresponse()
+                assert response.status == code, (path, response.status, response.read())
+                if code == 200:
+                    return json.load(response)
+
+        config = dict(site="fixture", host="PC-99", alias="", status="enabled", mode="pull")
+        api("hosts", dict(config, mode="hybrid"), 422)
+        host = api("hosts", config)
+        path = "hosts/" + str(host["id"])
+        api(path + "/poll", {}, 204)
+        result = api(path)
+        assert result["cmkagent"]
+        checks = result["services"]
+        assert {c["name"] for c in checks} == {"Info_CPU", "Health_Battery", "Health_Storage (SSD)"}
+        assert all(c["decision"] == "new" for c in checks)
+        assert api("dashboard?site=fixture")["matches"] == 0
+        battery = next(c for c in checks if c["name"] == "Health_Battery")
+        accept = path + "/accept-all"
+        def selection(items):
+            return dict(revision=host["revision"], ids=[c["id"] for c in items],
+                        seen=[c["seen"] for c in items])
+        api(accept, selection([battery, battery]), 400)
+        api(path + "/services/" + str(battery["id"]),
+            dict(decision="ignored", previous="new", misses=0, seen=battery["seen"]), 204)
+        api(accept, selection(checks), 409)
+        assert api("dashboard?site=fixture")["matches"] == 0
+        pending = [c for c in checks if c != battery]
+        api(accept, selection(pending), 204)
+        api(accept, selection(pending), 409)
+        api(path + "/poll", {}, 204)
+        statuses = api("dashboard?site=fixture")
+        assert statuses["matches"] == 2 and statuses["states"] == {"OK": 1, "CRIT": 1}
+        disk = next(c for c in pending if c["name"].startswith("Health_Storage"))
+        detail = api("checks/" + str(disk["id"]))["check"]
+        assert detail["value"] == 5 and detail["unit"] == "%"
+        assert detail["agent_output"] == "<b>synthetic</b>"
+        assert detail["agent_perfdata"] == "health=5%|temp=47"
+        last = api(path)["services"]
+        for invalid in [payload.replace("PC-99", "PC-98"), payload[:-1], ""]:
+            listener.payload = invalid
+            api(path + "/poll", {}, 502)
+            assert api(path)["services"] == last
+        listener.payload = payload.split("<<<local:cached")[0]
+        api(path + "/poll", {}, 204)
+        api(path + "/poll", {}, 204)
+        current = {c["name"]: c for c in api(path)["services"]}
+        assert current["Health_Storage (SSD)"]["lifecycle"] == "vanished"
+        assert current["Health_Battery"]["decision"] == "ignored"
+        print("PASS cmkagent-rust add, rescan, guarded Accept All, ignored checks and vanished services")
+
+    with socketserver.TCPServer((LOCAL, 0), Agent) as listener:
+        listener.payload = payload
+        worker = threading.Thread(target=listener.serve_forever, daemon=True)
+        worker.start()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                run(Path(folder), exercise, local_agent_port=listener.server_address[1])
+        finally:
+            listener.shutdown()
+            worker.join()
+
+
 if __name__ == "__main__":
+    custom_agent_lab()
     for name, commit, revision in BASELINES:
         with tempfile.TemporaryDirectory() as directory:
             run(Path(directory),
