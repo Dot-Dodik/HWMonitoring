@@ -19,6 +19,8 @@ type Result<T> = std::result::Result<T, Code>;
 mod cmkagent;
 #[path = "../ingestion.rs"]
 mod ingestion;
+#[path = "../layouts.rs"]
+mod layouts;
 #[path = "../management.rs"]
 mod management;
 #[path = "../rules.rs"]
@@ -603,6 +605,12 @@ async fn main() {
                 .await
                 .expect("rule history");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (26) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("layout migration") == 1 {
+            tx.batch_execute(layouts::MIGRATION)
+                .await
+                .expect("dashboard layouts");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -711,6 +719,7 @@ async fn main() {
         .route("/api/reports", get(management::reporting))
         .route("/api/reports/xlsx", get(scoped_export::download))
         .route("/api/dashboard", get(dashboard))
+        .route("/api/layouts", get(layouts::list).post(layouts::save))
         .route("/api/bulk", get(bulk_history).post(bulk))
         .route("/api/checks/{id}", get(detail))
         .route("/api/checks/{id}/series", get(series))

@@ -61,7 +61,7 @@ def candidate_recovery(folder, env, sql):
         result = {}
         for table in ("rustmon_migrations", "monitored_hosts", "host_config_history",
                       "checks", "samples", "host_inventory", "events", "local_admin",
-                      "notifications", "directory_sessions", "host_observations", "rule_history", *queues):
+                      "notifications", "directory_sessions", "host_observations", "rule_history", "dashboard_layouts", *queues):
             result[table] = sql(f"""SELECT count(*),md5(string_agg(payload, ',' ORDER BY payload))
                 FROM (SELECT to_jsonb(t)::text AS payload FROM public.{table} t) records""")
         return result
@@ -90,6 +90,20 @@ def candidate_recovery(folder, env, sql):
                 conn.request("POST", f"/api/checks/{check}/rule", json.dumps(rule), headers)
                 assert conn.getresponse().status == 204
             assert sql("SELECT count(*) FROM rule_history") != "0"
+        layout = dict(site="fixture", revision=0, order=[2, 0, 1, 3], wide=[2], reader="token/operator")
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            headers["Authorization"] = "Bearer " + admin
+            if setup:
+                conn.request("POST", "/api/layouts", json.dumps(layout), headers)
+                res = conn.getresponse()
+                assert res.status == 200 and json.load(res)["revision"] == 1
+            else:
+                conn.request("GET", "/api/layouts?site=fixture", headers=headers)
+                meta, = json.load(conn.getresponse())
+                assert meta["mine"] and meta["reader"] == layout["reader"] and meta["layout"] is None
+                conn.request("GET", f"/api/layouts?site=fixture&id={meta['id']}", headers=headers)
+                restored, = json.load(conn.getresponse())
+                assert restored["layout"] == {"order": layout["order"], "wide": layout["wide"]}
 
     launch(env, sql, account)
     sql("""INSERT INTO host_observations(host_id,revision,state,actor)

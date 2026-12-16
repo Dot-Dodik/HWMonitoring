@@ -124,6 +124,47 @@ async function test() {
     assert.equal(firstCard(),recent);
     assert.equal(overviewCalls,beforeVersions);
     console.log("PASS local layout restore, revision limit, stale tab and zero extra widget requests");
+    await $("layoutRefresh").onclick();
+    assert.equal($("layoutSave").disabled,false);
+    const confirmLayout = w.confirm;
+    w.confirm = () => true;
+    layoutButton("right-0").click();
+    $("layoutReader").value = "token/viewer";
+    await $("layoutSave").onclick();
+    assert.match($("layoutMessage").textContent,/Tersimpan di server/);
+    const layoutId = $("layoutList").value;
+    const readPath = "/api/layouts?site=&id=" + layoutId;
+    const asRole = (key,body) => fetch(url + readPath, {
+      headers:{"Content-Type":"application/json",Authorization:"Bearer " + key},
+      method:body?"POST":"GET",body:body?JSON.stringify(body):undefined
+    });
+    const shared = await asRole(process.env.VIEWER_TOKEN);
+    assert.equal(shared.status,200);
+    assert.match(shared.headers.get("cache-control"),/no-store/);
+    const [copy] = await shared.json();
+    assert.equal(copy.reader,null);
+    assert.equal(copy.mine,false);
+    assert.equal(copy.layout.order[0],1);
+    assert.equal((await asRole(process.env.OPERATOR_TOKEN)).status,404);
+    assert.equal((await fetch(url+readPath)).status,401);
+    const overwrite = {site:"",id:copy.id,revision:1,reader:null,...copy.layout};
+    assert.equal((await asRole(process.env.VIEWER_TOKEN,overwrite)).status,403);
+    await assert.rejects(w.api("layouts",{...overwrite,wide:[1,1]}),/400/);
+    await assert.rejects(w.api("layouts",{...overwrite,order:[1,1,2,3]}),/400/);
+    await assert.rejects(w.api("layouts",{...overwrite,site:"other"}),/berubah/);
+    layoutButton("reset").click();
+    assert.equal(firstCard(),recent);
+    await $("layoutLoad").onclick();
+    assert.equal(firstCard(),staleCard);
+    $("layoutReader").value = "";
+    await $("layoutSave").onclick();
+    assert.equal((await asRole(process.env.VIEWER_TOKEN)).status,404);
+    await assert.rejects(w.api("layouts",overwrite),/berubah/);
+    await assert.rejects(w.api("layouts",{...overwrite,id:null,revision:0}),/berubah/);
+    layoutButton("reset").click();
+    w.confirm = confirmLayout;
+    assert.equal(overviewCalls,beforeVersions);
+    console.log("PASS dashboard owner, reader, unrelated operator, stale revision and revoked export");
     switchSite("empty");
     await wait(() => $("dashMessage").textContent.includes("Tidak ada"));
     assert.equal($("dashData").hidden,true);

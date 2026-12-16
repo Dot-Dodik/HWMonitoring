@@ -727,7 +727,21 @@
         </div>
         <p id="dashMessage" role="status"></p>
         <div id="dashData" hidden>
-          <details><summary>Atur widget · per site di browser ini</summary><p>Seret kartu ke posisi tujuan atau gunakan tombol panah untuk mengubah urutan. Pulihkan hingga 10 revisi lokal. Pemulihan membuat revisi baru.</p><div id="widgetEdit" class="row"></div><small id="widgetStatus" role="status"></small></details>
+          <details><summary>Atur widget · per site</summary><p>Seret kartu ke posisi tujuan atau gunakan tombol panah untuk mengubah urutan. Pulihkan hingga 10 revisi lokal. Pemulihan membuat revisi baru.</p><div id="widgetEdit" class="row"></div><small id="widgetStatus" role="status"></small>
+            <fieldset id="layoutServer"><legend>Tata letak server</legend>
+              <div class="row">
+                <button id="layoutRefresh" type="button">Periksa server</button>
+                <select id="layoutList" aria-label="Tata letak tersedia" disabled></select>
+                <button id="layoutLoad" type="button" disabled>Salin ke browser</button>
+                <button id="layoutExport" type="button" disabled>Ekspor JSON</button>
+              </div>
+              <div class="admin-only">
+                <label>Pembaca tambahan <input id="layoutReader" maxlength="105" placeholder="ldap/nama atau token/viewer"></label>
+                <button id="layoutSave" type="button" disabled>Simpan tata letak ke server</button>
+                <p>Kosongkan pembaca lalu simpan untuk mencabut akses. Token satu peran berbagi identitas. Salinan yang sudah diunduh tetap ada.</p>
+              </div>
+              <small id="layoutMessage" role="status"></small>
+            </fieldset></details>
           <div class="metrics">
             <article>Laporan terkini<strong id="dashRecent"></strong>≤ 180 detik</article>
             <article>Terlambat<strong id="dashStale"></strong>&gt; 180 detik</article>
@@ -1396,6 +1410,88 @@
         (select(focus) || select("size-" + focus.split("-")[1])).focus();
       }
       render(false);
+      const server = $("layoutServer"), list = $("layoutList"), reader = $("layoutReader");
+      const message = $("layoutMessage"), save = $("layoutSave");
+      const read = $("layoutLoad"), download = $("layoutExport");
+      const admin = document.body.dataset.role === "admin";
+      const endpoint = "layouts?" + new URLSearchParams({site});
+      const context = {};
+      server.context = context;
+      server.disabled = false;
+      message.textContent = "Tata letak lokal tetap digunakan sampai Anda memilih salinan.";
+      list.replaceChildren();
+      list.disabled = read.disabled = download.disabled = save.disabled = true;
+      reader.value = "";
+      let own = null;
+      const active = () => widgetOwner === key && server.context === context;
+      async function run(action) {
+        if (!active() || server.disabled) return;
+        server.disabled = true;
+        message.textContent = "Memuat…";
+        try { await action(); }
+        catch(err) {
+          if (!active()) return;
+          message.textContent = err.message + " · Periksa server lagi. Salinan lokal tetap tersedia.";
+          save.disabled = read.disabled = download.disabled = true;
+        } finally { if (active()) server.disabled = false; }
+      }
+      async function refresh() {
+        const rows = await api(endpoint);
+        if (!active()) return;
+        own = rows.find(r=>r.mine);
+        reader.value = own?.reader || "";
+        list.replaceChildren(...rows.map(r=>new Option(r.owner+" · r"+r.revision,r.id)));
+        read.disabled = download.disabled = list.disabled = !rows.length;
+        save.disabled = !admin;
+        message.textContent = rows.length ? "Pilih tata letak yang akan disalin atau diekspor." : "Belum ada tata letak yang dapat dibaca.";
+      }
+      $("layoutRefresh").onclick = () => run(refresh);
+      save.onclick = () => run(async () => {
+        if (!admin || save.disabled) return;
+        const body = {site,order:[...order],wide:[...wide],reader:reader.value.trim() || null,
+          revision:own?.revision || 0,id:own?.id || null};
+        if (!confirm("Simpan posisi dan lebar kartu " + (site || "semua site") +
+            (own ? " menggantikan revisi " + own.revision : "") +
+            " dengan akses baca " + (body.reader || "privat") + "?")) {
+          message.textContent = "Penyimpanan dibatalkan.";
+          return;
+        }
+        const saved = await api("layouts",body);
+        if (!active()) return;
+        await refresh();
+        if (active()) message.textContent = "Tersimpan di server · r" + saved.revision;
+      });
+      function fetchLayout(exportFile) {
+        const id = list.value, before = committed;
+        if (!id) return;
+        return run(async () => {
+          const [row] = await api(endpoint + "&id=" + encodeURIComponent(id));
+          if (!active()) return;
+          if (!row || row.site !== site || !valid(row.layout)) throw Error("Tata letak tidak sesuai.");
+          if (exportFile) {
+            const data = JSON.stringify({site,revision:row.revision,layout:row.layout},null,2);
+            const url = URL.createObjectURL(new Blob([data],{type:"application/json"}));
+            const a = document.createElement("a");
+            a.download = "dashboard-" + row.id + "-r" + row.revision + ".json";
+            a.href = url;
+            a.click();
+            setTimeout(()=>URL.revokeObjectURL(url),10000);
+            message.textContent = "JSON tata letak diunduh.";
+            return;
+          }
+          if (committed !== before) throw Error("Tata letak lokal berubah selama pemuatan.");
+          if (!confirm("Gunakan tata letak " + row.owner + " r" + row.revision + " di browser ini?")) {
+            message.textContent = "Penyalinan dibatalkan.";
+            return;
+          }
+          order = [...row.layout.order];
+          wide = [...row.layout.wide];
+          render(true,"size-0");
+          if (active()) message.textContent = "Tata letak diterapkan · r" + row.revision;
+        });
+      }
+      read.onclick = () => fetchLayout(false);
+      download.onclick = () => fetchLayout(true);
     }
     function savedViews() {
       const key = "rustmon.views.v1/" + viewOwner;
