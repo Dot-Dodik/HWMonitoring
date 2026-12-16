@@ -2368,6 +2368,22 @@
         const health = x => x ? badge(x) : "—";
         openHostDialog(`<h2>Laporan · ${esc(site || "Semua site")}</h2>
           <small>${esc(new Date(data.generated).toLocaleString())} · ${data.total} host</small>
+          <details><summary>Excel · Status layanan dan kejadian</summary>
+          <form id="scopeBook" class="row">
+            <label>Site<select id="bookSite" required>
+              <option value="">Pilih site</option>
+              ${data.sites.map(s=>`<option>${esc(s.site)}</option>`).join("")}
+            </select></label>
+            <label>Host (opsional)<input id="bookHost" list="bookChoices" placeholder="Semua host di site"></label>
+            <datalist id="bookChoices"></datalist>
+            <label>Cakupan<select id="bookScope">
+              <option value="live_services">Status layanan terkini</option>
+              <option value="alerts">Riwayat kejadian · 24 jam</option>
+            </select></label>
+            <button class="green" id="downloadScope">Unduh XLSX</button>
+          </form>
+          <small id="bookHint"></small>
+          <p>Waktu UTC · maksimal 10.000 baris. Saran host dari halaman ini. Kosongkan host untuk seluruh site.</p></details>
           <h3>Kondisi site</h3>
           <div class="scroll"><table><thead><tr><th>Site</th><th>Status</th><th>Aktif</th><th>OK</th><th>WARN</th><th>CRIT</th><th>UNKNOWN</th></tr></thead>
           <tbody>${data.sites.map(s=>`<tr><td>${esc(s.site)}</td><td>${health(s.health)}</td><td>${s.enabled}/${s.hosts}</td><td>${s.ok}</td><td>${s.warn}</td><td>${s.crit}</td><td>${s.unknown}</td></tr>`).join("")}</tbody></table></div>
@@ -2377,6 +2393,44 @@
           <div class="row"><button id="reportPrev" ${page?"":"disabled"}>Sebelumnya</button><span>Halaman ${page+1}</span>
           <button id="reportNext" ${(page+1)*100>=data.total?"disabled":""}>Berikutnya</button>
           <button id="exportPage">CSV halaman ini</button><button class="green" id="exportCsv">Ekspor semua CSV</button></div>`);
+        const picker = $("bookSite"), target = $("bookHost"), scope = $("bookScope");
+        picker.value = site || (data.sites.length === 1 ? data.sites[0].site : "");
+        picker.onchange = () => {
+          target.value = "";
+          $("bookChoices").replaceChildren(...data.rows.filter(r=>r.site===picker.value)
+            .map(r=>new Option(r.host,r.host)));
+        };
+        scope.onchange = () => {
+          $("bookHint").textContent = scope.value === "alerts" ?
+            "Semua kejadian termasuk discovery dan perubahan ACK. Catatan bebas tidak disertakan." :
+            "Layanan aktif pada host enabled. Status terakhir dipisahkan dari penanda STALE dan VANISHED.";
+        };
+        picker.onchange();
+        scope.onchange();
+        $("scopeBook").onsubmit = async e => {
+          e.preventDefault();
+          const button = $("downloadScope");
+          if (!picker.value || button.disabled) return;
+          const kind = scope.value;
+          const query = new URLSearchParams({site:picker.value,scope:kind});
+          if (target.value.trim()) query.set("host",target.value.trim());
+          const controls = [button,picker,target,scope];
+          controls.forEach(c=>c.disabled=true);
+          $("hostError").textContent = "";
+          try {
+            const blob = await api("reports/xlsx?" + query, null, true);
+            if (!button.isConnected || !$("modal").open) return;
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(blob);
+            link.download = "hwmonitoring-" + kind + ".xlsx";
+            link.click();
+            setTimeout(()=>URL.revokeObjectURL(link.href),10000);
+          } catch(err) {
+            if (button.isConnected) $("hostError").textContent =
+              err.message === "API error 413" ? "Lebih dari 10.000 baris. Pilih satu host atau cakupan lain." :
+              err.message === "API error 404" ? "Tidak ada data untuk pilihan ini." : err.message;
+          } finally { controls.forEach(c=>c.disabled=false); }
+        };
         $("reportPrev").onclick=()=>reports(page-1,site);
         $("reportNext").onclick=()=>reports(page+1,site);
         $("exportPage").onclick = () => saveCsv(data.rows.map(r => ({...r,generated:data.generated,page:page+1})),
