@@ -95,8 +95,9 @@ fn parse(data: &str, host: &str, now: u64) -> Option<Value> {
         } else {
             reading(perf).unwrap_or((status as f64, "state"))
         };
+        let state = ["OK", "WARN", "CRIT", "UNKNOWN"][status];
         rows.push(serde_json::json!({
-            "name": name, "state": ["OK", "WARN", "CRIT", "UNKNOWN"][status],
+            "name": name, "state": state,
             "reading": value, "unit": unit, "perf": perf,
             "summary": summary.chars().take(2048).collect::<String>()
         }));
@@ -172,11 +173,10 @@ pub async fn accept_all(
     )
     UPDATE checks SET decision='active' WHERE id IN (SELECT id FROM eligible)
     AND (SELECT count(*) FROM eligible)=cardinality($3)";
-    let n = a
-        .db
-        .execute(sql, &[&id, &request.revision, &ids, &seen])
-        .await
-        .map_err(db_err)?;
+    let n =
+        a.db.execute(sql, &[&id, &request.revision, &ids, &seen])
+            .await
+            .map_err(db_err)?;
     if n == 0 {
         return Err(Code::CONFLICT);
     }
