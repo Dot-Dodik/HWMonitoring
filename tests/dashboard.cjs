@@ -97,9 +97,30 @@ async function test() {
   $("status").value = "WARN";
   $("status").onchange();
   await wait(() => $("problems").getAttribute("aria-pressed") === "false" && $("rows").children.length === 1);
-  $("rows").querySelector("button").click();
+  const exportRow = $("rows").querySelector("[data-export]");
+  const exportId = exportRow.closest("tr").dataset.i;
+  exportRow.click();
   await wait(() => $("modal").open);
+  assert.equal(w.document.activeElement, $("xlsxDays"));
   assert.ok($("content").textContent.includes("Memory"));
+  const windows = ["s300","s900","s1800","s3600","s18000","s43200","1","7",
+    "30","90","180","365","730","1460","1825"];
+  assert.deepEqual(Array.from($("xlsxDays").options, option => option.value), windows);
+  assert.equal($("period").value, "");
+  assert.equal($("xlsxDays").value, "1");
+  for (const value of windows) {
+    $("period").value = value;
+    await $("period").onchange();
+    assert.equal($("xlsxDays").value, value);
+    assert.equal($("scheduled").disabled, !["1","30","365","1825"].includes(value));
+    assert.ok($("trendPanel").querySelector("circle"), value);
+  }
+  for (const query of ["seconds=301", "days=1&seconds=300", "days=2147483647"]) {
+    const res = await fetch(url + "/api/checks/" + exportId + "/series?" + query,
+      {headers: {Authorization:"Bearer " + process.env.ADMIN_TOKEN}});
+    assert.equal(res.status, 400);
+  }
+  console.log("PASS contextual export, 15 graph windows and rejected ambiguous periods");
   const gap = w.chart([1,null,3].map((value,i) => ({
     ts: new Date(i*300000).toISOString(), value
   })), "%", 300);
