@@ -56,6 +56,8 @@ class Evidence(unittest.TestCase):
 
     def test_rejections(self):
         for index, changes in [(0, dict(mode="smoke")), (5, dict(number=4)),
+                               (8, dict(p95_ms=True)), (9, dict(database_bytes=float("inf"))),
+                               (-2, dict(elapsed=86402, utc=stamp(86402))),
                                (10, dict(elapsed=0)), (50, dict(accepted=1)),
                                (-1, dict(seconds=86399)), (-1, dict(event="start"))]:
             original = self.rows[index]
