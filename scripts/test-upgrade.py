@@ -537,6 +537,38 @@ def custom_agent_lab():
         current = {c["name"]: c for c in api(path)["services"]}
         assert current["Health_Storage (SSD)"]["lifecycle"] == "vanished"
         assert current["Health_Battery"]["decision"] == "ignored"
+        # A returning service must retain its identity and decision on both rescans.
+        listener.payload = payload
+        original_ids = {c["name"]: c["id"] for c in checks}
+        for _ in range(2):
+            api(path + "/poll", {}, 204)
+            restored = api(path)["services"]
+            assert len(restored) == len(original_ids)
+            assert {c["name"]: c["id"] for c in restored} == original_ids
+            for c in restored:
+                assert c["misses"] == 0
+                assert c["lifecycle"] == ("ignored" if c["id"] == battery["id"] else "active")
+        assert api("dashboard?site=fixture")["matches"] == 2
+
+        # Two editors start with the same pair. Roll back the entire group on conflict.
+        targets = ["checks/" + str(c["id"]) for c in pending]
+        def revisions():
+            return [api(t)["check"]["rule_revision"] for t in targets]
+
+        base = revisions()
+        changes = [dict(id=c["id"], rule=dict(unit=c["unit"], revision=r, warn=70, crit=90))
+                   for c, r in zip(pending, base)]
+        group = targets[0] + "/rule"
+        invalid = dict(changes[1], rule=dict(changes[1]["rule"], crit=70))
+        api(group, dict(changes=[changes[0], invalid]), 400)
+        assert revisions() == base
+        api(targets[1] + "/rule", changes[1]["rule"], 204)
+        api(group, dict(changes=changes), 409)
+        assert revisions() == [base[0], base[1] + 1]
+        changes[1]["rule"]["revision"] += 1
+        api(group, dict(changes=changes), 204)
+        assert revisions() == [base[0] + 1, base[1] + 2]
+        print("PASS repeated discovery recovery and two-editor atomic rule activation")
         print("PASS cmkagent-rust add, rescan, guarded Accept All, ignored checks and vanished services")
 
     with socketserver.TCPServer((LOCAL, 0), Agent) as listener:
