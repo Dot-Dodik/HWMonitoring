@@ -725,6 +725,7 @@
         </div>
         <p id="dashMessage" role="status"></p>
         <div id="dashData" hidden>
+          <details><summary>Atur widget · browser ini</summary><div id="widgetEdit" class="row"></div></details>
           <div class="metrics">
             <article>Laporan terkini<strong id="dashRecent"></strong>≤ 180 detik</article>
             <article>Terlambat<strong id="dashStale"></strong>&gt; 180 detik</article>
@@ -1262,6 +1263,45 @@
       refresh();
     };
     let viewOwner = "";
+    let widgetOwner;
+    function arrangeWidgets() {
+      if (widgetOwner === viewOwner) return;
+      widgetOwner = viewOwner;
+      const key = "hw.widgets.v1/" + viewOwner;
+      const grid = $("dashData").querySelector(".metrics");
+      const cards = ["dashRecent","dashStale","dashPending","dashProblems"].map(id => $(id).closest("article,button"));
+      const names = ["Terkini","Terlambat","Tanpa layanan","Masalah"];
+      let order = [0,1,2,3], wide = [];
+      try {
+        const saved = JSON.parse(localStorage.getItem(key));
+        if (saved && Array.isArray(saved.order) && saved.order.every(Number.isInteger) &&
+            [...saved.order].sort().join() === "0,1,2,3" && Array.isArray(saved.wide)) {
+          order = saved.order;
+          wide = order.filter(i => saved.wide.includes(i));
+        }
+      } catch {}
+      function render(save) {
+        const editor = $("widgetEdit");
+        editor.textContent = "";
+        function action(label, change) {
+          const b = document.createElement("button");
+          b.textContent = label;
+          b.onclick = () => { change(); render(true); };
+          editor.append(b);
+        }
+        order.forEach((i,n) => {
+          grid.append(cards[i]);
+          cards[i].style.gridColumn = wide.includes(i) ? "1 / -1" : "";
+          if (n) action("← " + names[i], () => { [order[n-1],order[n]] = [i,order[n-1]]; });
+          action(names[i] + (wide.includes(i) ? " · ringkas" : " · lebar"),
+            () => { wide = wide.includes(i) ? wide.filter(x => x !== i) : wide.concat(i); });
+        });
+        action("Reset", () => { order = [0,1,2,3]; wide = []; });
+        if (save) try { localStorage.setItem(key,JSON.stringify({order,wide})); }
+        catch { editor.append(" Penyimpanan lokal gagal."); }
+      }
+      render(false);
+    }
     function savedViews() {
       const key = "rustmon.views.v1/" + viewOwner;
       openHostDialog('<h2>Tampilan tersimpan</h2>' +
@@ -1352,7 +1392,9 @@
             }),
         );
         if (ticket !== seq) return;
+        if (viewOwner !== JSON.stringify([r.actor,r.role])) drafts.clear();
         viewOwner = JSON.stringify([r.actor, r.role]);
+        arrangeWidgets();
         const fields = nocMode ? ["site","host","stale","total","crit","warn","unknowns","service","state","device_class","hardware_critical","hardware_warning"] :
           ["site","host","service","state","value","unit","seen"];
         const filename = "hwmonitoring-" + (nocMode ? "noc" : "services") + "-" + (page+1) + ".csv";
@@ -1454,6 +1496,25 @@
       if (c.unit === "state") return esc(c.state || "UNKNOWN");
       return c.value == null ? "—" : c.value.toFixed(1) + " " + esc(c.unit || "%");
     }
+    function trend(points, unit, interval = 0) {
+      const panel = $("trendPanel");
+      const mid = Math.floor(points.length / 2);
+      function draw(mode) {
+        const slices = [points.slice(0,mid), points.slice(-mid)];
+        const mean = rows => {
+          const values = rows.map(p => p.value).filter(Number.isFinite);
+          return values.length ? measurement({unit,value:values.reduce((a,b)=>a+b,0)/values.length}) : "—";
+        };
+        panel.innerHTML = (mid >= 2 ? '<div class="row">' +
+          ["Semua","Awal","Terbaru"].map((label,i) => '<button type="button" data-zoom="' + i +
+          '" aria-pressed="' + (mode === i) + '">' + label + '</button>').join("") +
+          '</div><small>Rerata ' + mid + ' titik awal → akhir (tanpa celah) · ' +
+          mean(slices[0]) + ' → ' + mean(slices[1]) + '</small>' : "") +
+          chart(mode ? slices[mode-1] : points,unit,interval);
+        for (const b of panel.querySelectorAll("[data-zoom]")) b.onclick = () => draw(Number(b.dataset.zoom));
+      }
+      draw(0);
+    }
     function chart(points, unit, interval = 0) {
       const valid = points.filter(p => Number.isFinite(p.value));
       if (!valid.length) return "<p>Belum ada sampel.</p>";
@@ -1508,6 +1569,21 @@
         });
       } catch(e) { $("inbox").textContent = "Notifikasi tidak tersedia"; }
     }
+    const drafts = new Map();
+    function renderDrafts() {
+      const root = $("ruleQueue");
+      if (!root) return;
+      root.innerHTML = Array.from(drafts, ([id,d]) =>
+        '<p>' + esc(d.label) + ' · r' + d.rule.revision + ' · ' + esc(d.old) + ' → ' +
+        esc(d.rule.warn === null ? "Agen" : d.rule.warn + " / " + d.rule.crit) +
+        ' <button data-drop="' + id + '">Batalkan</button></p>').join("");
+      for (const b of root.querySelectorAll("button")) b.onclick = () => {
+        drafts.delete(Number(b.dataset.drop));
+        renderDrafts();
+      };
+      $("activateRules").hidden = !drafts.size;
+      $("activateRules").textContent = "Activate Changes (" + drafts.size + ")";
+    }
     function ruleForm(c) {
       const match = c.rule_unit === c.unit;
       return '<details class="admin-only"><summary>Aturan ambang · ' + (match ? 'Kustom' : 'Dari agen') +
@@ -1516,7 +1592,8 @@
         '<input required type="number" step="any" id="warn" value="' + (match ? c.rule_warn : '') +
         '"></label><label>CRIT ' + esc(c.unit) + '<input required type="number" step="any" id="crit" value="' +
         (match ? c.rule_crit : '') + '"></label><button class="green">Simpan</button>' +
-        '<button id="resetRule" type="button">Gunakan agen</button></form></details>';
+        '<button id="resetRule" type="button">Gunakan agen</button><button id="stageRule" type="button">Tambah draf</button></form>' +
+        '<p>Draf ambang sementara · WARN / CRIT · per layanan · hilang saat muat ulang</p><div id="ruleQueue"></div><button id="activateRules" hidden></button></details>';
     }
     function slaReport(s) {
       if (!s) return "";
@@ -1584,7 +1661,7 @@
           slaReport(d.sla) +
           '<label>Grafik <select id="period"><option value="">Terbaru</option>' +
           reportOptions() + '</select></label>' +
-          '<div id="trendPanel" aria-live="polite">' + chart(d.history || [], c.unit || "%") + '</div>' +
+          '<div id="trendPanel" aria-live="polite"></div>' +
           '<p class="row"><select id="xlsxDays" aria-label="Rentang ekspor">' +
           reportOptions() +
           '</select><button class="green" id="xlsx">Unduh XLSX</button><button id="scheduled">Hasil terjadwal</button></p>' +
@@ -1620,6 +1697,7 @@
         }
         if (!$("modal").open) $("modal").showModal();
         const period = $("period"), panel = $("trendPanel");
+        trend(d.history || [], c.unit || "%");
         const range = $("xlsxDays"), scheduled = $("scheduled");
         period.value = "";
         range.onchange = () => {
@@ -1632,7 +1710,7 @@
         period.onchange = async () => {
           const ticket = ++version;
           if (!period.value) {
-            panel.innerHTML = chart(d.history || [], c.unit || "%");
+            trend(d.history || [], c.unit || "%");
             return;
           }
           range.value = period.value;
@@ -1640,7 +1718,7 @@
           panel.textContent = "Memuat grafik…";
           try {
             const series = await api(path + "/series?" + reportQuery(period.value));
-            if (ticket === version) panel.innerHTML = chart(series.points, series.unit, series.seconds);
+            if (ticket === version) trend(series.points, series.unit, series.seconds);
           } catch (error) {
             if (ticket === version) panel.textContent = error.message === "API error 404"
               ? "Belum ada sampel untuk rentang ini." : error.message;
@@ -1662,17 +1740,41 @@
               err.message === "API error 404" ? "Belum ada hasil untuk rentang ini." : err.message;
           } finally { button.disabled = false; }
         };
-        async function updateRule(reset) {
+        async function updateRule(reset, stage = false) {
           try {
             const warn = reset ? null : Number($("warn").value);
             const crit = reset ? null : Number($("crit").value);
             if (!reset && (warn === crit || !Number.isFinite(warn) || !Number.isFinite(crit)))
               throw Error("Masukkan dua angka ambang berbeda.");
-            await api(path + "/rule", {warn, crit, unit: c.unit, revision: c.rule_revision});
+            const rule = {warn, crit, unit: c.unit, revision: c.rule_revision};
+            if (stage) {
+              if (!drafts.has(Number(id)) && drafts.size >= 50) throw Error("Maksimal 50 draf.");
+              drafts.set(Number(id), {rule, label: [c.site,c.host,c.service,c.unit].join(" / "),
+                old: c.rule_unit === c.unit ? c.rule_warn + " / " + c.rule_crit : "Agen"});
+              renderDrafts();
+              return;
+            }
+            await api(path + "/rule", rule);
+            drafts.delete(Number(id));
             $("modal").close();
             await detail(id);
           } catch(e) { $("err").textContent = e.message; }
         }
+        renderDrafts();
+        $("stageRule").onclick = () => { if ($("rule").reportValidity()) updateRule(false,true); };
+        $("activateRules").onclick = async e => {
+          const batch = [...drafts];
+          if (!batch.length) return;
+          const button = e.currentTarget;
+          button.disabled = true;
+          try {
+            await api("checks/" + batch[0][0] + "/rule", {changes: batch.map(([id,d]) => ({id,rule:d.rule}))});
+            for (const [key,d] of batch) if (drafts.get(key) === d) drafts.delete(key);
+            if (button.isConnected && $("modal").open) { $("modal").close(); await detail(id); }
+          } catch (err) {
+            if (button.isConnected) $("err").textContent = err.message + " · Periksa kembali revisi semua draf.";
+          } finally { button.disabled = false; }
+        };
         $("rule").onsubmit = e => { e.preventDefault(); updateRule(false); };
         $("resetRule").onclick = () => updateRule(true);
         async function save(note) {
@@ -1884,6 +1986,7 @@
       }
     };
     $("logout").onclick = async () => {
+      drafts.clear();
       try {
         if (token.startsWith("s.")) await api("logout", {});
       } catch {
@@ -2182,9 +2285,12 @@
           <tbody>${data.rows.map(r=>`<tr><td>${esc(r.site)} / ${esc(r.host)}</td><td>${r.health?health(r.health):esc(r.status)}</td><td>${esc(r.mode)}</td><td>${r.active}</td><td>${r.samples}</td><td>${r.ok_pct==null?"—":r.ok_pct+"%"}</td></tr>`).join("")}</tbody></table></div>
           <div class="row"><button id="reportPrev" ${page?"":"disabled"}>Sebelumnya</button><span>Halaman ${page+1}</span>
           <button id="reportNext" ${(page+1)*100>=data.total?"disabled":""}>Berikutnya</button>
-          <button class="green" id="exportCsv">Ekspor semua CSV</button></div>`);
+          <button id="exportPage">CSV halaman ini</button><button class="green" id="exportCsv">Ekspor semua CSV</button></div>`);
         $("reportPrev").onclick=()=>reports(page-1,site);
         $("reportNext").onclick=()=>reports(page+1,site);
+        $("exportPage").onclick = () => saveCsv(data.rows.map(r => ({...r,generated:data.generated,page:page+1})),
+          ["generated","page","site","host","status","health","mode","active","pending","ignored","samples","ok_pct"],
+          "inventory-page-" + (page+1) + ".csv");
         $("exportCsv").onclick=async e=>{
           const button=e.currentTarget;
           button.disabled=true;
@@ -2328,7 +2434,22 @@
             '</small></p>').join("") + '</details>').join("") +
         (services.length ? "" : "<p>Belum ada data layanan.</p>") + "</details>";
     }
-    async function discover(id, edit = false) {
+    function discoveryDiff(before, after) {
+      if (!before) return "";
+      const old = new Map(before.map(s => [s.id,s]));
+      const changes = [];
+      const label = s => s.lifecycle + " · " + s.state + (s.misses === 1 ? " · 1 miss" : "");
+      for (const s of after) {
+        const prev = old.get(s.id);
+        old.delete(s.id);
+        if (!prev || label(prev) !== label(s))
+          changes.push(s.name + " · " + (prev ? label(prev) : "—") + " → " + label(s));
+      }
+      for (const s of old.values()) changes.push(s.name + " · tidak tercantum");
+      return '<details open id="scanDiff"><summary>Rescan · perubahan status (' + changes.length +
+        ')</summary>' + changes.map(x => "<div>" + esc(x) + "</div>").join("") + "</details>";
+    }
+    async function discover(id, edit = false, before = null) {
       const path = "hosts/" + id;
       try {
         const { host: h, services, inventory, cmkagent } = await api(path);
@@ -2338,15 +2459,15 @@
         openHostDialog(`<small>Service discovery · ${esc(h.site)} · ${h.mode} · ${h.status}</small><h2>${esc(h.host)}</h2>
  ${["admin","operator"].includes(document.body.dataset.role) ? '<button id="bookOpen">Cardbook</button>' : ""}
  <p>Last report · ${h.last_seen ? new Date(h.last_seen).toLocaleString() : "Belum ada laporan"}</p>
- ${inventoryTree(h, services, inventory)}
+ ${discoveryDiff(before, services)}\n ${inventoryTree(h, services, inventory)}
  <div class="row"><button id="reloadHost">Refresh</button><button id="editHost">Edit host</button><button id="configHistory" class="admin-only">Riwayat konfigurasi</button>${active && h.mode !== "push" ? '<button id="poll" class="green">Rescan</button>' : ""}</div>
  ${active && document.body.dataset.role === "admin" && pending.length ?
    '<button id="acceptAll" class="green">Accept All (' + pending.length + ')</button>' : ""}
  ${cmkagent ? "<p>cmkagent-rust · Hanya local checks pilihan agen. Accept All mengaktifkan layanan baru yang terdeteksi. Layanan yang diabaikan tetap diabaikan.</p>" : ""}
  ${active && !cmkagent ? '<details class="admin-only"><summary>Agent Bakery · Linux / Windows</summary><p>Unduh profil JSON tanpa token. Nama plugin dipisahkan koma.</p><form id="bake"><label>Interval push (detik)<input type="number" required min="5" max="120" id="bakeInterval" value="60"></label><label>Plugin lokal<input id="bakePlugins" placeholder="queue, orders"></label><button class="green">Unduh profil</button></form></details>' : ""}
  <p class="muted">${active ? "Service tambahan memerlukan persetujuan. Vanished berarti tidak muncul dalam dua laporan lengkap." : "Aktifkan host untuk mengelola service."}</p>
- <div class="scroll"><table><thead><tr><th>Service</th><th>Discovery</th><th>Last value</th><th>Action</th></tr></thead>
- <tbody id="inventory">${services.map((s, i) => `<tr><td>${esc(s.name)}</td><td>${s.lifecycle}</td><td>${measurement(s)}</td><td>${active && s.decision !== "active" && !s.misses ? '<button data-i="' + i + '" data-choice="active" class="chip active">Accept</button> ' : ""}${active && s.decision !== "ignored" ? '<button data-i="' + i + '" data-choice="ignored" class="chip">Ignore</button>' : ""}</td></tr>`).join("")}</tbody></table></div>${services.length ? "" : "<p>Menunggu laporan agen.</p>"}`);
+ <div class="scroll"><table><thead><tr><th>Service</th><th>Discovery</th><th>Last value</th><th>Status · waktu lokal</th><th>Action</th></tr></thead>
+ <tbody id="inventory">${services.map((s, i) => `<tr><td>${esc(s.name)}</td><td>${s.lifecycle}</td><td>${measurement(s)}</td><td>${esc(s.state)} · ${s.seen ? esc(new Date(s.seen).toLocaleString()) : "—"}</td><td>${active && s.decision !== "active" && !s.misses ? '<button data-i="' + i + '" data-choice="active" class="chip active">Accept</button> ' : ""}${active && s.decision !== "ignored" ? '<button data-i="' + i + '" data-choice="ignored" class="chip">Ignore</button>' : ""}</td></tr>`).join("")}</tbody></table></div>${services.length ? "" : "<p>Menunggu laporan agen.</p>"}`);
         if ($("bookOpen")) $("bookOpen").onclick = () => cardbook(id,h.host);
         if ($("bake")) $("bake").onsubmit = async e => {
           e.preventDefault();
@@ -2403,7 +2524,7 @@
           try {
             await api(url, body);
             await hosts();
-            if ($("modal").open && b.isConnected) await discover(id);
+            if ($("modal").open && b.isConnected) await discover(id, false, b.id === "poll" ? services : null);
           } catch (e) {
             b.disabled = false;
             hostError(e);
