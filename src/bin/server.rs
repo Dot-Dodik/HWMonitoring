@@ -424,6 +424,18 @@ async fn main() {
             .await
             .expect("cmkagent service output");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (23) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("admin migration") == 1 {
+            tx.batch_execute(
+                "CREATE TABLE local_admin (
+                    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+                    salt bytea NOT NULL CHECK (octet_length(salt) = 16),
+                    verifier bytea NOT NULL CHECK (octet_length(verifier) = 32)
+                )",
+            )
+            .await
+            .expect("local admin");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -540,6 +552,10 @@ async fn main() {
             identity::guard,
         ))
         .route("/api/login", post(identity::login))
+        .route(
+            "/api/local-admin",
+            get(identity::local_status).post(identity::local_login),
+        )
         .route(
             "/",
             get(|| async { Html(include_str!("../../web/index.html")) }),
