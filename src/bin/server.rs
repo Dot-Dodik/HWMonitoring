@@ -199,31 +199,20 @@ async fn dashboard(
     data["role"] = Value::from(role);
     Ok(Json(data))
 }
-#[derive(Deserialize)]
-struct SeriesPeriod {
-    days: i32,
-}
-
 async fn series(
     State(a): Shared,
     Extension(user): Extension<User>,
     Path(id): Path<i64>,
-    Query(period): Query<SeriesPeriod>,
+    Query(period): Query<export::Period>,
 ) -> Result<Json<Value>> {
     user.require(Role::Viewer)?;
-    let days = period.days;
-    let seconds: i32 = match days {
-        1 => 300,
-        30 => 3600,
-        365 | 1825 => 86400,
-        _ => return Err(Code::BAD_REQUEST),
-    };
+    let (span, seconds) = period.window()?;
     static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let _permit = READERS.try_acquire().map_err(|_| Code::TOO_MANY_REQUESTS)?;
     let sql = include_str!("../export.sql");
     let db = &a.db;
     let rows = db
-        .query(sql, &[&id, &days, &seconds])
+        .query(sql, &[&id, &span, &seconds])
         .await
         .map_err(db_err)?;
     let first = rows.first().ok_or(Code::NOT_FOUND)?;
