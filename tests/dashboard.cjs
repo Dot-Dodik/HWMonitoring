@@ -442,6 +442,7 @@ async function test() {
   console.log("PASS DOM host management and service discovery");
   if (process.env.GITHUB_ACTIONS === "true" && process.env.TEST_PULL === "1") {
     await fleetWalk(url, dom.window, $, wait);
+    await localAdminFixture();
   }
   dom.window.close();
   browserLayouts();
@@ -520,6 +521,8 @@ function browserLayouts() {
       if (!ok) throw Error(reason);
     };
     try {
+      const login = el("login").getBoundingClientRect();
+      check(login.width > 0 && login.left >= 0 && login.right <= win.innerWidth, "login bounds");
       el("login").hidden = true;
       el("panel").hidden = false;
       doc.body.dataset.role = "viewer";
@@ -563,4 +566,62 @@ function browserLayouts() {
   } finally {
     fs.rmSync(dir, {recursive:true, force:true, maxRetries:3});
   }
+}
+
+// Only run on the disposable GitHub Actions Compose database.
+async function localAdminFixture() {
+  const url = "http://127.0.0.1:8080";
+  const admin = process.env.ADMIN_TOKEN;
+  const password = require("node:crypto").randomBytes(32).toString("hex");
+  const post = (body, key) => fetch(url + "/api/local-admin", {
+    method:"POST", headers:{"Content-Type":"application/json", ...(key ? {Authorization:"Bearer " + key} : {})},
+    body: JSON.stringify(body)
+  });
+  const login = {username:"hwadmin", password};
+  const setup = {...login, confirmation:password};
+  assert.equal((await post(login)).status, 401);
+  assert.equal((await post(setup)).status, 401);
+  assert.equal((await post(setup, process.env.VIEWER_TOKEN)).status, 401);
+  assert.equal((await post({...setup,confirmation:"different"}, admin)).status, 400);
+  assert.equal((await post({...setup,password:"short",confirmation:"short"}, admin)).status, 400);
+  const source = await (await fetch(url)).text();
+  for (const first of [true, false]) {
+    const browser = new JSDOM(source, {
+      url, runScripts:"dangerously",
+      beforeParse(w) { w.fetch = (path, opts) => fetch(url + path, opts); }
+    });
+    try {
+      const win = browser.window, el = id => win.document.getElementById(id);
+      const until = async predicate => {
+        for (let i=0; i<180; ++i) {
+          if (predicate()) return;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        throw Error("local login timeout " + el("localError").textContent + el("error").textContent);
+      };
+      await until(() => !el("localForm").hidden);
+      assert.equal(el("localName").value, "hwadmin");
+      assert.equal(el("setupKey").required, first);
+      assert.equal(el("repeatPassword").disabled, !first);
+      el("localPassword").value = password;
+      if (first) {
+        el("setupKey").value = admin;
+        el("repeatPassword").value = "incorrect";
+        el("localForm").requestSubmit();
+        assert.match(el("localError").textContent, /belum sama/);
+        el("repeatPassword").value = password;
+      }
+      el("localForm").requestSubmit();
+      await until(() => !el("panel").hidden && !el("hostMatrix").hidden && el("matrixRows").rows.length);
+      assert.match(el("role").textContent, /ADMIN.*hwadmin/);
+      for (const id of ["setupKey","localPassword","repeatPassword"]) assert.equal(el(id).value, "");
+      await win.api("logout", {});
+      await assert.rejects(win.api("audit"), /Token tidak valid/);
+    } finally { browser.window.close(); }
+    if (first) {
+      assert.equal((await post(setup, admin)).status, 409);
+      assert.equal((await post({...login,password:"wrong"})).status, 401);
+    }
+  }
+  console.log("PASS hwadmin first-use, confirmation, no reactivation, All Hosts, login and logout");
 }
