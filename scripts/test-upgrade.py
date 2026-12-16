@@ -560,9 +560,20 @@ def custom_agent_lab():
                    for c, r in zip(pending, base)]
         group = targets[0] + "/rule"
         invalid = dict(changes[1], rule=dict(changes[1]["rule"], crit=70))
+        api(group, dict(preview=[changes[0], invalid]), 400)
+        api(group, dict(preview=changes, changes=changes), 422)
+        snapshot = [api(t)["check"] for t in targets]
+        impact = api(group, dict(preview=changes))
+        assert len(impact) == 2 and all(r["pending"] == "OK" for r in impact), impact
+        assert {r["current"] for r in impact} == {"OK", "CRIT"}
+        inverted = [dict(c, rule=dict(c["rule"], warn=12, crit=5)) for c in changes]
+        assert {r["service"]: r["pending"] for r in api(group, dict(preview=inverted))} == {
+            "Info_CPU": "WARN", "Health_Storage (SSD)": "CRIT"}
+        assert [api(t)["check"] for t in targets] == snapshot
         api(group, dict(changes=[changes[0], invalid]), 400)
         assert revisions() == base
         api(targets[1] + "/rule", changes[1]["rule"], 204)
+        api(group, dict(preview=changes), 409)
         api(group, dict(changes=changes), 409)
         assert revisions() == [base[0], base[1] + 1]
         changes[1]["rule"]["revision"] += 1
