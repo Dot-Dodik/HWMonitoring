@@ -2378,6 +2378,7 @@
             <datalist id="bookChoices"></datalist>
             <label>Cakupan<select id="bookScope">
               <option value="live_services">Status layanan terkini</option>
+              <option value="host_sla">SLA host · 24 jam</option>
               <option value="service_sla">SLA layanan · 24 jam</option>
               <option value="rrd_matrix">Matriks dan grafik · 24 jam</option>
               <option value="alerts">Riwayat kejadian · 24 jam</option>
@@ -2438,6 +2439,7 @@
         scope.onchange = () => {
           $("bookHint").textContent = scope.value === "rrd_matrix" ?
             "Rerata per 5 menit. Sel kosong menandakan tidak ada sampel." :
+            scope.value === "host_sla" ? "Maksimal 500 host. Hanya observasi host eksplisit, berlaku hingga 180 detik. DOWN dan UNREACHABLE mengurangi ketersediaan. Tanpa cakupan, persentase kosong." :
             scope.value === "service_sla" ? "Maksimal 500 layanan aktif. Ketersediaan kosong bila cakupan nol." :
             scope.value === "alerts" ?
             "Semua kejadian termasuk discovery dan perubahan ACK. Catatan bebas tidak disertakan." :
