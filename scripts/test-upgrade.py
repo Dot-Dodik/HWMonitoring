@@ -465,6 +465,7 @@ def scoped_workbooks(port, admin, sql):
     sql(f"""INSERT INTO events(check_id,state,note)
         SELECT {check},'WARN','overflow fixture' FROM generate_series(1,10001)""")
     download(history, 413)
+    download("scope=full&site=fixture&host=node-1", 413)
     sql(f"DELETE FROM events WHERE check_id={check} AND note LIKE '% fixture'")
     print("PASS scoped service and event XLSX, UTC window, note exclusion, host filter and overflow")
 
@@ -521,6 +522,43 @@ def comparison_workbooks(port, admin, sql):
         chart = ElementTree.fromstring(book.read("xl/charts/chart1.xml"))
         assert len(chart.findall(".//{*}ser")) == 2
         assert chart.find(".//{*}dispBlanksAs").get("val") == "gap"
+    # A full report uses one transaction timestamp across all sheets.
+    for series in (None, names):
+        with fetch("full", series) as book:
+            assert book.testzip() is None
+            manifest = ElementTree.fromstring(book.read("xl/workbook.xml"))
+            titles = [node.get("name") for node in manifest.findall(".//{*}sheet")]
+            expected = ["Ringkasan", "Status layanan", "SLA host 24 jam",
+                        "SLA layanan 24 jam", "Kejadian 24 jam"]
+            assert titles == expected + (["Matriks", "Grafik"] if series else []), titles
+
+            def sheet_rows(index):
+                root = ElementTree.fromstring(book.read(f"xl/worksheets/sheet{index}.xml"))
+                assert not root.findall(".//{*}f")
+                return root.findall(".//{*}row")
+
+            summary = sheet_rows(1)
+            end = summary[2].findall(".//{*}t")[1].text
+            assert summary[0].findall(".//{*}t")[1].text == "compare"
+            assert summary[1].findall(".//{*}t")[1].text == "probe"
+            assert len(sheet_rows(2)) == len(sheet_rows(4)) == 4
+            assert int(summary[4].findtext(".//{*}v")) == len(sheet_rows(2)) - 1
+            assert int(summary[5].findtext(".//{*}v")) == len(sheet_rows(5)) - 1
+            assert sheet_rows(3)[1].findall(".//{*}t")[2].text == end
+            assert all(row.findall(".//{*}t")[3].text == end for row in sheet_rows(4)[1:])
+            assert int(summary[6].findtext(".//{*}v")) == len(series or [])
+            if series:
+                assert len(sheet_rows(6)) == 289
+                chart = ElementTree.fromstring(book.read("xl/charts/chart1.xml"))
+                refs = [n.text for n in chart.findall(".//{*}f")]
+                assert any("Matriks" in ref and "$C$289" in ref for ref in refs), refs
+            else:
+                assert "xl/charts/chart1.xml" not in book.namelist()
+    fetch("full", names, 400, host=None)
+    fetch("full", names, 404, host="missing")
+    fetch("full", ["Loss A", "Delay"], 400)
+    fetch("full", ["Loss A", "missing"], 404)
+    print("PASS full XLSX snapshot, counts, aligned cutoffs, optional matrix and chart references")
     fetch("rrd_matrix", names, 400, host=None)
     fetch("rrd_matrix", ["Loss A", "Loss A"], 400)
     fetch("rrd_matrix", ["Loss A", "Delay"], 400)
