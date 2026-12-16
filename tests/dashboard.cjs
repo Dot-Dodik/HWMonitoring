@@ -221,6 +221,20 @@ async function test() {
     assert.equal(res.status, 400);
   }
   console.log("PASS contextual export, 15 graph windows and rejected ambiguous periods");
+  $("period").value = "s300";
+  $("comparePeriod").checked = true;
+  await $("comparePeriod").onchange();
+  assert.equal($("periodStats").tBodies[0].rows.length,2);
+  assert.equal($("trendPanel").querySelectorAll("[data-window]").length,2);
+  assert.equal($("periodStats").tBodies[0].rows[1].cells[4].textContent,"—");
+  $("trendPanel").querySelector('[data-zoom="2"]').click();
+  assert.equal($("trendPanel").querySelector('[data-zoom="2"]').getAttribute("aria-pressed"),"true");
+  $("period").value = "";
+  await $("period").onchange();
+  assert.equal($("comparePeriod").disabled,true);
+  assert.equal($("comparePeriod").checked,false);
+  assert.equal($("periodStats"),null);
+  console.log("PASS previous period overlay, empty baseline, synchronized zoom and reset");
   const gap = w.chart([1,null,3].map((value,i) => ({
     ts: new Date(i*300000).toISOString(), value
   })), "%", 300);

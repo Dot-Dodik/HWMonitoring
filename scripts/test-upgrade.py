@@ -470,6 +470,48 @@ def scoped_workbooks(port, admin, sql):
     print("PASS scoped service and event XLSX, UTC window, note exclusion, host filter and overflow")
 
 
+def period_comparison(port, admin, sql):
+    from datetime import datetime
+
+    check = int(sql("""INSERT INTO monitored_hosts(site,host) VALUES ('period','node');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        VALUES ('period','node','Load',0,'OK','%') RETURNING id"""))
+
+    def compare(query="seconds=300", status=200, key=admin):
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("GET", f"/api/checks/{check}/comparison?" + query,
+                         headers={"Authorization": "Bearer " + key} if key else {})
+            res = conn.getresponse()
+            assert res.status == status, (status, res.status)
+            if status == 200:
+                return json.load(res)
+
+    compare(status=401, key=None)
+    compare("seconds=300&days=1", 400)
+    compare("seconds=301", 400)
+    empty = compare("days=1825")
+    for label in ("previous", "current"):
+        assert len(empty[label]) == 1825
+        assert all(p["samples"] == 0 and p["value"] is None for p in empty[label])
+    sql(f"""BEGIN;
+        INSERT INTO samples(check_id,ts,value,state,unit)
+        SELECT {check},now()-age*interval '1 second',v,'OK',u FROM (VALUES
+           (630,88,'%'),(570,0,'%'),(330,30,'%'),(270,10,'%'),(90,70,'%'),
+           (80,900,'ms'),(-90,999,'%')) AS x(age,v,u);
+        INSERT INTO sample_rollups(check_id,bucket,resolution,observations,total,low,high,unit,state)
+        VALUES ({check},now()-interval '265 seconds',300,3,90,20,40,'%','OK');
+        COMMIT;""")
+    data = compare()
+    assert (data["unit"], data["span"], data["seconds"]) == ("%", 300, 60)
+    previous, current = data["previous"], data["current"]
+    assert [p["value"] for p in previous] == [0, None, None, None, 30]
+    assert [p["value"] for p in current] == [25, None, None, 70, None]
+    assert (current[0]["low"], current[0]["high"], current[0]["samples"]) == (10, 40, 4)
+    times = [datetime.fromisoformat(p["ts"].replace("Z", "+00:00")) for p in previous + current]
+    assert all((b-a).total_seconds() == 60 for a, b in zip(times, times[1:]))
+    print("PASS adjacent graph windows, gaps, zero, unit filter, weighted rollups and bounds")
+
+
 def comparison_workbooks(port, admin, sql):
     from urllib.parse import urlencode
 
@@ -716,6 +758,7 @@ def dashboard_baseline(port, token, admin, sql, server):
     hourly_check(sql)
     workbook_sla_check(port, admin, sql)
     comparison_workbooks(port, admin, sql)
+    period_comparison(port, admin, sql)
     host_history_check(port, admin, sql)
     sql("""BEGIN;
         INSERT INTO monitored_hosts(site,host)

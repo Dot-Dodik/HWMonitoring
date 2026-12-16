@@ -203,6 +203,46 @@ async fn dashboard(
     data["role"] = Value::from(role);
     Ok(Json(data))
 }
+static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+async fn comparison(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Path(id): Path<i64>,
+    Query(period): Query<export::Period>,
+) -> Result<Json<Value>> {
+    user.require(Role::Viewer)?;
+    let (span, seconds) = period.window()?;
+    let _permit = READERS.try_acquire().map_err(|_| Code::TOO_MANY_REQUESTS)?;
+    let sql = include_str!("../comparison.sql");
+    let db = &a.db;
+    let rows = db
+        .query(sql, &[&id, &span, &seconds])
+        .await
+        .map_err(db_err)?;
+    let unit: &str = rows.first().ok_or(Code::NOT_FOUND)?.get(0);
+    let mut previous = Vec::with_capacity(rows.len() / 2);
+    let mut current = Vec::with_capacity(rows.len() / 2);
+    for row in &rows {
+        let point = serde_json::json!({
+            "ts": row.get::<_, &str>(2),
+            "value": row.get::<_, Option<f64>>(3),
+            "low": row.get::<_, Option<f64>>(4),
+            "high": row.get::<_, Option<f64>>(5),
+            "samples": row.get::<_, i64>(6)
+        });
+        if row.get::<_, bool>(1) {
+            previous.push(point);
+        } else {
+            current.push(point);
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "unit": unit, "seconds": seconds, "span": span,
+        "current": current, "previous": previous
+    })))
+}
+
 async fn series(
     State(a): Shared,
     Extension(user): Extension<User>,
@@ -211,7 +251,6 @@ async fn series(
 ) -> Result<Json<Value>> {
     user.require(Role::Viewer)?;
     let (span, seconds) = period.window()?;
-    static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let _permit = READERS.try_acquire().map_err(|_| Code::TOO_MANY_REQUESTS)?;
     let sql = include_str!("../export.sql");
     let db = &a.db;
@@ -675,6 +714,7 @@ async fn main() {
         .route("/api/bulk", get(bulk_history).post(bulk))
         .route("/api/checks/{id}", get(detail))
         .route("/api/checks/{id}/series", get(series))
+        .route("/api/checks/{id}/comparison", get(comparison))
         .route("/api/checks/{id}/xlsx", get(export::download))
         .route("/api/checks/{id}/scheduled", get(export::latest))
         .route("/api/checks/{id}/ack", post(ack))

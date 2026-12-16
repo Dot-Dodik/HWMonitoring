@@ -1569,6 +1569,59 @@
       }
       draw(0);
     }
+    function compareTrend(panel, series) {
+      const {current, previous, unit, seconds} = series;
+      const stamp = ts => new Date(ts).toLocaleString("id-ID");
+      function draw(mode) {
+        const mid = Math.floor(current.length / 2);
+        const slice = data => mode === 1 ? data.slice(0,mid) : mode === 2 ? data.slice(mid) : data;
+        const groups = [slice(current),slice(previous)];
+        const labels = ["Periode pilihan","Periode sebelumnya"];
+        const inks = ["#24d693","#e4a557"];
+        const valid = groups.flat().filter(p=>Number.isFinite(p.value));
+        const lo = Math.min(0,...valid.map(p=>p.low ?? p.value));
+        const hi = Math.max(lo+1,unit==="%"?100:0,...valid.map(p=>p.high ?? p.value));
+        const value = n => Number.isFinite(n) ? measurement({unit,value:n}) : "—";
+        const summary = groups.map((rows,i) => {
+          const points = rows.filter(p=>Number.isFinite(p.value));
+          const count = points.reduce((n,p)=>n+p.samples,0);
+          const total = points.reduce((n,p)=>n+p.samples*p.value,0);
+          return '<tr><th><span style="color:' + inks[i] + '">' + (i ? "┄ " : "━ ") + labels[i] +
+            '</span></th><td>' + stamp(rows[0].ts) + ' – ' + stamp(Date.parse(rows.at(-1).ts)+seconds*1000) +
+            '</td><td>' + count + '</td><td>' + value(Math.min(...points.map(p=>p.low ?? p.value))) +
+            '</td><td>' + value(count ? total/count : null) + '</td><td>' +
+            value(Math.max(...points.map(p=>p.high ?? p.value))) + '</td></tr>';
+        }).join("");
+        const plot = groups.map((rows,i) => {
+          let path = "", dots = "", move = true;
+          rows.forEach((p,k) => {
+            if (!Number.isFinite(p.value)) { move = true; return; }
+            const x = (60 + 440*k/(rows.length-1)).toFixed(2);
+            const y = (114 - 100*(p.value-lo)/(hi-lo)).toFixed(2);
+            path += (move ? "M" : "L") + x + " " + y;
+            move = false;
+            dots += '<circle cx="'+x+'" cy="'+y+'" r="'+(rows.length>300?1.5:3)+'" fill="'+inks[i]+'"><title>' +
+              labels[i] + ' · ' + stamp(p.ts) + ' · ' + value(p.value) + '</title></circle>';
+          });
+          return '<g data-window="'+i+'"><path d="'+path+'" stroke="'+inks[i]+'" fill="none" stroke-width="2"'+
+            (i ? ' stroke-dasharray="5,4"' : '')+'/>'+dots+'</g>';
+        }).join("");
+        const ticks = [0,50,100].map(n => '<text x="2" y="'+(118-n)+'">'+Number((lo+n*(hi-lo)/100).toPrecision(3))+
+          '</text><path stroke="#546369" stroke-dasharray="3,4" d="M60 '+(114-n)+'H500"/>').join("");
+        panel.innerHTML = '<div class="row">' + ["Semua","Awal","Terbaru"].map((s,i)=>
+          '<button type="button" data-zoom="'+i+'" aria-pressed="'+(mode===i)+'">'+s+'</button>').join("") +
+          '</div>' + (valid.length ? '<svg viewBox="0 0 520 150" role="img" aria-label="Dua periode sejajar">' +
+          '<g fill="#bcd0db" font-size="11">'+ticks+'<text x="60" y="140">'+stamp(groups[0][0].ts)+
+          '</text><text x="500" y="140" text-anchor="end">'+stamp(groups[0].at(-1).ts)+'</text></g>'+plot+'</svg>' :
+          '<p>Belum ada sampel.</p>') +
+          '<div class="scroll"><table id="periodStats"><thead><tr><th>Periode</th><th>Rentang lokal</th>' +
+          '<th>Sampel</th><th>Min</th><th>Rerata</th><th>Maks</th></tr></thead><tbody>'+summary+'</tbody></table></div>' +
+          '<small>Sumbu waktu mengikuti periode pilihan. Rerata berbobot jumlah sampel per ' + seconds/60 +
+          ' menit. Jeda berarti tidak ada data.</small>';
+        for (const b of panel.querySelectorAll("[data-zoom]")) b.onclick = () => draw(Number(b.dataset.zoom));
+      }
+      draw(0);
+    }
     function chart(points, unit, interval = 0) {
       const valid = points.filter(p => Number.isFinite(p.value));
       if (!valid.length) return "<p>Belum ada sampel.</p>";
@@ -1735,6 +1788,7 @@
           slaReport(d.sla) +
           '<label>Grafik <select id="period"><option value="">Terbaru</option>' +
           reportOptions() + '</select></label>' +
+          '<label><input type="checkbox" id="comparePeriod" disabled> Bandingkan periode sebelumnya</label>' +
           '<div id="trendPanel" aria-live="polite"></div>' +
           '<p class="row"><select id="xlsxDays" aria-label="Rentang ekspor">' +
           reportOptions() +
@@ -1781,8 +1835,12 @@
         range.onchange();
         if (focusExport) range.focus();
         let version = 0;
+        const compare = $("comparePeriod");
+        compare.onchange = () => period.onchange();
         period.onchange = async () => {
           const ticket = ++version;
+          compare.disabled = !period.value || c.unit === "state";
+          if (compare.disabled) compare.checked = false;
           if (!period.value) {
             trend(d.history || [], c.unit || "%");
             return;
@@ -1791,6 +1849,11 @@
           range.onchange();
           panel.textContent = "Memuat grafik…";
           try {
+            if (compare.checked) {
+              const pair = await api(path + "/comparison?" + reportQuery(period.value));
+              if (ticket === version && panel.isConnected) compareTrend(panel,pair);
+              return;
+            }
             const series = await api(path + "/series?" + reportQuery(period.value));
             if (ticket === version) trend(series.points, series.unit, series.seconds);
           } catch (error) {
