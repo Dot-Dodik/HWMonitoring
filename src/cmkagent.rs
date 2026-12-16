@@ -1,0 +1,203 @@
+//! Reader for Dot-Dodik/cmkagent-rust local checks. No commands or credentials
+//! are sent on this transport. Targets must be configured by the server owner.
+use super::*;
+use std::collections::HashSet;
+use tokio::{io::AsyncReadExt, net::TcpStream, time::timeout};
+
+const MAX_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_CHECKS: usize = 512;
+
+fn reading(perf: &str) -> Option<(f64, &str)> {
+    let (_, raw) = perf.split_once('=')?;
+    let first = raw.split([';', '|']).next()?;
+    let index = first.find(|c: char| !c.is_ascii_digit() && !".+-".contains(c));
+    let (number, unit) = first.split_at(index.unwrap_or(first.len()));
+    let value: f64 = number.parse().ok()?;
+    if !value.is_finite() || value.abs() > 1e18 {
+        return None;
+    }
+    let symbol = match unit {
+        "" => "count",
+        "%" | "ms" | "s" | "B" | "KB" | "MB" | "GB" | "TB" | "dBm" | "°C" => unit,
+        "C" => "°C",
+        _ => return None,
+    };
+    Some((value, symbol))
+}
+
+fn parse(data: &str, host: &str, now: u64) -> Option<Value> {
+    if !data.ends_with('\n') || data.contains('\0') {
+        return None;
+    }
+    let mut lines = data.lines();
+    if lines.next()? != "<<<check_mk>>>" {
+        return None;
+    }
+    let mut header = true;
+    let mut matched = false;
+    let mut local = false;
+    let mut expired = false;
+    let mut names = HashSet::new();
+    let mut rows = Vec::new();
+    for line in lines {
+        if line.starts_with("<<<") {
+            if !line.ends_with(">>>") || !matched {
+                return None;
+            }
+            header = false;
+            local = line == "<<<local:sep(0)>>>";
+            expired = false;
+            if let Some(cache) = line.strip_prefix("<<<local:cached(") {
+                let (stamp, ttl) = cache.strip_suffix("):sep(0)>>>")?.split_once(',')?;
+                let stamp: u64 = stamp.parse().ok()?;
+                let ttl: u64 = ttl.parse().ok()?;
+                expired = stamp > now + 60 || stamp.checked_add(ttl)? < now;
+                local = true;
+            } else if line.starts_with("<<<local") && !local {
+                return None;
+            }
+            continue;
+        }
+        if header {
+            if let Some(name) = line.strip_prefix("Hostname:") {
+                if matched || !name.trim().eq_ignore_ascii_case(host) {
+                    return None;
+                }
+                matched = true;
+            }
+        }
+        if !local || line.trim().is_empty() {
+            continue;
+        }
+        let (code, rest) = line.split_once(" \"")?;
+        let (name, fields) = rest.split_once("\" ")?;
+        let (perf, summary) = fields.split_once(' ')?;
+        if name.is_empty()
+            || name.len() > 255
+            || name.chars().any(char::is_control)
+            || !names.insert(name)
+            || names.len() > MAX_CHECKS
+            || perf.is_empty()
+            || perf.len() > 4096
+        {
+            return None;
+        }
+        let number = match code {
+            "0" => 0,
+            "1" => 1,
+            "2" => 2,
+            "3" => 3,
+            _ => return None,
+        };
+        let status = if expired { 3 } else { number };
+        let (value, unit) = if expired {
+            (3.0, "state")
+        } else {
+            reading(perf).unwrap_or((status as f64, "state"))
+        };
+        rows.push(serde_json::json!({
+            "name": name, "state": ["OK", "WARN", "CRIT", "UNKNOWN"][status],
+            "reading": value, "unit": unit, "perf": perf,
+            "summary": summary.chars().take(2048).collect::<String>()
+        }));
+    }
+    (!rows.is_empty()).then_some(Value::Array(rows))
+}
+
+async fn read(endpoint: &str, host: &str) -> Option<Value> {
+    let stream = TcpStream::connect(endpoint).await.ok()?;
+    let mut bytes = Vec::new();
+    stream
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .ok()?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return None;
+    }
+    let now = std::time::UNIX_EPOCH.elapsed().ok()?.as_secs();
+    parse(std::str::from_utf8(&bytes).ok()?, host, now)
+}
+
+pub async fn collect(a: &App, endpoint: &str, site: &str, host: &str, rev: i64) -> Result<Code> {
+    let rows = timeout(Duration::from_secs(8), read(endpoint, host))
+        .await
+        .map_err(|_| Code::GATEWAY_TIMEOUT)?
+        .ok_or(Code::BAD_GATEWAY)?;
+    let writer = a.writers.next();
+    let row = writer
+        .db
+        .query_one(include_str!("cmkagent.sql"), &[&site, &host, &rev, &rows])
+        .await
+        .map_err(db_err)?;
+    if row.get::<_, bool>(0) {
+        Ok(Code::NO_CONTENT)
+    } else {
+        Err(Code::CONFLICT)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Selection {
+    revision: i64,
+    ids: Vec<i64>,
+    seen: Vec<String>,
+}
+
+pub async fn accept_all(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Path(id): Path<i64>,
+    Json(request): Json<Selection>,
+) -> Result<Code> {
+    user.require(Role::Admin)?;
+    let ids = request.ids;
+    let seen = request.seen;
+    if ids.is_empty()
+        || ids.len() > MAX_CHECKS
+        || ids.len() != seen.len()
+        || ids.iter().collect::<HashSet<_>>().len() != ids.len()
+    {
+        return Err(Code::BAD_REQUEST);
+    }
+    let sql = "WITH target AS MATERIALIZED (
+        SELECT site,host FROM monitored_hosts
+        WHERE id=$1 AND revision=$2 AND status='enabled' FOR UPDATE
+    ), eligible AS MATERIALIZED (
+        SELECT c.id FROM checks c JOIN target USING(site,host)
+        JOIN unnest($3::bigint[],$4::text[]) AS v(check_id,stamp)
+        ON c.id=v.check_id AND to_jsonb(c.seen)#>>'{}'=v.stamp
+        WHERE c.decision='new' AND c.misses=0 ORDER BY c.id FOR UPDATE OF c
+    )
+    UPDATE checks SET decision='active' WHERE id IN (SELECT id FROM eligible)
+    AND (SELECT count(*) FROM eligible)=cardinality($3)";
+    let n = a
+        .db
+        .execute(sql, &[&id, &request.revision, &ids, &seen])
+        .await
+        .map_err(db_err)?;
+    if n == 0 {
+        return Err(Code::CONFLICT);
+    }
+    Ok(Code::NO_CONTENT)
+}
+
+#[test]
+fn local_check_fixture() {
+    let body = concat!(
+        "<<<check_mk>>>\nHostname: PC-01\n<<<uptime>>>\n1234\n",
+        "<<<local:sep(0)>>>\n0 \"Info_CPU\" cpu=5%;80;90|temp=38 OK\n",
+        "<<<local:cached(1000,120):sep(0)>>>\n2 \"Health_Storage (SSD)\" - alert\n",
+    );
+    let result = parse(body, "pc-01", 1050).unwrap();
+    assert_eq!(result.as_array().unwrap().len(), 2);
+    assert_eq!(result[0]["reading"], 5.0);
+    assert_eq!(result[1]["state"], "CRIT");
+    assert_eq!(parse(body, "PC-01", 1200).unwrap()[1]["state"], "UNKNOWN");
+    assert!(parse(body, "other", 1000).is_none());
+    assert!(parse(body.trim_end(), "PC-01", 1000).is_none());
+    let duplicate = body.replace("Info_CPU", "Health_Storage (SSD)");
+    assert!(parse(&duplicate, "PC-01", 1000).is_none());
+    assert!(parse("<<<check_mk>>>\nHostname: PC-01\n", "PC-01", 0).is_none());
+}
