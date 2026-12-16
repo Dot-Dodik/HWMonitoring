@@ -57,11 +57,28 @@ def candidate_recovery(folder, env, sql):
     def manifest():
         result = {}
         for table in ("rustmon_migrations", "monitored_hosts", "host_config_history",
-                      "checks", "samples", "host_inventory", "events"):
+                      "checks", "samples", "host_inventory", "events", "local_admin"):
             result[table] = sql(f"""SELECT count(*),md5(string_agg(payload, ',' ORDER BY payload))
                 FROM (SELECT to_jsonb(t)::text AS payload FROM public.{table} t) records""")
         return result
 
+    # This account exists only in the disposable cluster. Never log credentials.
+    password = secrets.token_hex(32)
+
+    def account(port, agent, admin, query, server):
+        setup = env["PGDATABASE"] == "postgres"
+        body = {"username": "hwadmin", "password": password}
+        headers = {"Content-Type": "application/json"}
+        if setup:
+            body["confirmation"] = password
+            headers["Authorization"] = "Bearer " + admin
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("POST", "/api/local-admin", json.dumps(body), headers)
+            res = conn.getresponse()
+            if res.status != 200 or json.load(res)["role"] != "admin":
+                raise RuntimeError("local account setup or recovery failed")
+
+    launch(env, sql, account)
     started = time.monotonic()
     original = manifest()
     backup = folder / "candidate.dump"
@@ -73,6 +90,12 @@ def candidate_recovery(folder, env, sql):
     try:
         if manifest() != original:
             raise RuntimeError("candidate restore differs from source")
+        # Invalidate the snapshot's interactive sessions before starting the copy.
+        if sql("SELECT count(*) FROM directory_sessions") == "0":
+            raise RuntimeError("expected a pre-backup session")
+        sql("DELETE FROM directory_sessions")
+        if sql("SELECT count(*) FROM directory_sessions") != "0":
+            raise RuntimeError("restored sessions were not cleared")
         # Only the restored copy receives this probe, so an accidental reconnect
         # to the original database cannot pass the HTTP test.
         sql("""INSERT INTO monitored_hosts(site,host) VALUES ('restorelab','marker');
@@ -80,6 +103,7 @@ def candidate_recovery(folder, env, sql):
             VALUES ('restorelab','marker','CPU',5,'OK',now());""")
 
         def probe(port, agent, admin, query, server):
+            account(port, agent, admin, query, server)
             for site, count in (("restorelab", 1), ("fixture", 1515)):
                 with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
                     conn.request("GET", "/api/dashboard?site=" + site,
@@ -93,7 +117,7 @@ def candidate_recovery(folder, env, sql):
         env["PGDATABASE"] = "postgres"
     if manifest() != original:
         raise RuntimeError("original lab database changed during recovery")
-    print(f"PASS candidate recovery: seven table checksums, isolated marker, original preserved, "
+    print(f"PASS candidate recovery: eight table checksums, hwadmin login, cleared sessions, isolated marker, original preserved, "
           f"seconds={time.monotonic()-started:.2f}", flush=True)
 
 
