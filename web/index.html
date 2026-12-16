@@ -1248,6 +1248,7 @@
       }
     }
     function measurement(c) {
+      if (c.unit === "state") return esc(c.state || "UNKNOWN");
       return c.value == null ? "—" : c.value.toFixed(1) + " " + esc(c.unit || "%");
     }
     function chart(points, unit, interval = 0) {
@@ -1359,6 +1360,9 @@
           "</h2><p>Last seen " +
           new Date(c.seen).toLocaleString() +
           "</p>" +
+          (c.agent_output || c.agent_perfdata ? '<section id="agentOutput"><h3>cmkagent-rust</h3><p style="white-space:pre-wrap;overflow-wrap:anywhere">' +
+            esc((c.agent_output || "").replaceAll("\\n", "\n")) +
+            '</p><code style="overflow-wrap:anywhere">' + esc(c.agent_perfdata || "") + "</code></section>" : "") +
           slaReport(d.sla) +
           '<label>Grafik <select id="period"><option value="">Terbaru</option>' +
           '<option value="1">24 jam</option><option value="30">30 hari</option>' +
@@ -1779,9 +1783,9 @@
  <div class="hostFields"><label>Site<input id="siteName" required maxlength="100" pattern="[A-Za-z0-9._\\x2d]+"></label>
  <label>Host<input id="hostName" required maxlength="100" pattern="[A-Za-z0-9._\\x2d]+"></label></div>
  <label>Alias<input id="alias" maxlength="100"></label>
- <div class="hostFields"><label>Mode<select id="mode"><option value="push">Push</option><option value="pull">Pull</option><option value="hybrid">Hybrid</option></select></label>
+ <div class="hostFields"><label>Mode<select id="mode"><option value="push">Push</option><option value="pull">Pull · RustMon / cmkagent-rust</option><option value="hybrid">Hybrid</option></select></label>
  <label>Status<select id="managedStatus"><option value="enabled">Enabled</option><option value="paused">Paused</option><option value="archived">Archived</option></select></label></div>
- <p class="muted">Gunakan mode yang sama di agen. Pull memerlukan target terdaftar di server. Pause dan arsip menghentikan monitoring tanpa menghapus riwayat.</p>
+ <p class="muted">Untuk cmkagent-rust, pilih Pull dan gunakan Hostname agen yang sudah terdaftar di PULL_TARGETS. Setelah disimpan, pilih Rescan lalu Accept All. Pause dan arsip menghentikan monitoring tanpa menghapus riwayat.</p>
  <button class="green">Tinjau perubahan</button></form>
  <section id="hostPreview" hidden>
  <h3>Pratinjau perubahan</h3>
@@ -2033,15 +2037,19 @@
     async function discover(id, edit = false) {
       const path = "hosts/" + id;
       try {
-        const { host: h, services, inventory } = await api(path);
+        const { host: h, services, inventory, cmkagent } = await api(path);
+        const pending = services.filter(s => s.decision === "new" && s.misses === 0);
         if (edit) return editHost(h);
         const active = h.status === "enabled";
         openHostDialog(`<small>Service discovery · ${esc(h.site)} · ${h.mode} · ${h.status}</small><h2>${esc(h.host)}</h2>
  ${["admin","operator"].includes(document.body.dataset.role) ? '<button id="bookOpen">Cardbook</button>' : ""}
  <p>Last report · ${h.last_seen ? new Date(h.last_seen).toLocaleString() : "Belum ada laporan"}</p>
  ${inventoryTree(h, services, inventory)}
- <div class="row"><button id="reloadHost">Refresh</button><button id="editHost">Edit host</button><button id="configHistory" class="admin-only">Riwayat konfigurasi</button>${active && h.mode !== "push" ? '<button id="poll" class="green">Pull now</button>' : ""}</div>
- ${active ? '<details class="admin-only"><summary>Agent Bakery · Linux / Windows</summary><p>Unduh profil JSON tanpa token. Nama plugin dipisahkan koma.</p><form id="bake"><label>Interval push (detik)<input type="number" required min="5" max="120" id="bakeInterval" value="60"></label><label>Plugin lokal<input id="bakePlugins" placeholder="queue, orders"></label><button class="green">Unduh profil</button></form></details>' : ""}
+ <div class="row"><button id="reloadHost">Refresh</button><button id="editHost">Edit host</button><button id="configHistory" class="admin-only">Riwayat konfigurasi</button>${active && h.mode !== "push" ? '<button id="poll" class="green">Rescan</button>' : ""}</div>
+ ${active && document.body.dataset.role === "admin" && pending.length ?
+   '<button id="acceptAll" class="green">Accept All (' + pending.length + ')</button>' : ""}
+ ${cmkagent ? "<p>cmkagent-rust · Hanya local checks pilihan agen. Accept All mengaktifkan layanan baru yang terdeteksi. Layanan yang diabaikan tetap diabaikan.</p>" : ""}
+ ${active && !cmkagent ? '<details class="admin-only"><summary>Agent Bakery · Linux / Windows</summary><p>Unduh profil JSON tanpa token. Nama plugin dipisahkan koma.</p><form id="bake"><label>Interval push (detik)<input type="number" required min="5" max="120" id="bakeInterval" value="60"></label><label>Plugin lokal<input id="bakePlugins" placeholder="queue, orders"></label><button class="green">Unduh profil</button></form></details>' : ""}
  <p class="muted">${active ? "Service tambahan memerlukan persetujuan. Vanished berarti tidak muncul dalam dua laporan lengkap." : "Aktifkan host untuk mengelola service."}</p>
  <div class="scroll"><table><thead><tr><th>Service</th><th>Discovery</th><th>Last value</th><th>Action</th></tr></thead>
  <tbody id="inventory">${services.map((s, i) => `<tr><td>${esc(s.name)}</td><td>${s.lifecycle}</td><td>${measurement(s)}</td><td>${active && s.decision !== "active" && !s.misses ? '<button data-i="' + i + '" data-choice="active" class="chip active">Accept</button> ' : ""}${active && s.decision !== "ignored" ? '<button data-i="' + i + '" data-choice="ignored" class="chip">Ignore</button>' : ""}</td></tr>`).join("")}</tbody></table></div>${services.length ? "" : "<p>Menunggu laporan agen.</p>"}`);
@@ -2107,6 +2115,11 @@
             hostError(e);
           }
         };
+        if ($("acceptAll")) {
+          $("acceptAll").onclick = e => update(path + "/accept-all", {
+            revision: h.revision, ids: pending.map(s => s.id), seen: pending.map(s => s.seen),
+          }, e.currentTarget);
+        }
         if ($("poll"))
           $("poll").onclick = (e) => update(path + "/poll", {}, e.target);
         $("inventory").onclick = (e) => {
