@@ -15,6 +15,8 @@ use std::{sync::Arc, time::Duration};
 use tokio_postgres::{Client, NoTls};
 type Code = StatusCode;
 type Result<T> = std::result::Result<T, Code>;
+#[path = "../cmkagent.rs"]
+mod cmkagent;
 #[path = "../ingestion.rs"]
 mod ingestion;
 #[path = "../management.rs"]
@@ -424,6 +426,15 @@ async fn main() {
                 .await
                 .expect("host revision history");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (22) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("cmkagent migration") == 1 {
+            tx.batch_execute(
+                "ALTER TABLE checks ADD COLUMN IF NOT EXISTS agent_output text,
+                 ADD COLUMN IF NOT EXISTS agent_perfdata text",
+            )
+            .await
+            .expect("cmkagent service output");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -515,6 +526,10 @@ async fn main() {
         )
         .route("/api/hosts/{id}/profile", post(management::bake))
         .route("/api/hosts/{id}/poll", post(management::poll))
+        .route(
+            "/api/hosts/{id}/accept-all",
+            post(cmkagent::accept_all).layer(DefaultBodyLimit::max(65536)),
+        )
         .route("/api/hosts/{id}/services/{check}", post(management::decide))
         .route("/api/workers", get(management::workers))
         .route("/api/reports", get(management::reporting))
