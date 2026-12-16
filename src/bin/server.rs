@@ -48,6 +48,8 @@ enum Role {
 mod delivery;
 #[path = "../export.rs"]
 mod export;
+#[path = "../host_history.rs"]
+mod host_history;
 #[path = "../identity.rs"]
 mod identity;
 #[path = "../scoped_export.rs"]
@@ -550,6 +552,12 @@ async fn main() {
             .await
             .expect("local admin");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (24) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("host migration") == 1 {
+            tx.batch_execute(host_history::MIGRATION)
+                .await
+                .expect("host observation history");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -623,6 +631,12 @@ async fn main() {
             if let Err(e) = maintenance.batch_execute("SELECT compact_samples()").await {
                 db_err(e);
             }
+            let prune = "DELETE FROM host_observations WHERE id IN (
+                SELECT id FROM host_observations
+                WHERE observed_at < now()-interval '25 hours' LIMIT 25000)";
+            if let Err(e) = maintenance.execute(prune, &[]).await {
+                db_err(e);
+            }
             if ticks == 0 {
                 if let Err(e)=maintenance.batch_execute("DELETE FROM directory_sessions WHERE expires<=now(); DELETE FROM access_audit WHERE ts<now()-interval '90 days'; DELETE FROM events WHERE ts<now()-interval '30 days'; DELETE FROM notifications WHERE ts<now()-interval '30 days'").await{db_err(e);}
             }
@@ -635,6 +649,7 @@ async fn main() {
         .route("/api/folder-preview", post(folder_preview))
         .route("/api/host-changes", post(management::apply_group))
         .route("/api/hosts/{id}/history", get(management::history))
+        .route("/api/hosts/{id}/observations", post(host_history::record))
         .route("/api/hosts/{id}", get(management::inventory))
         .route(
             "/api/hosts/{id}/contacts",
