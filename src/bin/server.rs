@@ -48,6 +48,8 @@ enum Role {
 mod delivery;
 #[path = "../export.rs"]
 mod export;
+#[path = "../scoped_export.rs"]
+mod scoped_export;
 #[path = "../identity.rs"]
 mod identity;
 #[path = "../xlsx.rs"]
@@ -647,6 +649,7 @@ async fn main() {
         .route("/api/hosts/{id}/services/{check}", post(management::decide))
         .route("/api/workers", get(management::workers))
         .route("/api/reports", get(management::reporting))
+        .route("/api/reports/xlsx", get(scoped_export::download))
         .route("/api/dashboard", get(dashboard))
         .route("/api/bulk", get(bulk_history).post(bulk))
         .route("/api/checks/{id}", get(detail))
