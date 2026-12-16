@@ -4,6 +4,20 @@ Panduan upgrade, kompatibilitas dan batasan kandidat rilis ada di
 [RELEASE.md](RELEASE.md). Untuk pemeriksaan akses serta uji beban
 integrasi native lihat [NATIVE-REVIEW.md](NATIVE-REVIEW.md).
 
+## Login pertama di lab
+
+Setelah instalasi, gunakan HTTPS atau akses lokal melalui tunnel SSH seperti pada panduan di bawah. Halaman login menyembunyikan formulir pada HTTP langsung ke IP LAN. Jangan menyalin kunci ke chat, URL atau tangkapan layar.
+
+1. Pada database baru atau hasil upgrade yang belum memiliki akun lokal, halaman menampilkan **Aktivasi administrator**. Username tetap `hwadmin`. Tidak ada kata sandi bawaan.
+2. Pemilik instalasi mengisi **Kunci aktivasi** dengan nilai `ADMIN_TOKEN` dari `.env` milik stack lab bersangkutan. Jangan memakai token agen.
+3. Buat kata sandi unik minimal 15 karakter, maksimal 1.024 byte UTF-8. Ulangi dan pilih **Buat kata sandi dan masuk**. Jika dua orang mengaktifkan bersamaan, hanya satu pendaftaran yang diterima.
+4. Periksa label **ADMIN · hwadmin** dan **All Hosts**. Pilih angka status untuk melihat layanan atau buka Monitor untuk beralih tampilan. Kolom Last report menunjukkan kesegaran laporan, bukan hasil ping.
+5. Pilih **Keluar**. Saat kembali, cukup isi kata sandi akun `hwadmin`. Sesi lokal berlaku 30 menit. Jika sesi kedaluwarsa, muat ulang halaman lalu masuk kembali.
+
+Aktivasi tersimpan di PostgreSQL melalui migrasi 23 dan tetap berlaku setelah restart dengan volume yang sama. Jika aktivasi muncul lagi tanpa diduga, periksa proyek Compose dan volume yang terpasang sebelum melanjutkan. Jangan menghapus volume untuk mereset kata sandi. Belum tersedia reset kata sandi lokal mandiri.
+
+Formulir token dan LDAP terpisah untuk kompatibilitas. **ADMIN_TOKEN tetap memiliki hak admin** setelah aktivasi dan tidak habis pakai. Lindungi berkas `.env`, batasi akses ke endpoint login dan simpan cadangan database secara aman. Pengaturan LDAP opsional tidak membuat akun lokal.
+
 ## Agen pilihan sendiri · cmkagent-rust
 
 Kandidat PR #34 dapat membaca [Dot-Dodik/cmkagent-rust](https://github.com/Dot-Dodik/cmkagent-rust) secara langsung melalui TCP mode plain. Konektor ini membaca keluaran agen. Tidak ada installer agen yang dijalankan, penggantian agen lama, atau sambungan ke server Checkmk. Migrasi 22 menambahkan kolom ringkasan dan perfdata pada tabel checks.
@@ -133,8 +147,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080 namauser@al
 
 Angka pertama (`18080`) adalah port di laptop dan angka terakhir (`8080`)
 adalah nilai `PORT` di server. Biarkan terminal SSH terbuka. Buka
-[dashboard lewat tunnel](http://127.0.0.1:18080), lalu login dengan nilai
-`ADMIN_TOKEN` dari `.env` di server. Bila browser berada di mesin server,
+[dashboard lewat tunnel](http://127.0.0.1:18080), lalu ikuti [login pertama](#login-pertama-di-lab). Bila browser berada di mesin server,
 buka [dashboard lokal](http://127.0.0.1:8080) tanpa tunnel. Pertahankan
 binding loopback Compose agar akses dari jaringan lewat tunnel terenkripsi.
 
