@@ -37,7 +37,8 @@ def verify(path, server=None):
         wall = (datetime.fromisoformat(row["utc"]) - origin).total_seconds()
         require(120*i - 1.3 <= elapsed <= 120*i + 15 and abs(wall - elapsed) < 5,
                 f"timing {i}")
-        require(0 <= row["p95_ms"] <= row["max_ms"] and math.isfinite(row["max_ms"])
+        require(type(row["p95_ms"]) in (int, float) and type(row["max_ms"]) in (int, float)
+                and type(row["database_bytes"]) is int and 0 <= row["p95_ms"] <= row["max_ms"] and math.isfinite(row["max_ms"])
                 and row["database_bytes"] > 0, f"metrics {i}")
         if digest is not None:
             memory, free = row.get("server_peak_kib"), row.get("free_bytes")
@@ -50,12 +51,14 @@ def verify(path, server=None):
     duration = (datetime.fromisoformat(last["utc"]) - origin).total_seconds()
     require(last["event"] == "passed" and last["hosts"] == 10000
             and last["rounds"] == 720 and last["accepted"] == 7200000
+            and duration >= wall and last["seconds"] >= elapsed
             and 86400 <= last["seconds"] <= 86415 and abs(duration-last["seconds"]) < 10,
             "completion")
     return dict(start=first["utc"], end=last["utc"], seconds=last["seconds"],
                 server_sha256=digest, binary_checked=server is not None,
                 server_peak_kib=peak or None, minimum_free_bytes=minimum_free,
-                peak_database_bytes=peak_db, reports=last["accepted"], worst_round_p95_ms=max(p95))
+                peak_database_bytes=peak_db, reports=last["accepted"], round_p95_percentile95_ms=sorted(p95)[683],
+                worst_round_p95_ms=max(p95))
 
 
 if __name__ == "__main__":
