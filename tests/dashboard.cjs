@@ -311,6 +311,7 @@ async function test() {
     );
   const decision = (choice) =>
     extra().querySelector('[data-choice="' + choice + '"]');
+  assert.match($("acceptAll").textContent, /Accept All \([1-9]/);
   decision("active").click();
   await wait(() => extra().cells[1].textContent === "active");
   assert.equal(decision("active"), null);
@@ -409,6 +410,10 @@ async function test() {
     const headers = {Authorization:"Bearer " + process.env[role], "Content-Type":"application/json"};
     const history = await fetch(url + "/api/hosts/" + id + "/history", {headers});
     assert.equal(history.status, 403);
+    const selection = JSON.stringify({revision:1,ids:[1],seen:["expired"]});
+    const accept = await fetch(url + "/api/hosts/" + id + "/accept-all",
+      {method:"POST",headers,body:selection});
+    assert.equal(accept.status, 403);
     const group = await fetch(url + "/api/host-changes", {method:"POST",headers,body:"[]"});
     assert.equal(group.status, 403);
   }
