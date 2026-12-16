@@ -354,9 +354,15 @@ def hourly_check(sql):
     assert len(hours) == 24 and hours[0]["up_seconds"] == 120
     assert hours[-2]["down_seconds"] == hours[-1]["down_seconds"] == 60
     assert hours[-1]["up_seconds"] == 120
-    for field in ("up_seconds", "down_seconds", "unknown_seconds"):
+    for field in ("up_seconds", "down_seconds", "unknown_seconds", "unknown_state_seconds", "gap_seconds"):
         assert sum(item[field] for item in hours) == measured[field]
     assert measured["up_seconds"] == 240 and measured["down_seconds"] == 120
+    assert measured["unknown_state_seconds"] == 180 and measured["gap_seconds"] == 85860
+    assert hours[-1]["unknown_state_seconds"] == 180
+    assert empty["unknown_state_seconds"] == 0 and empty["gap_seconds"] == 86400
+    for hour in hours + empty["hours"]:
+        assert hour["unknown_seconds"] == hour["gap_seconds"] + hour["unknown_state_seconds"]
+        assert hour["up_seconds"] + hour["down_seconds"] + hour["unknown_seconds"] == 3600
     assert empty["availability_pct"] is None and empty["unknown_seconds"] == 86400
     assert len(empty["hours"]) == 24
     assert all(item["availability_pct"] is None and item["coverage_pct"] == 0
