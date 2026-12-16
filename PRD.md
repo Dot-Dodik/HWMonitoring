@@ -7,7 +7,7 @@
 | Produk | Sistem monitoring perangkat dan layanan terpusat milik Dot-Dodik |
 | Lokasi kerja | [HWMonitoring PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) · `native-stabilization-v30` |
 | Baseline | [553f5476ef](https://github.com/Dot-Dodik/HWMonitoring/tree/553f5476ef889171de23a6474b742eb389cc13295ace5bcbc858cc045aa92e20) ditambah perubahan preset grafik dan ekspor v8 di cabang ini |
-| Versi | Paket Rust 3.0.0, migrasi database sampai 23. v3.2–v10 adalah penanda roadmap, bukan nomor rilis paket. |
+| Versi | Paket Rust 3.0.0, migrasi database sampai 24. v3.2–v10 adalah penanda roadmap, bukan nomor rilis paket. |
 | Status | Kandidat lab. Belum ada persetujuan produksi atau pembuktian 10.000 host aktif selama 24 jam. |
 | Pemilik keputusan | Pemilik HWMonitoring menetapkan prioritas, kapasitas, toleransi risiko dan izin transisi lingkungan |
 | Acuan | Alur kerja Checkmk Ultimate dan Community, [AddOn-cmk-Rust](https://github.com/Dot-Dodik/AddOn-cmk-Rust) dan [cmkagent-rust](https://github.com/Dot-Dodik/cmkagent-rust) |
@@ -281,6 +281,7 @@ Kedua ambang harus terisi dan berbeda, atau keduanya kosong untuk menghapus over
 
 | Entitas | Isi dan integritas |
 |---|---|
+| host_observations | Status eksplisit, waktu penerimaan server, aktor, host dan revisi. Pembersihan bertahap setelah 25 jam. |
 | monitored_hosts, host_config_history | Identitas, revisi, status, last_seen, next_poll dan konfigurasi sebelumnya |
 | checks | Layanan, seen, changed, unit, state, decision, aturan, downtime, ACK, ringkasan dan perfdata |
 | samples, sample_rollups | Nilai per waktu dan agregat per layanan, unit, resolusi dan status |
@@ -367,6 +368,14 @@ Jendela bergulir 24 jam dibagi menjadi 24 bucket satu jam mengikuti waktu kueri.
 - Contoh 20 jam tersedia, 1 jam gangguan dan 3 jam kosong memberikan cakupan 87,5% dan ketersediaan sekitar 95,238%. Selalu laporkan keduanya.
 
 Jumlah per jam harus cocok dengan total harian. Jumlah sampel OK bukan SLA berbasis waktu. SLA bulanan, kalender layanan dan pengecualian maintenance merupakan target pengembangan.
+
+### SLA-02 · Observasi host eksplisit
+
+Di lab, Admin dapat mencatat satu observasi dengan `POST /api/hosts/{id}/observations` dan JSON `{"revision":1,"state":"UP"}`. Gunakan revisi aktual host enabled. Server menerima UP, DOWN, UNREACHABLE dan UNKNOWN. Server menetapkan waktu dan aktor. Kirim hanya hasil baru, tanpa replay atau pengulangan otomatis. Setiap permintaan sukses membuat observasi baru. Revisi atau status host yang tidak sesuai menghasilkan 409. Viewer dan Operator hanya boleh membaca laporan.
+
+Ekspor `GET /api/reports/xlsx?site=fixture&scope=host_sla` menampilkan jendela bergulir 24 jam, hingga 500 host per permintaan. Tambahkan parameter host untuk memilih satu host. Durasi berlaku sampai observasi berikutnya atau 180 detik, mana yang lebih dahulu. Jeda atau pengarsipan host menghentikan observasi dengan UNKNOWN. Waktu terukur adalah UP + DOWN + UNREACHABLE. Cakupan memakai 86.400 detik sebagai penyebut. Ketersediaan memakai waktu terukur. Saat waktu terukur nol, persentase ketersediaan kosong. UNKNOWN dan celah termasuk waktu tidak terukur. Maintenance belum dikecualikan.
+
+Tidak ada impor data lama atau inferensi dari keadaan layanan dan laporan agen. Perekaman otomatis oleh pengamat independen, pengujian skala, kebijakan pengiriman ulang dan kalender layanan tetap terbuka.
 
 ### REP-01 · Grafik dan Excel
 
@@ -466,7 +475,7 @@ Jejak POST terautentikasi perlu memuat aktor, peran, jalur dan hasil tanpa menyi
 
 1. Catat SHA, hash binary, versi skema, konfigurasi nonrahasia, volume dan ukuran awal. Pastikan ruang cukup untuk sumber, dump dan database pemulihan.
 2. Buat titik pemulihan sebelum migrasi pada klaster sintetis. Catat waktu dan checksum. Jangan gunakan satu volume bersama untuk dua versi penulis.
-3. Uji basis kosong dan fixture v1.0, v1.8 serta v2.3. Periksa migrasi kumulatif sampai 18, inventaris 19, operasi massal 20, histori konfigurasi 21, dukungan agen custom 22 dan akun lokal 23. Restart kedua harus mempertahankan data.
+3. Uji basis kosong dan fixture v1.0, v1.8 serta v2.3. Periksa migrasi kumulatif sampai 18, inventaris 19, operasi massal 20, histori konfigurasi 21, dukungan agen custom 22, akun lokal 23 dan riwayat observasi host 24. Restart kedua harus mempertahankan data.
 4. Jalankan health check, ingest, discovery, pembacaan UI, ACK, grafik, unduhan serta satu skenario antrean lokal. Catat latensi, kesalahan, backlog, CPU, RSS, I/O dan ruang tersisa.
 5. Pulihkan dump ke database baru. Cocokkan `rustmon_migrations`, `monitored_hosts`, `host_config_history`, `checks`, `samples`, `host_inventory` dan `events`. Bandingkan isi penanda dan baca API dengan proses baru.
 6. Jika hasil berbeda, hentikan kandidat lab dan pertahankan sumber. Jalankan image lama terhadap salinan pra-migrasi yang kompatibel. Jangan mengarahkan binary lama ke skema baru tanpa uji kompatibilitas.
