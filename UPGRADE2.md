@@ -173,9 +173,9 @@ Acuan baca [portal AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/main/
 | host_sla | Laporan → Excel → SLA host. Observasi eksplisit di lab, durasi per status dan cakupan 24 jam. [Exporter AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/main/crates/cmk-exporter/src/main.rs) (blob `e6e05ba1a533ee07f397d46b348d4089fd1e0ff4`) memakai statehist host, membedakan UP, DOWN, UNREACHABLE dan tidak terpantau. Sampel layanan tidak cukup untuk menyimpulkan riwayat host. |
 | rrd | Detail layanan → XLSX dari sampel dan agregat internal. Belum ada nilai terakhir per bucket. |
 | rrd_matrix | Laporan → Excel → Matriks dan grafik. Satu host, 2–8 layanan numerik aktif dengan satuan sama. Bandingkan loss (%) dan latency (ms) dalam workbook terpisah. Belum ada pemilih rentang atau pengelompokan otomatis menurut target. |
-| full | Belum ada gabungan semua lembar. Parameter yang belum didukung ditolak. |
+| full | Gabungan 24 jam untuk satu host dengan lima lembar dasar. Dua lembar tambahan untuk matriks dan grafik bila dipilih. Rentang kustom, banyak host dan kesamaan visual masih terbuka. |
 
-`GET /api/reports/xlsx?scope=live_services&site=fixture&host=node-1` menerima Viewer ke atas. Site wajib. Host dicocokkan persis dan wajib untuk matriks. Filter ini tidak memberikan pemisahan hak akses per site. Untuk cakupan selain matriks, tanpa host hasil mencakup seluruh site terpilih meskipun tabel inventaris berpaginasi. Ekspor berbagi dua slot proses dengan workbook layanan. Respons kosong 404, parameter salah 400, melewati batas 413 tanpa pemotongan (500 host atau layanan untuk SLA, 10.000 baris untuk status dan kejadian). Batas ini menghitung baris, bukan kapasitas host.
+`GET /api/reports/xlsx?scope=live_services&site=fixture&host=node-1` menerima Viewer ke atas. Site wajib. Host dicocokkan persis dan wajib untuk matriks dan workbook gabungan. Filter ini tidak memberikan pemisahan hak akses per site. Untuk cakupan selain matriks dan workbook gabungan, tanpa host hasil mencakup seluruh site terpilih meskipun tabel inventaris berpaginasi. Ekspor berbagi dua slot proses dengan workbook layanan. Respons kosong 404, parameter salah 400, melewati batas 413 tanpa pemotongan (500 host atau layanan untuk SLA, 10.000 baris untuk status dan kejadian). Batas ini menghitung baris, bukan kapasitas host.
 
 Uji `scoped_workbooks` memeriksa 1.515 layanan pada 68 host sintetis, 23 layanan satu host, waktu kejadian, catatan privat dan overflow. `tests/dashboard.cjs` memeriksa akses Viewer, permintaan anonim, pilihan host dan hasil kosong. Bukti ini belum mencakup pengujian 10.000 host selama 24 jam.
 
@@ -190,6 +190,14 @@ Uji `scoped_workbooks` memeriksa 1.515 layanan pada 68 host sintetis, 23 layanan
 - Migrasi 24 menambahkan riwayat terpisah. [Kontrak API](PRD.md#sla-02--observasi-host-eksplisit) memerlukan Admin untuk menulis. Tidak ada perubahan pada agen. Tanpa sumber observasi, seluruh rentang tidak terukur.
 - `host_history_check` memeriksa durasi 300 detik UP, 60 DOWN, 60 UNREACHABLE dan 85.980 tidak terukur. Host dengan heartbeat tanpa observasi harus menghasilkan cakupan nol. Periksa konflik revisi, batas peran, pause dan restore tabel berisi data.
 - Acuan [Availability Checkmk](https://docs.checkmk.com/latest/en/availability.html) menyertakan tampilan timeline. Kandidat baru menyediakan pilihan ekspor dan tabel XLSX. Uji visual berdampingan, pengumpulan status independen, pemilihan rentang, maintenance dan validasi kapasitas tetap terbuka. Laporan belum setara dengan histori Livestatus.
+
+### Workbook gabungan · 17 Desember 2026
+
+1. Buka Laporan → Excel, pilih site, satu host dan Workbook gabungan. Tanpa seri grafik, periksa Ringkasan, Status layanan, SLA host 24 jam, SLA layanan 24 jam dan Kejadian 24 jam.
+2. Untuk menambah Matriks dan Grafik, pilih 2–8 layanan aktif bersatuan sama dari satu host pada halaman inventaris. Interval tanpa data tetap kosong. Hanya seri yang dipilih masuk grafik, sedangkan tabel layanan tetap mencakup layanan aktif host tersebut.
+3. `GET /api/reports/xlsx?scope=full&site=compare&host=probe` membutuhkan Viewer atau lebih tinggi. Contoh parameter tambahan `services=Loss%20B%7C%7CLoss%20A`. Batas 500 layanan dan 10.000 kejadian berlaku sebelum berkas dibuat. Kegagalan satu bagian membatalkan seluruh unduhan.
+4. Satu koneksi tambahan per ekspor gabungan memakai transaksi PostgreSQL baca saja REPEATABLE READ dengan batas 12 detik per pernyataan. Dua slot ekspor dibagi dengan laporan lain. Pembuatan berkas berlangsung setelah transaksi berakhir.
+5. Uji `comparison_workbooks` membandingkan jumlah baris, waktu akhir SLA, urutan lembar dan referensi grafik. Uji DOM memeriksa pilihan kosong, satu dan dua seri, hak Viewer dan penolakan anonim. Perbandingan dengan [exporter AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/main/crates/cmk-exporter/src/main.rs) sebatas alur dan susunan data. Verifikasi visual di Excel, biaya transaksi saat beban puncak dan perbandingan isi lintas implementasi masih terbuka.
 
 ## Ukuran penerimaan kapasitas
 
