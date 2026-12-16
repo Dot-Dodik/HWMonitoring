@@ -422,6 +422,18 @@ async function test() {
   decision("active").click();
   await wait(() => extra().cells[1].textContent === "active");
   assert.equal(decision("active"), null);
+  const life = key => $("discoveryFilters").querySelector('[data-life="' + key + '"]');
+  life("ignored").click();
+  assert.equal(extra().hidden,true);
+  life("active").click();
+  assert.equal(extra().hidden,false);
+  extra().querySelector("[data-history]").click();
+  await wait(() => $("backServices") && $("trendPanel"));
+  assert.match($("backServices").textContent,/Service discovery/);
+  $("backServices").click();
+  await wait(() => $("inventory") && $("discoveryFilters"));
+  assert.equal(life("active").getAttribute("aria-pressed"),"true");
+  life("").click();
   decision("ignored").click();
   await wait(() => extra().cells[1].textContent === "ignored");
   $("modal").close();
