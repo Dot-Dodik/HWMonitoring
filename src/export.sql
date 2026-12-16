@@ -1,6 +1,8 @@
 -- One snapshot across all tiers, including a partially compacted interval.
 WITH target AS (
- SELECT id,site,host,service,unit,now()-make_interval(days=>$2::integer) AS since
+ SELECT id,site,host,service,unit,now()-make_interval(secs=>
+   -- Accept day counts from legacy callers and seconds from the shared preset resolver.
+   CASE WHEN $2::integer IN (1,30,365,1825) THEN $2::integer*86400 ELSE $2::integer END) AS since
  FROM checks WHERE id=$1
 ), points AS (
  SELECT s.ts,s.value::numeric AS total,1::bigint AS n,s.value AS low,s.value AS high,s.state
@@ -9,7 +11,7 @@ WITH target AS (
  UNION ALL
  SELECT r.bucket,r.total,r.observations,r.low,r.high,r.state
  FROM target c JOIN sample_rollups r ON r.check_id=c.id AND r.unit=c.unit
- WHERE r.bucket>=c.since
+ WHERE r.bucket>=c.since AND r.bucket<=now()
 ), grouped AS (
  SELECT date_bin(make_interval(secs=>$3::integer),ts,timestamptz 'epoch') AS bucket,
         (sum(total)/sum(n))::float8 AS mean,min(low) AS low,max(high) AS high,
