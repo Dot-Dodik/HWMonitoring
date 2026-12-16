@@ -5,7 +5,15 @@ set -eu
 umask 077
 dbdir=$(mktemp -d)
 initdb -D "$dbdir" -A trust -U postgres >/dev/null
-postgres -D "$dbdir" -p 55644 -k '' -h 127.0.0.1 >"$dbdir/log" 2>&1 &
+# Choose a free loopback port. PostgreSQL must own it before any test writes.
+port=$(python3 - <<'PY'
+import socket
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", 0))
+    print(listener.getsockname()[1])
+PY
+)
+postgres -D "$dbdir" -p "$port" -k '' -h 127.0.0.1 >"$dbdir/log" 2>&1 &
 db=$!
 cleanup() {
   kill "$db" ${srv:-} ${pull:-} ${w1:-} ${w2:-} 2>/dev/null || true
@@ -13,9 +21,19 @@ cleanup() {
   rm -rf -- "$dbdir"
 }
 trap cleanup EXIT
-sleep 1
-kill -0 "$db"
-export PGPORT=55644 PGHOST=127.0.0.1 PGUSER=postgres DATABASE_URL=postgresql://postgres@127.0.0.1:55644/postgres SITE=lab ADMIN_TOKEN=$(openssl rand -hex 24) PULL_TOKEN=$(openssl rand -hex 24) AGENT_TOKEN=$(openssl rand -hex 24) PULL_TARGETS=lab/pull-demo=127.0.0.1:9878
+export PGPORT="$port" PGHOST=127.0.0.1 PGUSER=postgres
+tries=0
+until kill -0 "$db" 2>/dev/null && [ -f "$dbdir/postmaster.pid" ] &&
+  [ "$(head -n 1 "$dbdir/postmaster.pid")" = "$db" ] &&
+  [ "$(psql -XAt -d postgres -c 'SHOW data_directory' 2>/dev/null || true)" = "$dbdir" ]; do
+  tries=$((tries + 1))
+  if ! kill -0 "$db" 2>/dev/null || [ "$tries" -ge 50 ]; then
+    tail -n 20 "$dbdir/log" >&2
+    exit 1
+  fi
+  sleep 0.2
+done
+export DATABASE_URL="postgresql://postgres@127.0.0.1:$port/postgres" SITE=lab ADMIN_TOKEN=$(openssl rand -hex 24) PULL_TOKEN=$(openssl rand -hex 24) AGENT_TOKEN=$(openssl rand -hex 24) PULL_TARGETS=lab/pull-demo=127.0.0.1:9878
 POLL_ROLE=central BIND_ADDR=127.0.0.1:8082 target/debug/server >"$dbdir/server.log" 2>&1 &
 srv=$!
 PULL_BIND=127.0.0.1:9878 MONITOR_HOST=pull-demo AGENT_MODE=pull target/debug/agent &
