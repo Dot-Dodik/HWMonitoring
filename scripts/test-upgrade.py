@@ -427,15 +427,33 @@ def hourly_check(sql):
         CREATE TEMP TABLE samples (LIKE public.samples INCLUDING DEFAULTS) ON COMMIT DROP;
         INSERT INTO samples(check_id,ts,value,state)
         SELECT {check},now()-age*interval '1 second',0,state FROM (VALUES
-            (86460,'WARN'), (3660,'CRIT'), (3630,NULL), (3540,'OK'),
+            (86460,'WARN'), (3660,'CRIT'), (3650,'CRIT'), (3630,NULL), (3540,'OK'),
             (3510,'UNKNOWN'), (90,'WARN')) AS times(age,state);
         PREPARE history(bigint) AS """ + query + f""";
         EXECUTE history({check});
         TRUNCATE samples;
         EXECUTE history({check});
+        INSERT INTO samples(check_id,ts,value,state)
+        SELECT {check},now()-i*interval '1 second',0,
+               CASE WHEN i%2=0 THEN 'OK' ELSE 'WARN' END
+        FROM generate_series(1,300) AS g(i);
+        EXECUTE history({check});
         ROLLBACK;
     """)
-    measured, empty = [json.loads(line)["sla"] for line in result.splitlines()]
+    measured, empty, busy = [json.loads(line)["sla"] for line in result.splitlines()]
+    assert [(i["state"], i["seconds"]) for i in measured["timeline"]] == [
+        ("WARN", 120), ("GAP", 82620), ("CRIT", 120), ("OK", 30),
+        ("UNKNOWN", 180), ("GAP", 3240), ("WARN", 90)]
+    assert not measured["timeline_truncated"] and not empty["timeline_truncated"]
+    assert [(i["state"], i["seconds"]) for i in empty["timeline"]] == [("GAP", 86400)]
+    assert busy["timeline_truncated"] and len(busy["timeline"]) == 256
+    assert busy["up_seconds"] == 300 and busy["gap_seconds"] == 86100
+    for report in (measured, empty, busy):
+        spans = report["timeline"]
+        assert spans[-1]["end"] == report["end"]
+        assert all(a["end"] == b["start"] for a, b in zip(spans, spans[1:]))
+        assert sum(i["seconds"] for i in spans) == (256 if report is busy else 86400)
+    print("PASS chronological SLA intervals, gaps, merged states and bounded history")
     hours = measured["hours"]
     assert len(hours) == 24 and hours[0]["up_seconds"] == 120
     assert hours[-2]["down_seconds"] == hours[-1]["down_seconds"] == 60

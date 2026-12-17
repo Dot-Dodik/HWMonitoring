@@ -335,6 +335,19 @@ async function test() {
     outside_measured_seconds:0,outside_availability_pct:null,up_seconds:0,down_seconds:0,
     unknown_seconds:86400,coverage_pct:0,availability_pct:null,end:new Date().toISOString()}),
     /Di luar maintenance · Belum ada data/);
+  const track = $("slaTrack"), intervals = $("slaIntervals");
+  assert.ok(track.children.length > 0 && track.children.length <= 256);
+  assert.equal(intervals.querySelectorAll("tbody tr").length,track.children.length);
+  track.lastElementChild.click();
+  assert.ok(intervals.closest("details").open);
+  assert.equal(intervals.querySelector("tbody tr:last-child").getAttribute("aria-current"),"true");
+  track.firstElementChild.focus();
+  assert.equal(intervals.querySelector("tbody tr:first-child").getAttribute("aria-current"),"true");
+  assert.equal(track.firstElementChild.getAttribute("aria-pressed"),"true");
+  const span = {state:"GAP",seconds:3600,start:0,end:3600000};
+  assert.match(w.slaTimeline({timeline:[span],timeline_truncated:true},"UTC"),/Hanya 256 interval/);
+  assert.equal(w.slaTimeline({timeline:[{...span,state:"<img>"}]},"UTC"),"");
+  console.log("PASS chronological SLA strip and keyboard drilldown");
   console.log("PASS DOM hourly SLA table");
   assert.match(w.slaReport({availability_pct:null, coverage_pct:0, unknown_seconds:86400,
     up_seconds:0, down_seconds:0, end:0}), /Belum ada data/);

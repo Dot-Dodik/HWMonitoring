@@ -433,6 +433,14 @@
     #sla meter { width: 100%; height: 15px; }
     #sla details { margin-top: 12px; }
     #sla summary { cursor: pointer; }
+    #slaTrack { display:flex; height:26px; margin:8px 0; overflow:hidden }
+    #slaTrack button { padding:0; border:0; border-radius:0; min-width:0; flex:var(--duration) 1 0; background:var(--state) }
+    #slaTrack button:is(:focus-visible,:hover,[aria-pressed=true]) { outline:2px solid currentColor; outline-offset:-2px }
+    #slaIntervals { max-height:260px; overflow:auto }
+    #slaIntervals table { width:100%; white-space:nowrap }
+    #slaIntervals th, #slaIntervals td { padding:5px 8px; text-align:left }
+    #slaIntervals tbody th { border-left:5px solid var(--state) }
+    #slaIntervals tr[aria-current=true] { background:rgba(36,214,147,.18) }
     #slaHours { display:grid; grid-template-columns:repeat(24,minmax(0,1fr)); gap:2px; margin:8px 0 }
     #slaHours button { min-width:0; height:32px; padding:0; border:0; border-radius:2px }
     #slaHours button[aria-pressed=true] { outline:2px solid currentColor; outline-offset:1px }
@@ -1858,6 +1866,33 @@
         '<div id="ruleImpact" aria-live="polite"></div><button id="activateRules" hidden></button>' +
         '<button type="button" id="ruleHistory">Riwayat aktivasi</button><div id="ruleVersions" aria-live="polite"></div></details>';
     }
+    function slaTimeline(s,zone) {
+      if (!Array.isArray(s.timeline) || !s.timeline.length) return "";
+      const colors = new Map([["OK","#24d693"],["WARN","#facb52"],["CRIT","#ed625d"],
+        ["UNKNOWN","#bc93ec"],["GAP","#62707a"]]);
+      const stamp = t => new Date(t).toLocaleString("id-ID",{timeZoneName:"shortOffset"});
+      const blocks = [], rows = [];
+      for (const [i,item] of s.timeline.entries()) {
+        if (!colors.has(item.state) || !Number.isFinite(item.seconds) || item.seconds <= 0) return "";
+        const start = stamp(item.start), end = stamp(item.end);
+        const label = item.state === "GAP" ? "Jeda data" : item.state;
+        const duration = item.seconds.toLocaleString("id-ID",{maximumFractionDigits:6})+" dtk";
+        const title = label+" · "+start+" – "+end+" · "+duration;
+        const style = "--state:"+colors.get(item.state);
+        blocks.push('<button type="button" data-span="'+i+'" aria-pressed="false" title="'+esc(title)+
+          '" aria-label="'+esc(title)+'" style="'+style+';--duration:'+item.seconds+'"></button>');
+        rows.push('<tr style="'+style+'"><th scope="row">'+label+'</th><td>'+start+
+          '</td><td>'+end+'</td><td>'+duration+'</td></tr>');
+      }
+      return `<h4>Urutan status · ${zone}</h4>
+        <small>${s.timeline_truncated ? "Hanya 256 interval terbaru. Total SLA tetap 24 jam." : "24 jam terakhir."}
+        Hijau OK, kuning WARN, merah CRIT, ungu UNKNOWN, abu-abu jeda data.</small>
+        <div id="slaTrack" role="group" aria-label="Urutan status dari awal ke akhir">${blocks.join("")}</div>
+        <details><summary>Rincian interval (${rows.length})</summary>
+        <div id="slaIntervals" role="region" aria-label="Interval status" tabindex="0">
+        <table><thead><tr><th>Status</th><th>Mulai</th><th>Selesai</th><th>Durasi</th></tr></thead>
+        <tbody>${rows.join("")}</tbody></table></div></details>`;
+    }
     function slaReport(s) {
       if (!s) return "";
       const pct = n => n == null ? "Belum ada data" : Number(n).toFixed(3) + "%";
@@ -1906,7 +1941,7 @@
         <p>Di luar maintenance · ${pct(s.outside_availability_pct)} · Terukur ${seconds(s.outside_measured_seconds)}</p>
         <small>SLA utama tetap mencakup maintenance. Pembanding mengecualikan waktu terukur selama maintenance.</small></div>` : ""}
         <small>OK dan WARN dihitung tersedia, CRIT sebagai gangguan. Ketersediaan = waktu tersedia dibagi waktu terukur.
-        UNKNOWN dan jeda tidak dihitung. Setiap sampel berlaku hingga laporan berikutnya atau maksimal 180 detik.</small>${hourly}</section>`;
+        UNKNOWN dan jeda tidak dihitung. Setiap sampel berlaku hingga laporan berikutnya atau maksimal 180 detik.</small>${hourly}${slaTimeline(s,zone)}</section>`;
     }
     // Sub-day options carry seconds. Whole-day values preserve old links and saved choices.
     const reportWindows = [
@@ -1984,6 +2019,19 @@
           previous.focus();
         }
         if (!$("modal").open) $("modal").showModal();
+        if ($("slaTrack")) {
+          const track = $("slaTrack"), grid = $("slaIntervals"), rows = grid.querySelector("tbody").rows;
+          function highlight(event) {
+            const button = event.target.closest("[data-span]");
+            if (!button) return;
+            const row = rows[Number(button.dataset.span)];
+            for (const b of track.children) b.setAttribute("aria-pressed",String(b===button));
+            for (const r of rows) r.setAttribute("aria-current",String(r===row));
+            if (event.type === "click") grid.closest("details").open = true;
+            if (grid.closest("details").open) grid.scrollTop = row.offsetTop - rows[0].offsetTop;
+          }
+          track.onclick = track.onmouseover = track.onfocusin = highlight;
+        }
         if ($("slaHours")) $("slaHours").onclick = event => {
           const button = event.target.closest("[data-hour]");
           if (!button) return;

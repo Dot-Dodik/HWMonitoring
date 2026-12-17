@@ -17,6 +17,13 @@
 | v19 parsial | Verifikator menolak metrik tidak valid dan hasil akhir yang mendahului putaran terakhir. Persentil 95 dari p95 tiap putaran berbeda dari persentil semua permintaan. | Fixture sintetis hanya menguji parser. Perlu beban campuran bertahap, gangguan dan bukti 24 jam kontinu. |
 | v20 parsial | Lab membandingkan SHA-256 sebelum restore serta isi sebelas tabel termasuk observasi host, notifikasi dan sesi sebelum mencabut sesi salinan. | Perlu VM Ubuntu dan OMV, pemulihan konfigurasi, antrean dan rollback image. |
 
+### v16 · Urutan status layanan · 17 Desember 2026
+
+- Acuan [Availability §2.2](https://docs.checkmk.com/latest/en/availability.html) dan [gambar timeline](https://docs.checkmk.com/latest/images/avail_timeline.png). Pola yang dibandingkan berupa pita waktu horizontal, warna status dan tabel interval. Di HWMonitoring buka detail satu layanan, pilih segmen untuk membuka tabel, lalu arahkan kursor atau tekan Tab untuk menyorot baris terkait. Buka rincian langsung untuk interval yang terlalu pendek untuk diklik.
+- Pita mengikuti durasi, berbeda dari batang agregat per jam. WARN tetap kuning meski dihitung tersedia. Ungu menunjukkan UNKNOWN, abu-abu menunjukkan waktu tanpa sampel valid. Interval sejenis digabung hanya jika bersambung. Saat terpotong, pita menampilkan 256 interval terakhir dengan peringatan. Total serta batang per jam tetap mencakup 86.400 detik.
+- Uji penerimaan scripts/test-upgrade.py memeriksa urutan, batas hari, jeda, sampel berulang, hari kosong dan 300 perubahan. tests/dashboard.cjs memeriksa klik, fokus dan baris terpilih. Anotasi, tampilan lintas objek, kalender, uji visual empat lebar dan pembuktian kesetaraan Ultimate masih terbuka.
+- [CI sebelumnya untuk SLA dan pemulihan](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49957482621) pada 3400529 belum mencakup pita ini.
+
 ### v14 · Pencarian discovery dan cakupan Accept All · 17 Desember 2026
 
 - Di Setup → Host management → Discovery, gabungkan pencarian nama layanan dengan filter siklus. Pastikan jumlah terlihat berubah dan kolom pencarian tetap saat kembali dari histori atau selesai Rescan. Hapus filter mengembalikan seluruh daftar. Riwayat layanan aktif dapat dibuka oleh Viewer dan Operator. Keputusan tetap khusus Admin.

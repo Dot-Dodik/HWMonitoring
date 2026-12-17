@@ -15,6 +15,26 @@ WITH timeline AS (
    FROM service_maintenance WHERE check_id=$1 AND starts<now()
      AND ends>now()-interval '24 hours' AND ends>starts
  ) m CROSS JOIN LATERAL unnest(m.windows) AS merged(win)
+), transitions AS (
+ -- Merge adjacent samples only when both state and coverage are continuous.
+ SELECT *, CASE WHEN lag(state) OVER w = state AND lag(stopped) OVER w = started
+                THEN 0 ELSE 1 END AS boundary
+ FROM spans WHERE stopped > started
+ WINDOW w AS (ORDER BY started)
+), runs AS (
+ SELECT state,min(started) AS started,max(stopped) AS stopped
+ FROM (SELECT *,sum(boundary) OVER (ORDER BY started) AS grp FROM transitions) t
+ GROUP BY grp,state
+), intervals AS (
+ SELECT state,started,stopped FROM runs
+ UNION ALL
+ SELECT 'GAP',prev_stop,started FROM (
+   SELECT started,lag(stopped,1,now()-interval '24 hours') OVER (ORDER BY started) AS prev_stop
+   FROM (SELECT started,stopped FROM runs UNION ALL SELECT now(),now()) r
+ ) gaps WHERE started > prev_stop
+), recent AS (
+ -- Retain the newest intervals without changing the full-window totals.
+ SELECT * FROM intervals ORDER BY started DESC LIMIT 256
 ), segments AS (
  SELECT * FROM spans
  UNION ALL SELECT 'MAINT',started,stopped FROM maintenance
@@ -58,6 +78,10 @@ WITH timeline AS (
 SELECT jsonb_build_object(
  'check', c,
  'sla', jsonb_build_object(
+   'timeline', (SELECT jsonb_agg(jsonb_build_object(
+      'state',state,'start',started,'end',stopped,
+      'seconds',extract(epoch FROM stopped-started)) ORDER BY started) FROM recent),
+   'timeline_truncated', (SELECT min(started)>now()-interval '24 hours' FROM recent),
    'end', now(), 'hours', hours, 'window_seconds', 86400, 'up_seconds', up, 'down_seconds', down,
    'unknown_state_seconds', explicit_unknown, 'gap_seconds', 86400-up-down-explicit_unknown,
    'unknown_seconds', 86400-up-down, 'coverage_pct', (up+down)*100/86400,
