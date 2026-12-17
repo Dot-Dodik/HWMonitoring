@@ -117,6 +117,12 @@ Batas pengujian mencakup simulator lokal saja. Kunci yang stabil belum menjamin 
 3. Uji `period_comparison` di scripts/test-upgrade.py memeriksa urutan, nilai nol, celah, satuan berbeda, observasi mentah bercampur ringkasan, batas durasi dan akses anonim. tests/dashboard.cjs memeriksa legenda, zoom dan reset. Interval kosong tidak dihitung. Rerata ini tidak menyatakan SLA.
 4. [Contoh resmi grafik CPU](https://docs.checkmk.com/latest/images/graphing_cpu_utilization.png) menggunakan area bertumpuk, kisi dan statistik per seri. HWMonitoring membandingkan satu metrik lintas waktu. Zoom roda tetikus, geser bebas dan pin serentak seperti [navigasi grafik Checkmk](https://docs.checkmk.com/latest/en/graphing.html) masih terbuka. Belum ada verifikasi kesetaraan visual Ultimate.
 
+### v17 · Tampilan dashboard per site · 17 Desember 2026
+
+- [CI de79e86](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49973660849/job/154037750224) lulus kalender layanan pada tiga zona, pencocokan API dengan XLSX dan pemulihan 20 tabel.
+- Pilih Dashboard → Site → Tampilan tersimpan. Beri nama unik dan simpan. Pindah site, buka lagi tampilan tersebut dari Dashboard atau Customize. Site asal dan tata letak terbarunya harus muncul. Filter teks dan status layanan dikosongkan. Tampilan Services dan NOC lama tetap dapat dibaca.
+- Maksimal 30 nama di penyimpanan lokal per identitas atau peran token. Saat daftar sudah berbeda dari ketika dialog dibuka, penyimpanan dan penghapusan ditolak dan daftar dimuat ulang. Uji tests/dashboard.cjs mensimulasikan perubahan di tab lain sebelum penghapusan. Pemeriksaan ini tidak menjamin dua penulisan serentak bersifat atomik. Sinkronisasi filter lintas perangkat dan pembagian ke grup masih terbuka.
+
 ### v17 · Daftar tata letak lebih dari 100 entri · 17 Desember 2026
 
 - Periksa server menampilkan salinan sendiri terlebih dahulu. Berikutnya mengambil maksimal 100 salinan bersama setelah ID terakhir dengan parameter after. Periksa server kembali ke halaman awal dan memuat ulang izin. Halaman berikut mempertahankan isian pembaca milik sendiri. Jika tepat 100, permintaan berikutnya bisa kosong dan halaman terakhir tetap tampil.

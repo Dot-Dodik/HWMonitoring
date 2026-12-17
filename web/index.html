@@ -740,7 +740,8 @@
       </header>
       <section id="overview" hidden aria-label="Dashboard operasional">
         <div class="row"><label>Site <select id="dashSite"><option value="">Semua site</option></select></label>
-          <button onclick="loadOverview()">Refresh</button><small id="dashTime" class="end"></small>
+          <button onclick="loadOverview()">Refresh</button>
+          <button id="dashViews" onclick="savedViews()">Tampilan tersimpan</button><small id="dashTime" class="end"></small>
         </div>
         <p id="dashMessage" role="status"></p>
         <div id="dashData" hidden>
@@ -1527,13 +1528,14 @@
     function savedViews() {
       const key = "rustmon.views.v1/" + viewOwner;
       openHostDialog('<h2>Tampilan tersimpan</h2>' +
-        '<p>Filter layanan dan NOC tersimpan di browser ini per akun lokal, akun LDAP atau per peran token bersama.</p>' +
+        '<p>Filter Dashboard, Services dan NOC disimpan di browser ini per akun atau peran token. Dashboard menyimpan pilihan site dan memakai tata letak terbaru untuk site itu.</p>' +
         '<form id="viewSave" class="row"><input required maxlength="60" id="viewName" placeholder="Nama tampilan" aria-label="Nama tampilan">' +
         '<button class="green">Simpan</button></form><div id="viewEntries"></div>');
-      $("viewSave").hidden = $("monitor").hidden;
-      let views;
+      $("viewSave").hidden = !dashboardMode && $("monitor").hidden;
+      let views, raw;
       try {
-        views = JSON.parse(localStorage.getItem(key) || "[]");
+        raw = localStorage.getItem(key);
+        views = JSON.parse(raw || "[]");
         if (!Array.isArray(views)) throw Error();
         views = views.filter(v => v && typeof v.name === "string" &&
           typeof v.q === "string" && typeof v.site === "string" &&
@@ -1545,7 +1547,14 @@
       }
       function persist(next) {
         try {
-          localStorage.setItem(key, JSON.stringify(next));
+          if (raw !== localStorage.getItem(key)) {
+            savedViews();
+            $("hostError").textContent = "Daftar berubah di tab lain. Periksa ulang sebelum menyimpan atau menghapus.";
+            return;
+          }
+          const serialized = JSON.stringify(next);
+          localStorage.setItem(key, serialized);
+          raw = serialized;
         } catch {
           $("hostError").textContent = "Gagal menulis ke penyimpanan browser.";
           return;
@@ -1562,8 +1571,10 @@
           const row = document.createElement("div");
           row.className = "row";
           const apply = document.createElement("button");
-          apply.textContent = v.name + " · " + (v.noc ? "NOC" : "Services") + " · " +
-            (v.site || "Semua site") + " · " + (v.status || "Semua status") + " · " + v.q;
+          const overview = v.dashboard === true;
+          const kind = overview ? "Dashboard" : v.noc ? "NOC" : "Services";
+          apply.textContent = v.name + " · " + kind + " · " + (v.site || "Semua site") +
+            (overview ? "" : " · " + (v.status || "Semua status") + " · " + v.q);
           apply.onclick = () => {
             if (![...$("scope").options].some(o => o.value === v.site) ||
                 ![...$("status").options].some(o => o.value === v.status)) {
@@ -1576,7 +1587,7 @@
             $("q").value = v.q;
             page = 0;
             $("modal").close();
-            navigateTo(v.noc ? "noc" : "services");
+            navigateTo(overview ? "dashboard" : v.noc ? "noc" : "services");
           };
           const remove = document.createElement("button");
           remove.textContent = "Hapus";
@@ -1592,8 +1603,9 @@
           $("hostError").textContent = "Gunakan nama unik, maksimal 30 tampilan.";
           return;
         }
-        persist([...views, {name, site:$("scope").value, status:$("status").value,
-          q:$("q").value, noc:nocMode}]);
+        persist([...views, {name, site:$("scope").value, dashboard:dashboardMode,
+          status:dashboardMode ? "" : $("status").value,
+          q:dashboardMode ? "" : $("q").value, noc:!dashboardMode && nocMode}]);
       };
       render();
     }
