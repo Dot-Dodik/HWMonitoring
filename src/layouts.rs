@@ -29,7 +29,9 @@ pub async fn list(
     Query(filter): Query<Filter>,
 ) -> Result<Response> {
     user.require(Role::Viewer)?;
-    let bad_cursor = filter.after.is_some_and(|id| id <= 0 || filter.id.is_some());
+    let bad_cursor = filter
+        .after
+        .is_some_and(|id| id <= 0 || filter.id.is_some());
     if !site_ok(&filter.site) || bad_cursor {
         return Err(Code::BAD_REQUEST);
     }
