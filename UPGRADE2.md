@@ -47,6 +47,13 @@
 
 [CI 7243b34](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49904284317) lulus setelah pengulangan job Compose pada 17 Desember 2026. Uji riwayat aturan, pembatalan, konflik dua editor, pemulihan serta tampilan sumber aktif lulus di lab sintetis.
 
+### v18 · Eskalasi Cardbook · 17 Desember 2026
+
+- Di lab PostgreSQL terisolasi, scripts/test-upgrade.py memeriksa satu notifikasi pada tiga kanal. PIC dan supervisor memakai email yang sama dan nomor WhatsApp yang berbeda hanya pada tanda tambah. Harus ada dua pekerjaan langsung untuk PIC dan satu eskalasi Telegram untuk supervisor dengan ID notifikasi yang sama.
+- Periksa jadwal tepat pukul 08.00 WITA pada Jumat dan satu milidetik sesudahnya. Slot kedua harus bergeser ke Senin. Setelah ACK, pesan eskalasi kosong. Setelah ACK dicabut dan notifikasi baru muncul, hanya eskalasi terbaru menghasilkan pesan. Saat pulih, keduanya kosong.
+- Semua perubahan antrean dibatalkan dalam transaksi. Pengujian ini belum membuktikan perilaku retry penyedia, pengiriman ujung ke ujung atau kesetaraan AddOn.
+- [CI af1464b](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49964882491) lulus untuk pita v16, navigasi fokus, daftar berbagi v17, pemulihan 17 tabel dan benchmark singkat. Uji eskalasi tambahan di atas menyusul setelah commit tersebut.
+
 ### v18 · SLA layanan dalam laporan gabungan · 17 Desember 2026
 
 - [CI f328222](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49956485183) lulus untuk detail layanan, navigasi per jam, rekonsiliasi workbook harian, pembatalan dan pemulihan 17 tabel.

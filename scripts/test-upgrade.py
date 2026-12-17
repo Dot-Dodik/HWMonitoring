@@ -909,6 +909,42 @@ def dashboard_baseline(port, token, admin, sql, server):
         ROLLBACK;""")
     assert schedule.splitlines() == ["t|t|t", "1|1|2"], schedule
     print("PASS WIB/WITA/WIT weekends, digest, cooldown and delayed role with rollback")
+    # Exercise the actual queue trigger and message builder with no committed jobs.
+    routed = sql("""BEGIN;
+        SET LOCAL TIME ZONE 'UTC';
+        SELECT contact_slot('2026-12-18 00:00+00','WITA','08:00',true)='2026-12-18 00:00+00',
+               contact_slot('2026-12-18 00:00:00.001+00','WITA','08:00',true)='2026-12-21 00:00+00';
+        UPDATE checks SET state='CRIT',ack='' WHERE site='noclab' AND host='office';
+        INSERT INTO delivery_channels(singleton,enabled)
+          VALUES(true,ARRAY['whatsapp','telegram_chat_id','email'])
+          ON CONFLICT(singleton) DO UPDATE SET enabled=excluded.enabled;
+        INSERT INTO contact_policy(person,delay_minutes) VALUES ('pic',0),('supervisor',30);
+        INSERT INTO host_cardbook(host_id,contacts)
+          SELECT id,'{"pic":{"whatsapp":"+000001","email":"lab@example.invalid"},
+               "supervisor":{"whatsapp":"000001","email":"lab@example.invalid","telegram_chat_id":"-000002"}}'
+          FROM monitored_hosts WHERE site='noclab' AND host='office';
+        CREATE TEMP VIEW routed AS
+          SELECT q.channel,q.person,q.escalation,q.notification,contact_message(q) AS message
+          FROM contact_queue q JOIN monitored_hosts h ON q.host_id=h.id
+          WHERE h.site='noclab' AND h.host='office';
+        INSERT INTO notifications(check_id,state)
+          SELECT id,'CRIT' FROM checks WHERE site='noclab' AND host='office';
+        SELECT count(*),count(DISTINCT notification),
+               count(*) FILTER(WHERE channel IN ('whatsapp','email') AND person='pic' AND NOT escalation),
+               count(*) FILTER(WHERE channel='telegram_chat_id' AND person='supervisor'
+                 AND escalation AND message='CRIT noclab office CPU') FROM routed;
+        UPDATE checks SET ack='lab' WHERE site='noclab' AND host='office';
+        SELECT count(*),count(message) FROM routed WHERE escalation;
+        UPDATE checks SET ack='' WHERE site='noclab' AND host='office';
+        INSERT INTO notifications(check_id,state)
+          SELECT id,'CRIT' FROM checks WHERE site='noclab' AND host='office';
+        SELECT count(*),count(message),max(notification) FILTER(WHERE message IS NOT NULL)=max(notification)
+          FROM routed WHERE escalation;
+        UPDATE checks SET state='OK' WHERE site='noclab' AND host='office';
+        SELECT count(*),count(message) FROM routed WHERE escalation;
+        ROLLBACK;""")
+    assert routed.splitlines() == ["t|t", "3|1|2|1", "1|0", "2|1|t", "2|0"], routed
+    print("PASS contact deduplication, slot boundary, ACK, superseded escalation and recovery")
     print("PASS NOC classification, scoped totals and stale hardware expiry")
     print("PASS dashboard pagination, state filters, empty scope and ACK")
 
