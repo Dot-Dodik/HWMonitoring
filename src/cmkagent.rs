@@ -165,13 +165,15 @@ pub async fn accept_all(
     let sql = "WITH target AS MATERIALIZED (
         SELECT site,host FROM monitored_hosts
         WHERE id=$1 AND revision=$2 AND status='enabled' FOR UPDATE
-    ), eligible AS MATERIALIZED (
-        SELECT c.id FROM checks c JOIN target USING(site,host)
-        JOIN unnest($3::bigint[],$4::text[]) AS v(check_id,stamp)
-        ON c.id=v.check_id AND to_jsonb(c.seen)#>>'{}'=v.stamp
+    ), pending AS MATERIALIZED (
+        SELECT c.id,c.seen FROM checks c JOIN target USING(site,host)
         WHERE c.decision='new' AND c.misses=0 ORDER BY c.id FOR UPDATE OF c
+    ), eligible AS MATERIALIZED (
+        SELECT p.id FROM pending p JOIN unnest($3::bigint[],$4::text[]) AS v(check_id,stamp)
+        ON p.id=v.check_id AND to_jsonb(p.seen)#>>'{}'=v.stamp
     )
     UPDATE checks SET decision='active' WHERE id IN (SELECT id FROM eligible)
+    AND (SELECT count(*) FROM pending)=cardinality($3)
     AND (SELECT count(*) FROM eligible)=cardinality($3)";
     let n =
         a.db.execute(sql, &[&id, &request.revision, &ids, &seen])

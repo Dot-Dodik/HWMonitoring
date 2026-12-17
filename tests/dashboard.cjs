@@ -720,6 +720,17 @@ async function test() {
   const decision = (choice) =>
     extra().querySelector('[data-choice="' + choice + '"]');
   assert.match($("acceptAll").textContent, /Accept All \([1-9]/);
+  const findService = q => {
+    $("discoveryQuery").value = q;
+    $("discoveryQuery").oninput();
+  };
+  findService("missing-xyz-999");
+  assert.equal($("discoveryEmpty").hidden,false);
+  assert.match($("acceptScope").textContent,/termasuk [1-9][0-9]* di luar filter/);
+  findService("CPU.IOWAIT");
+  assert.equal(extra().hidden,false);
+  assert.equal($("discoveryEmpty").hidden,true);
+  assert.match($("discoveryCount").textContent,/^1 dari /);
   decision("active").click();
   await wait(() => extra().cells[1].textContent === "active");
   assert.equal(decision("active"), null);
@@ -734,7 +745,21 @@ async function test() {
   $("backServices").click();
   await wait(() => $("inventory") && $("discoveryFilters"));
   assert.equal(life("active").getAttribute("aria-pressed"),"true");
-  life("").click();
+  assert.equal($("discoveryQuery").value,"CPU.IOWAIT");
+  $("clearDiscovery").click();
+  assert.equal($("discoveryQuery").value,"");
+  assert.equal(life("").getAttribute("aria-pressed"),"true");
+  for (const role of ["viewer","operator"]) {
+    w.document.body.dataset.role = role;
+    await w.discover(collector.dataset.i);
+    const link = extra().querySelector("[data-history]");
+    assert.ok(link && w.getComputedStyle(link).display !== "none");
+    assert.equal($("inventory").querySelector("[data-choice]"),null);
+    assert.equal($("acceptAll"),null);
+  }
+  w.document.body.dataset.role = "admin";
+  await w.discover(collector.dataset.i);
+  console.log("PASS discovery search, filter round-trip and read-only history controls");
   decision("ignored").click();
   await wait(() => extra().cells[1].textContent === "ignored");
   $("modal").close();

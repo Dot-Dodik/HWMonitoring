@@ -870,6 +870,9 @@ def custom_agent_lab():
             return dict(revision=host["revision"], ids=[c["id"] for c in items],
                         seen=[c["seen"] for c in items])
         api(accept, selection([battery, battery]), 400)
+        api(accept, selection([battery]), 409)
+        assert all(c["decision"] == "new" for c in api(path)["services"])
+        print("PASS Accept All rejects incomplete selection without partial activation")
         api(path + "/services/" + str(battery["id"]),
             dict(decision="ignored", previous="new", misses=0, seen=battery["seen"]), 204)
         api(accept, selection(checks), 409)

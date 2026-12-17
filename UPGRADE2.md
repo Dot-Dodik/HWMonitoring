@@ -17,6 +17,13 @@
 | v19 parsial | Verifikator menolak metrik tidak valid dan hasil akhir yang mendahului putaran terakhir. Persentil 95 dari p95 tiap putaran berbeda dari persentil semua permintaan. | Fixture sintetis hanya menguji parser. Perlu beban campuran bertahap, gangguan dan bukti 24 jam kontinu. |
 | v20 parsial | Lab membandingkan SHA-256 sebelum restore serta isi sebelas tabel termasuk observasi host, notifikasi dan sesi sebelum mencabut sesi salinan. | Perlu VM Ubuntu dan OMV, pemulihan konfigurasi, antrean dan rollback image. |
 
+### v14 · Pencarian discovery dan cakupan Accept All · 17 Desember 2026
+
+- Di Setup → Host management → Discovery, gabungkan pencarian nama layanan dengan filter siklus. Pastikan jumlah terlihat berubah dan kolom pencarian tetap saat kembali dari histori atau selesai Rescan. Hapus filter mengembalikan seluruh daftar. Riwayat layanan aktif dapat dibuka oleh Viewer dan Operator. Keputusan tetap khusus Admin.
+- [Referensi visual Checkmk](https://docs.checkmk.com/latest/images/wato_services_disabled_services.png) memperlihatkan daftar terpisah per kategori, warna status dan ringkasan pemeriksaan. Kandidat mempertahankan satu tabel dengan filter, status berwarna dan jumlah layanan di luar filter. Sesuai PRD, Accept All mempertahankan layanan Vanished dan Ignored. Perbedaan dengan [alur Checkmk](https://docs.checkmk.com/latest/en/wato_services.html) disengaja. Tidak ada klaim setara Ultimate.
+- Uji DOM di tests/dashboard.cjs memeriksa pencarian, navigasi dan visibilitas kontrol. scripts/test-upgrade.py mengirim sebagian daftar saat tiga layanan menunggu. Harus 409 tanpa perubahan baris. Gunakan keputusan individual untuk satu layanan. Penerimaan lengkap tetap memerlukan revisi host, ID dan waktu pengamatan yang sesuai.
+- [Baseline kapasitas a0c20c5](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49937811397/job/153917753426) mencatat p95 495,691 ms dari pengiriman hingga nilai terlihat untuk 20 pengamatan pada 10.000 host dan 200.000 layanan. Kontinuitas 24 jam belum dibuktikan.
+
 ### v15 dan v20 · Riwayat aktivasi · 17 Desember 2026
 
 1. Buka detail layanan sebagai Admin → Aturan ambang → Riwayat aktivasi. Periksa hingga 20 kelompok terbaru, aktor, waktu lokal, revisi dan nilai sebelum/sesudah. Riwayat dimulai dari perubahan setelah migrasi 25. Batas tampilan tidak menghapus catatan lama.
