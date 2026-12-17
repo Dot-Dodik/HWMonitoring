@@ -33,7 +33,8 @@ struct App {
     db: Client,
     writers: ingestion::Writers,
     push_slots: Arc<tokio::sync::Semaphore>,
-    views: [tokio::sync::OnceCell<tokio_postgres::Statement>; 2],
+    search: Option<Client>,
+    views: [tokio::sync::OnceCell<tokio_postgres::Statement>; 4],
     agent: String,
     admin: String,
     viewer: Option<String>,
@@ -191,16 +192,22 @@ async fn dashboard(
     } else {
         include_str!("../dashboard.sql")
     };
-    // Reuse the statement on its owning connection, never cache monitoring results.
-    let query = a.views[usize::from(f.noc)]
-        .get_or_try_init(|| a.db.prepare(sql))
+    // Keep text searches off the overview connection. Each connection owns
+    // separate dashboard and NOC statements, with no cached monitoring data.
+    let search = !f.q.is_empty();
+    let db = if search {
+        a.search.as_ref().unwrap_or(&a.db)
+    } else {
+        &a.db
+    };
+    let slot = usize::from(f.noc) + 2 * usize::from(search);
+    let query = a.views[slot]
+        .get_or_try_init(|| db.prepare(sql))
         .await
         .map_err(db_err)?;
-    let mut data: Value =
-        a.db.query_one(query, &[&f.site, &f.status, &f.q, &offset])
-            .await
-            .map_err(db_err)?
-            .get(0);
+    let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&f.site, &f.status, &f.q, &offset];
+    let row = db.query_one(query, args).await.map_err(db_err)?;
+    let mut data: Value = row.get(0);
     data["actor"] = Value::from(user.actor);
     data["role"] = Value::from(role);
     Ok(Json(data))
@@ -644,6 +651,11 @@ async fn main() {
     assert!((1..=1024).contains(&limit), "invalid MAX_PENDING_PUSH");
     let a = Arc::new(App {
         push_slots: Arc::new(tokio::sync::Semaphore::new(limit)),
+        search: if role == "worker" {
+            None
+        } else {
+            Some(ingestion::connect().await)
+        },
         views: Default::default(),
         directory: identity::Directory::load(),
         viewer,

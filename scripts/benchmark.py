@@ -366,7 +366,7 @@ def mixed_load(port, agent, admin, sql, server):
 
     def send(i, cpu):
         payload = json.dumps(dict(site="load", host=name(i), cpu=cpu, memory=33, disk=40,
-                                  services={f"queue{k}": k for k in range(7)}))
+                                  services={f"queue{k}": k for k in range(27 if skew and i >= 5000 else 7)}))
         begin = time.perf_counter()
         request("ingest", payload)
         return begin, 1000 * (time.perf_counter() - begin)
@@ -380,7 +380,7 @@ def mixed_load(port, agent, admin, sql, server):
         begin = time.perf_counter()
         result = json.loads(request("dashboard?site=load"))
         elapsed = 1000 * (time.perf_counter() - begin)
-        assert (result["hosts"], result["matches"], len(result["rows"])) == (count, count*10, 50)
+        assert (result["hosts"], result["matches"], len(result["rows"])) == (count, service_count, 50)
         return elapsed
 
     def workbook(gate):
@@ -404,11 +404,16 @@ def mixed_load(port, agent, admin, sql, server):
 
     previous = 0
     with ThreadPoolExecutor(10) as pool:
-        for count, cpu in ((1000, 31), (5000, 32), (10000, 33)):
-            # Discovery activates the seven synthetic extras before the measured wave.
-            list(pool.map(lambda i: send(i, 20), range(previous, count)))
+        for count, cpu, skew in ((1000, 31, False), (5000, 32, False),
+                                 (10000, 33, False), (10000, 34, True)):
+            service_count = count * (20 if skew else 10)
+            # In the final stage only the upper half grows from 10 to 30 services.
+            list(pool.map(lambda i: send(i, 20), range(5000 if skew else previous, count)))
             sql("UPDATE checks SET decision='active' WHERE decision='new'; ANALYZE checks")
             before = int(sql("SELECT count(*) FROM samples"))
+            sql("""CREATE TABLE wave_baseline AS SELECT c.id,count(s.check_id) AS points
+                FROM checks c LEFT JOIN samples s ON c.id=s.check_id GROUP BY c.id""")
+            assert int(sql("SELECT count(*) FROM wave_baseline")) == service_count
             width = count // 20
             ingest, visible, search, dashboard, books = [], [], [], [], []
             for first in range(0, count, width):
@@ -432,17 +437,16 @@ def mixed_load(port, agent, admin, sql, server):
                 for task in tasks:
                     ingest.extend(task.result())
             assert len(ingest) == count and server.poll() is None
-            assert int(sql("SELECT count(*) FROM samples")) - before == count * 10
-            # Exactly one sample per active service in this stage, including older hosts.
-            mismatch = sql(f"""SELECT count(*) FROM (
-                SELECT c.id FROM checks c LEFT JOIN samples s ON c.id=s.check_id
-                GROUP BY c.id HAVING count(s.check_id) <>
-                  (CASE WHEN c.service IN ('CPU','Memory','Filesystem /') THEN 1 ELSE 0 END)
-                  + 1 + (c.host<'lab-01000' AND {count}>1000)::int
-                  + (c.host<'lab-05000' AND {count}>5000)::int
+            assert int(sql("SELECT count(*) FROM samples")) - before == service_count
+            # Every active service in the measured wave must gain exactly one sample.
+            mismatch = sql("""SELECT count(*) FROM (
+                SELECT b.id FROM wave_baseline b LEFT JOIN samples s ON b.id=s.check_id
+                GROUP BY b.id,b.points HAVING count(s.check_id) <> b.points+1
                 ) bad""")
             assert mismatch == "0", mismatch
-            print(json.dumps(dict(profile="concurrent", hosts=count, services=count*10,
+            sql("DROP TABLE wave_baseline")
+            print(json.dumps(dict(profile="concurrent", hosts=count, services=service_count,
+                                  services_per_host=[10, 30] if skew else [10],
                                   ingest=stats(ingest), probe_to_dashboard=stats(visible),
                                   exact_search=stats(search), dashboard=stats(dashboard),
                                   xlsx=stats(books))), flush=True)

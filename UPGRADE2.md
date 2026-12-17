@@ -234,6 +234,14 @@ Uji `scoped_workbooks` memeriksa 1.515 layanan pada 68 host sintetis, 23 layanan
 - Contoh sintetis `GET /api/reports/xlsx?scope=full&site=compare&hosts=peer,probe&metric=Loss%20A`. Tanpa `metric` tersedia lima lembar. Dengan grafik, pilih 2–8 host dengan layanan numerik aktif yang sama dan satuan identik. Urutan seri mengikuti parameter hosts. Layanan atau host hilang menghasilkan 404. Duplikat, satuan campuran dan kombinasi dengan host atau services menghasilkan 400.
 - Uji penerimaan melalui `scripts/test-upgrade.py` dan `tests/dashboard.cjs` di Rust and Compose. Periksa isolasi site, pengecualian host lain, nilai dan urutan seri serta reset pilihan. Portal AddOn memiliki hostRegex. Di sini pilihan eksplisit terbatas pada halaman aktif dan pengguna dapat mengetik atau mencari nama layanan. Pemilihan lintas halaman, kesetaraan visual Ultimate dan pemeriksaan di Excel masih terbuka.
 
+### v19 · Sebaran layanan dan pembacaan bersamaan · 17 Desember 2026
+
+[Baseline e492193](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49936782505/job/153914220993) menggunakan satu koneksi bersama untuk pencarian dan dashboard. Pada 10.000 host × 10 layanan, p95 ingest 8,287 ms, pencarian 409,154 ms, dashboard 266,597 ms, ekspor 239,658 ms dan pengiriman hingga terbaca 479,674 ms. Pemulihan PostgreSQL sintetis mencatat pembacaan 0,599 detik dan hasil tulis terlihat 0,605 detik. Tiga sampel bertahan setelah proses berhenti. Smoke hanya memverifikasi 900 sampel.
+
+- Server kini membuka satu koneksi PostgreSQL tambahan untuk pencarian teks pada dashboard dan NOC. Worker tetap tanpa koneksi pencarian. Pernyataan SQL disiapkan terpisah per koneksi. Perhitungkan satu slot tambahan per proses HTTP.
+- Setelah tiga tahap awal, aktifkan 20 layanan tambahan pada 5.000 host terakhir. Pastikan 5.000 × 10 + 5.000 × 30 = 200.000 layanan. Pada setiap tahap simpan jumlah sampel per layanan sebelum gelombang dan pastikan bertambah tepat satu. Hanya basis data uji sementara yang memakai tabel wave_baseline.
+- Bandingkan keluaran concurrent per ukuran di job isolated-benchmark. Perbedaan runner dan cache membatasi kesimpulan sebab akibat. Pengukuran loopback ini tidak membuktikan kapasitas produksi atau uji kontinu 24 jam.
+
 ### v19–v20 · Pengujian kapasitas dan pemulihan · 17 Desember 2026
 
 - [CI 05eb14c](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49927652926) lulus pemilihan metrik lintas host dan pemulihan 16 tabel. Profil baru diuji dalam job isolated-benchmark melalui `python3 scripts/benchmark.py`, `python3 scripts/endurance.py smoke` dan `python3 scripts/test-upgrade.py` pada loopback.
