@@ -36,11 +36,44 @@ push(){
 }
 push 18081
 push 18082
+# Both replicas poll the same due row. Expect one claim and one completion.
+sql(){
+  psql -XAtq -v ON_ERROR_STOP=1 -c "$1"
+}
+wait_report(){
+  for attempt in $(seq 1 20); do
+    if [ "$(sql "SELECT count(*) FROM report_schedule WHERE generation=$1 AND generated_at IS NOT NULL AND due>now() AND failures=0")" = 1 ]; then
+      return 0
+    fi
+    sleep 1
+  done
+  sql "SELECT id,generation,generated_at,due,failures FROM report_schedule"
+  return 1
+}
+sql "INSERT INTO report_schedule(check_id,days,daily_at)
+     SELECT min(id),1,((now() AT TIME ZONE 'Asia/Jakarta')+interval '2 hours')::time FROM checks;
+     UPDATE report_schedule SET due=now()"
+wait_report 3
+# Replaying a completed lease must not replace the workbook.
+save=$(cat src/save-report.sql)
+sql "PREPARE finish(bigint,bigint,bytea) AS $save;
+     EXECUTE finish(1,2,decode('00','hex'))"
+test "$(sql 'SELECT generation=3 AND length(workbook)>100 FROM report_schedule')" = t
+# Simulate a stopped worker after it claims the second run.
+claim=$(cat src/claim-report.sql)
+sql "BEGIN; UPDATE report_schedule SET due=now(); $claim; COMMIT" >/dev/null
+test "$(sql 'SELECT generation FROM report_schedule')" = 4
 case "$leader" in
  api-a) kill "$one"; wait "$one" || true; one=; survivor=18082 ;;
  api-b) kill "$two"; wait "$two" || true; two=; survivor=18081 ;;
  *) echo "No maintenance owner"; exit 1 ;;
 esac
+sql "UPDATE report_schedule SET due=now()-interval '1 second'"
+wait_report 6
+sql "PREPARE finish(bigint,bigint,bytea) AS $save;
+     EXECUTE finish(1,4,decode('00','hex'))"
+test "$(sql 'SELECT generation=6 AND length(workbook)>100 FROM report_schedule')" = t
+echo 'PASS two report workers, expired lease recovery and stale completion rejection'
 push "$survivor"
 sleep 6
 after=$(owner)
