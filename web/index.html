@@ -1653,10 +1653,9 @@
         if (ticket !== seq) return;
         if (viewOwner !== JSON.stringify([r.actor,r.role])) { drafts.clear(); updateChangeCount(); }
         viewOwner = JSON.stringify([r.actor, r.role]);
-        const fields = nocMode ? ["site","host","stale","total","crit","warn","unknowns","service","state","device_class","hardware_critical","hardware_warning"] :
-          ["site","host","service","state","value","unit","seen"];
+        const exportNoc = nocMode;
         const filename = "hwmonitoring-" + (nocMode ? "noc" : "services") + "-" + (page+1) + ".csv";
-        $("pageCsv").onclick = () => saveCsv(r.rows, fields, filename);
+        $("pageCsv").onclick = () => exportDashboardPage(r.rows, exportNoc, filename);
         $("pageCsv").disabled = !r.rows.length;
         document.body.dataset.role = r.role || "viewer";
         $("role").textContent = document.body.dataset.role.toUpperCase() + (/^(ldap|local)\//.test(r.actor) ? " · " + r.actor.split("/")[1] : "");
@@ -2796,6 +2795,16 @@
           apply.disabled = revise.disabled = discard.disabled = false;
         }
       };
+    }
+    function exportDashboardPage(rows, noc, filename) {
+      if (!noc) return saveCsv(rows, ["site","host","service","state","value","unit","seen"], filename);
+      const fields = ["site","host","stale","total","crit","warn","unknowns","service","state",
+        "device_class","hardware_critical","hardware_warning","alarm_service","alarm_state","alarm_sample","alarm_historical"];
+      saveCsv(rows.map(row => {
+        const alarm = row.hardware_source;
+        return {...row, alarm_service:alarm?.service, alarm_state:alarm?.state,
+          alarm_sample:alarm?.ts, alarm_historical:alarm?.historical};
+      }), fields, filename);
     }
     function saveCsv(rows, fields, filename) {
       const keys = fields || ["site","host","alias","status","mode","health","last_seen","active","pending","ignored","samples","ok_pct","last_problem"];

@@ -31,6 +31,10 @@
 - Uji penerimaan scripts/test-upgrade.py memeriksa urutan, batas hari, jeda, sampel berulang, hari kosong dan 300 perubahan. tests/dashboard.cjs memeriksa klik, fokus dan baris terpilih. Anotasi, tampilan lintas objek, kalender, uji visual empat lebar dan pembuktian kesetaraan Ultimate masih terbuka.
 - [CI sebelumnya untuk SLA dan pemulihan](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49957482621) pada 3400529 belum mencakup pita ini.
 
+### v18 · Export CSV halaman NOC · 17 Desember 2026
+
+[Uji NOC d13f3e9](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/50017545922/job/154182394384) lulus untuk transisi baterai historis ke disk terkini. CSV menambahkan empat kolom di akhir agar layanan hasil pencarian tidak tertukar dengan alarm prioritas. `alarm_service` dan `alarm_state` mengidentifikasi sumber, `alarm_sample` menyimpan waktu asli, dan `alarm_historical` bernilai true untuk histori atau false untuk kondisi terkini. Tanpa alarm keempatnya kosong. Uji DOM membaca kembali CSV termasuk nama berawalan tanda sama dengan. Cakupan tetap sebatas halaman aktif. Laporan XLSX tidak berubah.
+
 ### v18 · Sumber alarm perangkat keras · 17 Desember 2026
 
 - [CI f4d6211](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/50015780432/job/154176437914) lulus untuk profil disk Windows sebelum perubahan ini. Mengikuti alur peringatan perangkat keras AddOn, kartu kini memisahkan layanan hasil pencarian dari sumber alarm dan menyediakan tombol detail dengan waktu sampel.

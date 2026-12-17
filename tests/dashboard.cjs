@@ -315,6 +315,31 @@ async function test() {
   assert.equal(alarmLink.querySelector("b b"),null);
   assert.equal(alarmCard.querySelector("button").dataset.i,"1");
   console.log("PASS hardware alarm target, escaped name and historical timestamp label");
+  let alarmBlob;
+  const priorCreate = w.URL.createObjectURL, priorRevoke = w.URL.revokeObjectURL;
+  const priorClick = w.HTMLAnchorElement.prototype.click;
+  w.URL.createObjectURL = blob => { alarmBlob = blob; return "blob:alarm"; };
+  w.URL.revokeObjectURL = () => {};
+  w.HTMLAnchorElement.prototype.click = function() { assert.equal(this.download,"hwmonitoring-noc-1.csv"); };
+  w.exportDashboardPage([
+    {service:"Memory",state:"OK",hardware_source:{service:"=Test",state:"CRIT",ts:"2026-12-17T02:00:00Z",historical:true}},
+    {hardware_source:{service:"Storage_Health_Test",state:"WARN",historical:false}},
+    {hardware_source:null}
+  ],true,"hwmonitoring-noc-1.csv");
+  w.HTMLAnchorElement.prototype.click = priorClick;
+  w.URL.createObjectURL = priorCreate;
+  if (priorRevoke) w.URL.revokeObjectURL = priorRevoke;
+  const alarmLines = (await new Promise((resolve,reject) => {
+    const reader = new w.FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsText(alarmBlob);
+  })).split("\r\n");
+  assert.match(alarmLines[0], /alarm_service,alarm_state,alarm_sample,alarm_historical$/);
+  assert.match(alarmLines[1], /"Memory","OK".*"'=Test","CRIT","2026-12-17T02:00:00Z","true"$/);
+  assert.match(alarmLines[2], /"Storage_Health_Test","WARN","","false"$/);
+  assert.match(alarmLines[3], /"","","",""$/);
+  console.log("PASS NOC CSV focus, protected formula, historical, current and absent alarm");
   const openBook = $("cards").querySelector("[data-book]");
   assert.ok(openBook);
   const bookUrl = url + "/api/hosts/" + openBook.dataset.book + "/contacts";
