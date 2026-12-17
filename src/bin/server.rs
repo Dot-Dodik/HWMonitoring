@@ -42,8 +42,12 @@ enum Role {
 
 #[path = "../delivery.rs"]
 mod delivery;
+#[path = "../export.rs"]
+mod export;
 #[path = "../identity.rs"]
 mod identity;
+#[path = "../xlsx.rs"]
+mod xlsx;
 use axum::Extension;
 use identity::User;
 
@@ -307,6 +311,7 @@ async fn main() {
         .route("/api/reports", get(management::reporting))
         .route("/api/dashboard", get(dashboard))
         .route("/api/checks/{id}", get(detail))
+        .route("/api/checks/{id}/xlsx", get(export::download))
         .route("/api/checks/{id}/ack", post(ack))
         .route("/api/checks/{id}/rule", post(rules::save))
         .route("/api/notifications", get(rules::list))

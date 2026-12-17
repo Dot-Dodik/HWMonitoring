@@ -698,7 +698,7 @@
         "</div></div></article>"
       );
     }
-    async function api(path, body) {
+    async function api(path, body, binary = false) {
       const res = await fetch("/api/" + path, {
         method: body ? "POST" : "GET",
         headers: {
@@ -720,6 +720,7 @@
                   ? "Agen pull belum merespons. Periksa konfigurasi dan identitas host."
                   : "API error " + res.status,
         );
+      if (binary) return res.blob();
       if (res.status !== 204) return res.json();
     }
     // Adapted from Dot-Dodik/AddOn-cmk-Rust cmk-noc (MIT, bff7573).
@@ -949,6 +950,10 @@
           slaReport(d.sla) +
           chart(d.history || [], c.unit || "%") +
           "<small>Hingga 120 sampel terakhir dalam satuan yang sama</small>" +
+          '<p class="row"><select id="xlsxDays" aria-label="Rentang ekspor">' +
+          '<option value="1">24 jam</option><option value="30">30 hari</option>' +
+          '<option value="365">365 hari</option><option value="1825">1.825 hari</option>' +
+          '</select><button class="green" id="xlsx">Unduh XLSX</button></p>' +
           ruleForm(c) +
           (c.state === "OK"
             ? ""
@@ -971,6 +976,21 @@
             )
             .join("");
         $("modal").showModal();
+        $("xlsx").onclick = async e => {
+          const button = e.currentTarget, days = $("xlsxDays").value;
+          button.disabled = true;
+          try {
+            const blob = await api(path + "/xlsx?days=" + days, null, true);
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(blob);
+            link.download = "rustmon-" + id + "-" + days + "d.xlsx";
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+          } catch (err) {
+            if (button.isConnected) $("err").textContent =
+              err.message === "API error 404" ? "Tidak ada data untuk rentang ini." : err.message;
+          } finally { button.disabled = false; }
+        };
         async function updateRule(reset) {
           try {
             const warn = reset ? null : Number($("warn").value);
