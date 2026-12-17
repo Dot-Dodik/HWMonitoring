@@ -938,7 +938,22 @@ def dashboard_baseline(port, token, admin, sql, server):
     assert card["host_id"] == int(sql("SELECT id FROM monitored_hosts WHERE site='noclab' AND host='PC-02'"))
     assert "contacts" not in card
     assert card["device_class"] == "ENDPOINT" and card["hardware_critical"] and card["stale"]
+    source = card["hardware_source"]
+    assert source["id"] == card["id"] and source["historical"] and source["state"] == "CRIT"
+    assert source["service"] == "Health_Battery" and card["state"] == "UNKNOWN"
+    sql("""INSERT INTO checks(site,host,service,value,state,seen) VALUES
+           ('noclab','PC-02','Memory',10,'OK',now()),
+           ('noclab','PC-02','Storage_Health_Test',20,'WARN',now())""")
+    view = "site=noclab&noc=true&q=PC-02%20Memory"
+    mixed, = page(view)["rows"]
+    assert not mixed["stale"] and mixed["state"] == "OK" and mixed["id"] != source["id"]
+    assert mixed["hardware_source"] == source
     sql("UPDATE samples SET ts=now()-interval '25 hours' WHERE check_id=" + str(card["id"]))
+    updated, = page(view)["rows"]
+    evidence = updated["hardware_source"]
+    assert evidence["service"] == "Storage_Health_Test" and evidence["state"] == "WARN"
+    assert not evidence["historical"] and not updated["hardware_critical"]
+    print("PASS active NOC host with stale battery, filtered focus and historical alarm expiry")
     assert page("site=noclab&noc=true")["health"]["hardware_critical"] == 0
     assert page("site=absent&noc=true")["health"]["infra"] == 0
     # Uncommitted queue rows cannot be seen by any relay. No external targets.

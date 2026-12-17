@@ -429,6 +429,8 @@
     #cards button { display:grid; gap:7px; text-align:left; white-space:normal; height:auto; overflow-wrap:anywhere; padding:14px; }
     #cards article { display:flex; flex-direction:column; min-width:0 }
     #cards article > button[data-i] { flex:1 }
+    #cards button[data-alarm] { padding:8px 14px; border-left:4px solid #ffca54 }
+    #cards button[data-alarm="CRIT"] { border-left-color:#ff626c }
     #cards button[data-book] { color:var(--green); padding:7px 14px; border-top:0 }
     body.light #cards button[data-book] { color:#006044 }
     body.wallboard #cards button[data-book] { display:none }
@@ -1035,6 +1037,8 @@
     }
     function hostCard(c) {
       const health = c.crit ? "CRIT" : c.warn ? "WARN" : c.unknowns ? "UNKNOWN" : "OK";
+      const source = c.hardware_source;
+      const alarm = source && Number.isSafeInteger(source.id) && ["CRIT","WARN"].includes(source.state);
       const bookName = esc(c.site+" / "+c.host).replaceAll('"',"&quot;");
       const book = ["admin","operator"].includes(document.body.dataset.role) &&
         Number.isSafeInteger(c.host_id) && c.host_id > 0;
@@ -1042,10 +1046,15 @@
         <small>${esc(c.site)} · ${c.stale ? "STALE" : "ACTIVE"}</small>
         <strong>${esc(c.host)}</strong>${badge(health)}
         <small>${esc(c.device_class || "UNCLASSIFIED")}</small>
-        ${c.hardware_critical || c.hardware_warning ? '<b>Perangkat keras · ' +
+        ${!alarm && (c.hardware_critical || c.hardware_warning) ? '<b>Perangkat keras · ' +
           (c.hardware_critical ? 'CRIT' : 'WARN') + (c.stale ? ' · data terakhir' : '') + '</b>' : ''}
         <span>${c.total} layanan · ${c.crit} kritis · ${c.warn} peringatan · ${c.unknowns} tak diketahui</span>
         <small>${esc(c.service)} · ${esc(c.state)}${c.acked ? " · ✓ ACK" : ""} →</small></button>
+        ${alarm ? `<button type="button" data-i="${source.id}" data-alarm="${source.state}">
+          <b>Perangkat keras · ${source.state} · ${esc(source.service)}</b>
+          <small>${source.historical ? "Histori 24 jam" : "Sampel terakhir"} ·
+            ${esc(new Date(source.ts).toLocaleString("id-ID",{timeZoneName:"shortOffset"}))} →</small>
+        </button>` : ""}
         ${book ? `<button type="button" data-book="${c.host_id}" data-name="${bookName}"
           aria-label="Cardbook · ${bookName}">Cardbook</button>` : ""}</article>`;
     }

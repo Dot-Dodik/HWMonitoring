@@ -6,9 +6,10 @@ WITH scoped AS (
      OR lower(c.service) ~ '^storage_health_[^[:space:]]'
      OR lower(c.service) ~ '^(health_storage|storage_health|health_battery) [(]'
      THEN CASE WHEN c.state='UNKNOWN' AND c.seen<now()-interval '180 seconds'
-       THEN (SELECT s.state FROM samples s WHERE s.check_id=c.id AND s.state IN ('OK','WARN','CRIT')
+       THEN (SELECT jsonb_build_object('state',s.state,'ts',s.ts,'historical',true)
+             FROM samples s WHERE s.check_id=c.id AND s.state IN ('OK','WARN','CRIT')
              AND s.ts>=now()-interval '24 hours' AND s.ts<=now() ORDER BY s.ts DESC LIMIT 1)
-       ELSE c.state END END AS hardware,
+       ELSE jsonb_build_object('state',c.state,'ts',c.seen,'historical',false) END END AS hardware,
    CASE c.state WHEN 'CRIT' THEN 0 WHEN 'WARN' THEN 1 WHEN 'UNKNOWN' THEN 2 ELSE 3 END AS priority
  FROM checks c JOIN monitored_hosts h USING(site,host)
  WHERE h.status='enabled' AND c.decision='active' AND ($1='' OR c.site=$1)
@@ -16,8 +17,8 @@ WITH scoped AS (
  SELECT site,host,max(seen)<now()-interval '180 seconds' AS stale,
    count(*) AS total,count(*) FILTER(WHERE state='CRIT') AS crit,
    count(*) FILTER(WHERE state='WARN') AS warn,count(*) FILTER(WHERE state='UNKNOWN') AS unknowns,
-   coalesce(bool_or(hardware='CRIT'),false) AS hardware_critical,
-   coalesce(bool_or(hardware='WARN'),false) AS hardware_warning,
+   coalesce(bool_or(hardware->>'state'='CRIT'),false) AS hardware_critical,
+   coalesce(bool_or(hardware->>'state'='WARN'),false) AS hardware_warning,
    CASE WHEN lower(host) ~ '(^|[._-])(mikrotik|router|ruijie|reyee|unifi|omada|switch|firewall|server|srv|ap|sw|fw)[0-9]*([._-]|$)' THEN 'INFRA'
         WHEN lower(host) ~ '(^|[._-])(pc|laptop|pda|desktop|notebook)[0-9]*([._-]|$)' THEN 'ENDPOINT'
         ELSE 'UNCLASSIFIED' END AS device_class,
@@ -33,6 +34,16 @@ WITH scoped AS (
  SELECT * FROM devices JOIN focus USING(site,host)
 ), page AS (
  SELECT * FROM cards ORDER BY stale DESC,tier,crit DESC,warn DESC,site,host LIMIT 50 OFFSET $4
+), alarm AS (
+ -- The service matching a search can differ from the host's hardware alert.
+ SELECT DISTINCT ON (s.site,s.host) s.site,s.host,
+   s.hardware || jsonb_build_object('id',s.id,'service',s.service) AS hardware_source
+ FROM scoped s JOIN page p USING(site,host)
+ WHERE s.hardware->>'state' IN ('CRIT','WARN')
+ ORDER BY s.site,s.host,(s.hardware->>'state'='CRIT') DESC,
+   (s.hardware->>'historical')::boolean,(s.hardware->>'ts')::timestamptz DESC,s.id
+), visible AS (
+ SELECT p.*,a.hardware_source FROM page p LEFT JOIN alarm a USING(site,host)
 )
 SELECT jsonb_build_object(
  'sites',(SELECT coalesce(jsonb_agg(DISTINCT site),'[]') FROM monitored_hosts WHERE status='enabled'),
@@ -49,4 +60,4 @@ SELECT jsonb_build_object(
  'services',(SELECT count(*) FROM scoped),
  'states',(SELECT coalesce(jsonb_object_agg(state,n),'{}') FROM (SELECT state,count(*) n FROM scoped GROUP BY state) a),
  'matches',(SELECT count(*) FROM cards),
- 'rows',(SELECT coalesce(jsonb_agg(page ORDER BY stale DESC,tier,crit DESC,warn DESC,site,host),'[]') FROM page))
+ 'rows',(SELECT coalesce(jsonb_agg(visible ORDER BY stale DESC,tier,crit DESC,warn DESC,site,host),'[]') FROM visible))

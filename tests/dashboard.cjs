@@ -304,6 +304,17 @@ async function test() {
   assert.equal($("summarySite").textContent, "ci");
   assert.ok($("serviceTable").hidden);
   assert.ok($("cards").children.length > 0);
+  const alarmCard = w.document.createElement("div");
+  alarmCard.innerHTML = w.hostCard({site:"lab",host:"PC-01",id:1,service:"Memory",state:"OK",
+    hardware_critical:true,stale:false,hardware_source:{id:8,state:"CRIT",service:"Health_Battery <b>",
+      historical:true,ts:"2026-12-17T02:00:00Z"}});
+  const alarmLink = alarmCard.querySelector('[data-alarm="CRIT"]');
+  assert.equal(alarmLink.dataset.i,"8");
+  assert.match(alarmLink.textContent,/Health_Battery <b>/);
+  assert.match(alarmLink.textContent,/Histori 24 jam/);
+  assert.equal(alarmLink.querySelector("b b"),null);
+  assert.equal(alarmCard.querySelector("button").dataset.i,"1");
+  console.log("PASS hardware alarm target, escaped name and historical timestamp label");
   const openBook = $("cards").querySelector("[data-book]");
   assert.ok(openBook);
   const bookUrl = url + "/api/hosts/" + openBook.dataset.book + "/contacts";

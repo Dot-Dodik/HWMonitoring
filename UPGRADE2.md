@@ -31,6 +31,12 @@
 - Uji penerimaan scripts/test-upgrade.py memeriksa urutan, batas hari, jeda, sampel berulang, hari kosong dan 300 perubahan. tests/dashboard.cjs memeriksa klik, fokus dan baris terpilih. Anotasi, tampilan lintas objek, kalender, uji visual empat lebar dan pembuktian kesetaraan Ultimate masih terbuka.
 - [CI sebelumnya untuk SLA dan pemulihan](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49957482621) pada 3400529 belum mencakup pita ini.
 
+### v18 · Sumber alarm perangkat keras · 17 Desember 2026
+
+- [CI f4d6211](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/50015780432/job/154176437914) lulus untuk profil disk Windows sebelum perubahan ini. Mengikuti alur peringatan perangkat keras AddOn, kartu kini memisahkan layanan hasil pencarian dari sumber alarm dan menyediakan tombol detail dengan waktu sampel.
+- Uji penerimaan sintetis mencakup host aktif dengan Memory OK, disk WARN dan baterai UNKNOWN dengan riwayat CRIT. Kartu menandai histori baterai meski host aktif. Setelah sampel melampaui 24 jam, kartu menunjuk disk WARN. Pada tingkat alarm yang sama, layanan terkini diutamakan.
+- Hanya satu sumber prioritas tampil per kartu. Belum ada pembuktian kesetaraan visual Ultimate atau uji kontinu 24 jam.
+
 ### v14–15 dan v18 · Disk Windows dan metrik lokal · 17 Desember 2026
 
 - [CI 5407108](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/50007951145/job/154150028116) memverifikasi restart PostgreSQL sebelum perubahan ini. Referensi baca [cmkagent-rust](https://github.com/Dot-Dodik/cmkagent-rust) membedakan Health_Storage (Model) pada Linux dan Storage_Health_Model pada Windows. NOC kini mengenali kedua pola. Inventaris mengelompokkan Info_CPU, Health_RAM, Info_RAM_Usage, Info_Network dan Info_OS sesuai cabangnya.
