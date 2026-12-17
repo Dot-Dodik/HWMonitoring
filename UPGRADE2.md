@@ -15,7 +15,7 @@
 | v17 parsial | Atur urutan dan lebar empat widget ringkasan. Reset mengembalikan tata letak. Penyimpanan lokal v2 per aktor, peran dan site dengan pembacaan v1 sebagai cadangan. Gunakan tombol atau seret kartu saat editor terbuka. | Salinan server manual per Admin dan site, dengan satu pembaca tambahan. Grup dan sinkronisasi otomatis masih terbuka. |
 | v18 parsial | CSV inventaris dan XLSX layanan, kejadian, matriks, SLA layanan serta SLA host berbasis observasi eksplisit. | Matriks kesetaraan AddOn dan uji kegagalan eskalasi tetap terbuka. |
 | v19 parsial | Verifikator menolak metrik tidak valid dan hasil akhir yang mendahului putaran terakhir. Persentil 95 dari p95 tiap putaran berbeda dari persentil semua permintaan. | Fixture sintetis hanya menguji parser. Perlu beban campuran bertahap, gangguan dan bukti 24 jam kontinu. |
-| v20 parsial | Lab membandingkan SHA-256 sebelum restore serta isi sebelas tabel termasuk observasi host, notifikasi dan sesi sebelum mencabut sesi salinan. | Perlu VM Ubuntu dan OMV, pemulihan konfigurasi, antrean dan rollback image. |
+| v20 parsial | Lab membandingkan SHA-256 sebelum restore serta isi 20 tabel termasuk observasi host, notifikasi dan sesi sebelum mencabut sesi salinan. | Perlu VM Ubuntu dan OMV, pemulihan konfigurasi, antrean dan rollback image. |
 
 ### v16 · Urutan status layanan · 17 Desember 2026
 
@@ -46,6 +46,13 @@
 5. Bukti sebelumnya [3eaba1a](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49893770385/job/153761442193) lulus ekspor 500 layanan serentak, tiga putaran 10.000 laporan dan pemulihan 14 tabel. Belum ada bukti 24 jam dari putaran pendek tersebut.
 
 [CI 7243b34](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49904284317) lulus setelah pengulangan job Compose pada 17 Desember 2026. Uji riwayat aturan, pembatalan, konflik dua editor, pemulihan serta tampilan sumber aktif lulus di lab sintetis.
+
+### v20 · Pemulihan jadwal dan berkas Excel · 17 Desember 2026
+
+- [CI 8108ee3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49968551251/job/154020883694) lulus untuk 17 tabel dan tiga pengamatan dashboard mode smoke. Perluasan berikut menambahkan access_audit, contact_policy dan report_schedule. Jumlah tabel merupakan cakupan pembandingan, bukan jumlah seluruh tabel basis data.
+- Pada basis data lab, buat kebijakan supervisor WIT dan jadwal laporan satu hari WITA. Majukan waktu eksekusi pertama supaya scheduler Rust menghasilkan XLSX sebelum backup. Unduh melalui API dan periksa struktur ZIP, CRC dan lembar pertama. Setelah pemulihan, unduh lagi melalui API salinan lalu cocokkan SHA-256 kedua berkas.
+- Bandingkan 20 tabel sebelum menghapus sesi salinan. Setelah salinan dihentikan, cocokkan ulang antrean, kontak, kebijakan serta jadwal dengan sumber. Audit dapat bertambah karena permintaan baru. Verifikasi lagi sumber untuk memastikan isinya tetap.
+- Cakupan hanya PostgreSQL sementara pada loopback. Konfigurasi OS, volume Docker, rollback image dan pemulihan VM Ubuntu/OMV masih terbuka.
 
 ### v19 · Waktu sampai nilai baru terbaca · 17 Desember 2026
 

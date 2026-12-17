@@ -55,13 +55,19 @@ def cycle(port, token, number):
 
 def candidate_recovery(folder, env, sql):
     """Cold restore on an independent database in the disposable loopback cluster."""
+    from io import BytesIO
+    from zipfile import ZipFile
+
     queues = ("host_cardbook", "contact_queue", "webhook_queue")
+    preserved = (*queues, "contact_policy", "report_schedule")
+    report = {}
 
     def manifest():
         result = {}
         for table in ("rustmon_migrations", "monitored_hosts", "host_config_history",
                       "checks", "samples", "host_inventory", "events", "local_admin",
-                      "notifications", "directory_sessions", "host_observations", "rule_history", "dashboard_layouts", "service_maintenance", *queues):
+                      "notifications", "directory_sessions", "host_observations", "rule_history", "dashboard_layouts", "service_maintenance",
+                      "access_audit", *preserved):
             result[table] = sql(f"""SELECT count(*),md5(string_agg(payload, ',' ORDER BY payload))
                 FROM (SELECT to_jsonb(t)::text AS payload FROM public.{table} t) records""")
         return result
@@ -90,6 +96,35 @@ def candidate_recovery(folder, env, sql):
                 conn.request("POST", f"/api/checks/{check}/rule", json.dumps(rule), headers)
                 assert conn.getresponse().status == 204
             assert sql("SELECT count(*) FROM rule_history") != "0"
+            # Exercise the release scheduler now. The next slot stays well
+            # beyond the restore, independent of the CI runner's local time.
+            sql(f"""BEGIN;
+                INSERT INTO contact_policy(person,zone,daily_at,weekdays,delay_minutes)
+                VALUES('supervisor','WIT','08:15',true,15);
+                INSERT INTO report_schedule(check_id,days,zone,daily_at,weekdays)
+                VALUES({check},1,'WITA',((now() AT TIME ZONE 'Asia/Makassar')+interval '6 hours')::time,true);
+                UPDATE report_schedule SET due=now()-interval '1 second' WHERE check_id={check};
+                COMMIT;""")
+            report["path"] = f"/api/checks/{check}/scheduled?days=1"
+            deadline = time.monotonic() + 20
+            while sql("SELECT count(*) FROM report_schedule WHERE workbook IS NOT NULL AND failures=0") != "1":
+                if time.monotonic() >= deadline or server.poll() is not None:
+                    raise RuntimeError("lab schedule did not generate the workbook")
+                time.sleep(.25)
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("GET", report["path"], headers={"Authorization": "Bearer " + admin})
+            response = conn.getresponse()
+            data = response.read()
+            if response.status != 200:
+                raise RuntimeError(f"scheduled workbook HTTP {response.status}")
+            with ZipFile(BytesIO(data)) as book:
+                if book.testzip() is not None or not book.read("xl/worksheets/sheet1.xml"):
+                    raise RuntimeError("invalid scheduled workbook")
+            digest = hashlib.sha256(data).hexdigest()
+            if setup:
+                report["sha256"] = digest
+            elif digest != report["sha256"]:
+                raise RuntimeError("restored workbook differs from generated report")
         layout = dict(site="fixture", revision=0, order=[2, 0, 1, 3], wide=[2], reader="token/operator")
         with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
             headers["Authorization"] = "Bearer " + admin
@@ -138,6 +173,8 @@ def candidate_recovery(folder, env, sql):
         if counts != "1|1":
             raise RuntimeError("incomplete queue fixture")
     started = time.monotonic()
+    if sql("SELECT count(*) FROM access_audit") == "0":
+        raise RuntimeError("missing audit evidence before backup")
     original = manifest()
     backup = folder / "candidate.dump"
     sp.run(["pg_dump", "-Fc", "-f", backup], env=env, check=True)
@@ -205,13 +242,13 @@ def candidate_recovery(folder, env, sql):
         assert persisted == "3|3", persisted
         recovered = time.monotonic() - restore_start
         after = manifest()
-        if any(after[table] != original[table] for table in queues):
-            raise RuntimeError("restored queue changed after isolated restart")
+        if any(after[table] != original[table] for table in preserved):
+            raise RuntimeError("restored queue, policy or schedule changed after isolated restart")
     finally:
         env["PGDATABASE"] = "postgres"
     if manifest() != original:
         raise RuntimeError("original lab database changed during recovery")
-    print(f"PASS candidate recovery: {len(original)} table checksums, sha256={fingerprint}, hwadmin login, cleared sessions, isolated marker, original preserved, queues unchanged, "
+    print(f"PASS candidate recovery: {len(original)} table checksums, sha256={fingerprint}, hwadmin login, cleared sessions, isolated marker, original preserved, queues unchanged, scheduled XLSX verified, "
           f"read_seconds={readiness['read']:.3f}, write_visible_seconds={readiness['write_visible']:.3f}, "
           f"persisted_samples=3, restore_probe_seconds={recovered:.2f}, "
           f"seconds={time.monotonic()-started:.2f}", flush=True)
