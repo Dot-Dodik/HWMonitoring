@@ -565,10 +565,10 @@ def storage_lab(port, agent, admin, sql, server):
     stamped_push(port, agent, "storage", now-10000, 20)
     sql("UPDATE checks SET ack='fixture' WHERE service='CPU'")
     before = live_state(sql)
-    sql("""CREATE FUNCTION reject_lab_sample() RETURNS trigger LANGUAGE plpgsql AS $
+    sql("""CREATE FUNCTION reject_lab_sample() RETURNS trigger LANGUAGE plpgsql AS $fault$
            BEGIN
              RAISE EXCEPTION USING ERRCODE='53100', MESSAGE='private-fixture';
-           END $;
+           END; $fault$;
            CREATE TRIGGER lab_write_fault AFTER INSERT ON samples
              FOR EACH ROW EXECUTE FUNCTION reject_lab_sample();""")
     try:
