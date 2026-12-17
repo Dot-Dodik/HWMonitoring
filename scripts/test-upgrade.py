@@ -1143,6 +1143,37 @@ def custom_agent_lab():
         print("PASS repeated discovery recovery and two-editor atomic rule activation")
         print("PASS cmkagent-rust add, rescan, guarded Accept All, ignored checks and vanished services")
 
+        # A Windows model suffix and unsupported first reading must not hide disk health.
+        perf = "spin=5400rpm|health=5%;20;10|temp=34C"
+        windows = payload.replace("AgentOS: linux", "AgentOS: windows").replace(
+            '2 "Health_Storage (SSD)" health=5%|temp=47 <b>synthetic</b>',
+            '0 "Health_Storage (SSD)" health=5% baseline\n'
+            f'0 "Storage_Health_NVMe_01" {perf} synthetic model')
+        listener.payload = windows
+        api(path + "/poll", {}, 204)
+        extra, = [c for c in api(path)["services"] if c["decision"] == "new"]
+        assert extra["name"] == "Storage_Health_NVMe_01" and extra["unit"] == "%"
+        api(accept, selection([extra]), 204)
+        target = "checks/" + str(extra["id"])
+        current = api(target)["check"]
+        assert current["value"] == 5 and current["agent_perfdata"] == perf
+        rule = dict(unit="%", revision=current["rule_revision"], warn=20, crit=10)
+        preview, = api(target + "/rule", dict(preview=[dict(id=extra["id"], rule=rule)]))
+        assert preview["pending"] == "CRIT" and preview["current"] == "OK"
+        api(target + "/rule", dict(changes=[dict(id=extra["id"], rule=rule)]), 204)
+        for _ in range(2):
+            api(path + "/poll", {}, 204)
+            assert api(target)["check"]["state"] == "CRIT"
+            rows = api(path)["services"]
+            assert len(rows) == 4 and {c["id"] for c in rows} == set(original_ids.values()) | {extra["id"]}
+            assert next(c for c in rows if c["id"] == battery["id"])["decision"] == "ignored"
+        noc = api("dashboard?site=fixture&noc=true")
+        assert noc["health"]["hardware_critical"] == 1 and noc["rows"][0]["hardware_critical"]
+        api(path + "/services/" + str(extra["id"]),
+            dict(decision="ignored", previous="active", misses=0, seen=api(target)["check"]["seen"]), 204)
+        assert api("dashboard?site=fixture&noc=true")["health"]["hardware_critical"] == 0
+        print("PASS Windows disk discovery, secondary perfdata, rule preview, NOC alert and ignore")
+
     with socketserver.TCPServer((LOCAL, 0), Agent) as listener:
         listener.payload = payload
         worker = threading.Thread(target=listener.serve_forever, daemon=True)

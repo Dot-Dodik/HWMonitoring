@@ -8,8 +8,15 @@ const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_CHECKS: usize = 512;
 
 fn reading(perf: &str) -> Option<(f64, &str)> {
-    let (_, raw) = perf.split_once('=')?;
-    let first = raw.split([';', '|']).next()?;
+    perf.split('|').find_map(component)
+}
+
+fn component(metric: &str) -> Option<(f64, &str)> {
+    let (name, raw) = metric.split_once('=')?;
+    if name.is_empty() {
+        return None;
+    }
+    let first = raw.split(';').next()?;
     let index = first.find(|c: char| !c.is_ascii_digit() && !".+-".contains(c));
     let (number, unit) = first.split_at(index.unwrap_or(first.len()));
     let value: f64 = number.parse().ok()?;
@@ -202,4 +209,12 @@ fn local_check_fixture() {
     let duplicate = body.replace("Info_CPU", "Health_Storage (SSD)");
     assert!(parse(&duplicate, "PC-01", 1000).is_none());
     assert!(parse("<<<check_mk>>>\nHostname: PC-01\n", "PC-01", 0).is_none());
+}
+
+#[test]
+fn first_supported_local_metric() {
+    assert_eq!(reading("a=U|b=2rpm|c=78%;80;90|d=4ms"), Some((78.0, "%")));
+    assert_eq!(reading("a=-7C|b=20%"), Some((-7.0, "°C")));
+    assert_eq!(reading("=88%|bad|x=1ms"), Some((1.0, "ms")));
+    assert_eq!(reading("a=NaN|b=1rpm|-"), None);
 }

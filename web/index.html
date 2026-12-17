@@ -3128,12 +3128,12 @@
     }
     function inventoryTree(host, services, snapshot) {
       const branches = [
-        ["Prosesor", /^(cpu|processor)/i],
-        ["Memori", /^(memory|ram|swap)/i],
+        ["Prosesor", /^(cpu|processor|info_cpu)/i],
+        ["Memori", /^(memory|ram|swap|health_ram|info_ram)/i],
         ["Penyimpanan", /^(disk|storage|filesystem|health_storage)/i],
         ["Sensor", /^(temperature|temp|fan|battery|health_battery)/i],
-        ["Jaringan", /^(ping|network|wifi|latency)/i],
-        ["Sistem dan aplikasi", /^(system|process|uptime|app[._-])/i],
+        ["Jaringan", /^(ping|network|wifi|latency|info_network)/i],
+        ["Sistem dan aplikasi", /^(system|process|uptime|app[._-]|info_os|info_office|info_remote_support)/i],
         ["Layanan lain", /.*/],
       ].map(([name, pattern]) => ({name,pattern,items:[]}));
       for (const service of services) {

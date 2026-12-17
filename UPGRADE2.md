@@ -31,6 +31,12 @@
 - Uji penerimaan scripts/test-upgrade.py memeriksa urutan, batas hari, jeda, sampel berulang, hari kosong dan 300 perubahan. tests/dashboard.cjs memeriksa klik, fokus dan baris terpilih. Anotasi, tampilan lintas objek, kalender, uji visual empat lebar dan pembuktian kesetaraan Ultimate masih terbuka.
 - [CI sebelumnya untuk SLA dan pemulihan](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49957482621) pada 3400529 belum mencakup pita ini.
 
+### v14–15 dan v18 · Disk Windows dan metrik lokal · 17 Desember 2026
+
+- [CI 5407108](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/50007951145/job/154150028116) memverifikasi restart PostgreSQL sebelum perubahan ini. Referensi baca [cmkagent-rust](https://github.com/Dot-Dodik/cmkagent-rust) membedakan Health_Storage (Model) pada Linux dan Storage_Health_Model pada Windows. NOC kini mengenali kedua pola. Inventaris mengelompokkan Info_CPU, Health_RAM, Info_RAM_Usage, Info_Network dan Info_OS sesuai cabangnya.
+- Ikuti Add host → Rescan → Accept All pada simulator. Parser membaca komponen pertama dengan nama, nilai dan satuan yang didukung dari kiri ke kanan. Contoh spin=5400rpm|health=5%;20;10|temp=34C menghasilkan 5% dan mempertahankan perfdata asli. Bila tidak ada komponen yang didukung, nilai tetap menggunakan kode status.
+- scripts/test-upgrade.py menguji ambang terbalik 20/10, status simulasi dan hasil dua rescan, ID tetap, baterai ignored, serta penghapusan alarm NOC setelah disk diabaikan. tests/dashboard.cjs memeriksa pengelompokan nama layanan. Batasnya masih satu angka utama per layanan. Tidak ada pembacaan perangkat fisik atau klaim kesetaraan semua profil.
+
 ### v14–15 · Tinjauan discovery dan menu Changes · 17 Desember 2026
 
 - Discovery → Daftar untuk Accept All menampilkan semua nama baru yang memenuhi syarat. Cari satu nama dan periksa penanda di luar filter. Jumlah dan cakupan persetujuan harus tetap. Layanan ignored, vanished dan yang absen sekali tidak ikut.

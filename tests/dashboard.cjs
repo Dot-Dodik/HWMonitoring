@@ -858,6 +858,18 @@ async function test() {
   assert.match(blank, /PENDING/);
   assert.match(blank, /Belum ada data/);
   const fixture = w.document.createElement("div");
+  const categories = {"Info_CPU":"Prosesor","Health_RAM":"Memori","Info_RAM_Usage":"Memori",
+    "Storage_Health_NVMe":"Penyimpanan","Health_Storage (SSD)":"Penyimpanan",
+    "Info_Network_eth0":"Jaringan","Info_OS":"Sistem dan aplikasi","Health_Battery":"Sensor"};
+  fixture.innerHTML = w.inventoryTree({last_seen:null},Object.keys(categories).map(name=>
+    ({name,value:1,unit:"count",lifecycle:"active"})));
+  const entries = fixture.querySelectorAll("details details strong");
+  assert.equal(entries.length,Object.keys(categories).length);
+  for (const label of entries) {
+    const title = label.closest("details").querySelector("summary").textContent;
+    assert.equal(title.split(" · ")[0],categories[label.textContent]);
+  }
+  console.log("PASS cmkagent Linux and Windows inventory branches");
   fixture.innerHTML = w.assetTree({stale:true, received_at:"2026-01-01T00:00:00Z",
     data:{model:"<b>fixture</b>", memory_kib:8388608, packages:[]}});
   assert.equal(fixture.querySelector("b"), null);
