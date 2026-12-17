@@ -1,6 +1,8 @@
 """Reject partial, restarted, smoke or discontinuous endurance logs."""
 from datetime import datetime
+import hashlib
 import json
+import re
 import math
 from pathlib import Path
 import sys
@@ -11,16 +13,38 @@ def require(condition, field):
         raise ValueError(f"invalid endurance evidence: {field}")
 
 
-def verify(path):
+def verify(path, server=None):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     require(len(rows) == 722, "expected start, 720 rounds and final result")
     first, last = rows[0], rows[-1]
     require(all(row["mode"] == "24h" for row in rows), "mode")
     require(first["event"] == "start" and first["hosts"] == 10000
             and first["interval"] == 120 and first["rounds"] == 720, "start")
+    run_id = first.get("run_id")
+    if any("run_id" in row or "verified_samples" in row for row in rows):
+        require(isinstance(run_id, str) and re.fullmatch("[0-9a-f]{32}", run_id)
+                and all(row.get("run_id") == run_id for row in rows), "run identity")
+        for i, row in enumerate(rows[1:], 1):
+            samples = row.get("verified_samples")
+            require(type(samples) is int and samples == min(i, 720)*30000, f"samples {i}")
+    digest = first.get("server_sha256")
+    if server is not None:
+        require(run_id is not None, "missing run identity or sample evidence")
+        require(hashlib.sha256(server.read_bytes()).hexdigest() == digest, "server binary")
+    if digest is not None:
+        require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)
+                and first.get("metrics_per_host") == 3 and first.get("batch") == 100, "workload")
+    peak, minimum_free, peak_db = 0, None, 0
     origin = datetime.fromisoformat(first["utc"])
     require(origin.utcoffset() is not None, "timestamp")
-    p95 = []
+    has_probes = "visibility_probe" in first or any("probe" in r for r in rows)
+    if has_probes:
+        require(first.get("visibility_probe") == "cpu-v1" and run_id and digest, "probe identity")
+    telemetry = "telemetry" in first or any("p99_ms" in r or "server_rss_kib" in r for r in rows)
+    if telemetry:
+        require(first.get("telemetry") == "p99-rss-v1" and has_probes, "telemetry identity")
+    p99, rss = [], []
+    p95, visible, search = [], [], []
     for i, row in enumerate(rows[1:-1], 1):
         require(row["event"] == "round" and row["number"] == i, f"round {i}")
         require(row["accepted"] == 10000 * i, f"accepted {i}")
@@ -28,17 +52,59 @@ def verify(path):
         wall = (datetime.fromisoformat(row["utc"]) - origin).total_seconds()
         require(120*i - 1.3 <= elapsed <= 120*i + 15 and abs(wall - elapsed) < 5,
                 f"timing {i}")
-        require(0 <= row["p95_ms"] <= row["max_ms"] and math.isfinite(row["max_ms"])
+        require(type(row["p95_ms"]) in (int, float) and type(row["max_ms"]) in (int, float)
+                and type(row["database_bytes"]) is int and 0 <= row["p95_ms"] <= row["max_ms"] and math.isfinite(row["max_ms"])
                 and row["database_bytes"] > 0, f"metrics {i}")
+        if digest is not None:
+            memory, free = row.get("server_peak_kib"), row.get("free_bytes")
+            require(type(memory) is int and memory > 0 and memory >= peak and
+                    type(free) is int and free >= 1024 ** 3, f"resources {i}")
+            peak = memory
+            minimum_free = free if minimum_free is None else min(minimum_free, free)
+        if telemetry:
+            tail, resident = row.get("p99_ms"), row.get("server_rss_kib")
+            require(type(tail) in (int, float) and row["p95_ms"] <= tail <= row["max_ms"],
+                    f"p99 {i}")
+            require(type(resident) is int and 0 < resident <= peak, f"rss {i}")
+            p99.append(tail)
+            rss.append(resident)
+        peak_db = max(peak_db, row["database_bytes"])
         p95.append(row["p95_ms"])
+        if has_probes:
+            probe = row.get("probe")
+            require(isinstance(probe, dict) and type(probe.get("host")) is int
+                    and probe["host"] == 10000 - i, f"probe host {i}")
+            values = [probe.get(k) for k in ("ingest_ms", "search_ms", "visible_ms")]
+            require(all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in values),
+                    f"probe timings {i}")
+            ingest, read, total = values
+            require(ingest <= row["max_ms"] + .006 and abs(total - ingest - read) <= .002,
+                    f"probe consistency {i}")
+            visible.append(total)
+            search.append(read)
     duration = (datetime.fromisoformat(last["utc"]) - origin).total_seconds()
     require(last["event"] == "passed" and last["hosts"] == 10000
             and last["rounds"] == 720 and last["accepted"] == 7200000
+            and duration >= wall and last["seconds"] >= elapsed
             and 86400 <= last["seconds"] <= 86415 and abs(duration-last["seconds"]) < 10,
             "completion")
     return dict(start=first["utc"], end=last["utc"], seconds=last["seconds"],
-                reports=last["accepted"], worst_round_p95_ms=max(p95))
+                run_id=run_id, verified_samples=last.get("verified_samples"),
+                server_sha256=digest, binary_checked=server is not None,
+                server_peak_kib=peak or None, minimum_free_bytes=minimum_free,
+                peak_database_bytes=peak_db, reports=last["accepted"], round_p95_percentile95_ms=sorted(p95)[683],
+                worst_round_p99_ms=max(p99) if p99 else None,
+                round_p99_percentile95_ms=sorted(p99)[683] if p99 else None,
+                server_rss_first_kib=rss[0] if rss else None,
+                server_rss_last_kib=rss[-1] if rss else None,
+                server_rss_max_sample_kib=max(rss) if rss else None,
+                worst_round_p95_ms=max(p95), probe_count=len(visible),
+                probe_to_dashboard_p95_ms=sorted(visible)[683] if visible else None,
+                probe_search_p95_ms=sorted(search)[683] if search else None,
+                probe_over_30s=sum(t > 30000 for t in visible) if visible else None)
 
 
 if __name__ == "__main__":
-    print(json.dumps(verify(Path(sys.argv[1]))))
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit("usage: verify-endurance.py LOG [SERVER_BINARY]")
+    print(json.dumps(verify(Path(sys.argv[1]), Path(sys.argv[2]) if len(sys.argv) == 3 else None)))

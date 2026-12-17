@@ -1,16 +1,18 @@
 """Continuous lab test using a disposable database and local release server."""
 import argparse
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+import secrets
 import shutil
 import tempfile
 import time
 
-from benchmark import LOCAL, run
+from benchmark import LOCAL, SERVER, run
 
 
 def emit(event, **fields):
@@ -25,7 +27,16 @@ def test(port, token, admin, sql, server, short):
     mode = "smoke" if short else "24h"
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     accepted = 0
+    run_id = secrets.token_hex(16)
+    with SERVER.open("rb") as binary:
+        digest = hashlib.sha256()
+        for part in iter(lambda: binary.read(1024 * 1024), b""):
+            digest.update(part)
     start = time.monotonic()
+
+    # Use full-width host suffixes so substring searches match one host.
+    def probe_index(cycle):
+        return hosts - 1 - cycle % (hosts * 9 // 10)
 
     def send(offset, cycle):
         payload = json.dumps(dict(site="synthetic", host=f"node-{offset}", cpu=20 + cycle % 50,
@@ -37,7 +48,26 @@ def test(port, token, admin, sql, server, short):
             res.read()
             if res.status != 204:
                 raise RuntimeError(f"ingest HTTP {res.status}")
-        return (time.monotonic() - then) * 1000
+        ack = time.monotonic()
+        ingest_ms = (ack - then) * 1000
+        if offset != probe_index(cycle):
+            return ingest_ms, None
+        path = f"/api/dashboard?site=synthetic&q=node-{offset}%20CPU"
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("GET", path, headers={"Authorization": "Bearer " + admin})
+            response = conn.getresponse()
+            if response.status != 200:
+                raise RuntimeError(f"visibility probe HTTP {response.status}")
+            data = json.load(response)
+        end = time.monotonic()
+        if data["matches"] != 1 or len(data["rows"]) != 1:
+            raise RuntimeError("ambiguous CPU probe")
+        row = data["rows"][0]
+        if (row["host"], row["service"], row["value"]) != (f"node-{offset}", "CPU", 20 + cycle % 50):
+            raise RuntimeError("stale or incorrect CPU probe")
+        return ingest_ms, dict(host=offset, ingest_ms=round(ingest_ms, 3),
+                               search_ms=round((end - ack) * 1000, 3),
+                               visible_ms=round((end - then) * 1000, 3))
 
     def wait(deadline):
         gap = deadline - time.monotonic()
@@ -50,14 +80,23 @@ def test(port, token, admin, sql, server, short):
         if server.poll() is not None:
             raise RuntimeError("server stopped")
 
-    emit("start", mode=mode, hosts=hosts, interval=interval, rounds=rounds)
+    emit("start", run_id=run_id, mode=mode, hosts=hosts, interval=interval, rounds=rounds,
+         server_sha256=digest.hexdigest(), metrics_per_host=3, batch=batch, visibility_probe="cpu-v1",
+         telemetry="p99-rss-v1")
     with ThreadPoolExecutor(12) as workers:
         for cycle in range(rounds):
-            times = []
+            # Use database time so client clock skew cannot hide missing samples.
+            boundary = sql("SELECT extract(epoch FROM clock_timestamp())")
+            times, probes = [], []
             for part in range(batches):
                 wait(start + interval * (cycle + part / batches))
                 first = part * batch
-                times.extend(workers.map(lambda i: send(i, cycle), range(first, first + batch)))
+                for latency, probe in workers.map(lambda i: send(i, cycle), range(first, first + batch)):
+                    times.append(latency)
+                    if probe is not None:
+                        probes.append(probe)
+            if len(probes) != 1:
+                raise RuntimeError("expected one CPU visibility probe per round")
             accepted += len(times)
             times.sort()
             check = sql("""SELECT count(*), count(distinct host),
@@ -65,6 +104,12 @@ def test(port, token, admin, sql, server, short):
                 FROM checks WHERE site='synthetic' AND decision='active'""")
             if check != f"{hosts*3}|{hosts}|0":
                 raise RuntimeError(f"inconsistent inventory {check}")
+            observed = sql(f"""SELECT count(*),count(DISTINCT c.id),
+                    count(*) FILTER (WHERE s.value IS DISTINCT FROM c.value)
+                FROM samples s JOIN checks c ON c.id=s.check_id
+                WHERE c.site='synthetic' AND s.ts>=to_timestamp({boundary})""")
+            if observed != f"{hosts*3}|{hosts*3}|0":
+                raise RuntimeError(f"missing, duplicated or stale samples: {observed}")
             with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
                 conn.request("GET", "/api/dashboard?site=synthetic",
                              headers={"Authorization": "Bearer " + admin})
@@ -74,14 +119,17 @@ def test(port, token, admin, sql, server, short):
             free = shutil.disk_usage(tempfile.gettempdir()).free
             if free < 1024 ** 3:
                 raise RuntimeError("low space on disposable volume")
-            emit("round", mode=mode, number=cycle+1, accepted=accepted,
+            status = Path(f"/proc/{server.pid}/status").read_text().splitlines()
+            peak = int(next(line.split()[1] for line in status if line.startswith("VmHWM:")))
+            rss = int(next(line.split()[1] for line in status if line.startswith("VmRSS:")))
+            emit("round", server_rss_kib=rss, p99_ms=round(times[hosts*99//100-1], 2), run_id=run_id, probe=probes[0], verified_samples=accepted*3, server_peak_kib=peak, free_bytes=free, mode=mode, number=cycle+1, accepted=accepted,
                  elapsed=round(time.monotonic()-start, 3), p95_ms=round(times[hosts*95//100-1], 2),
                  max_ms=round(times[-1], 2), database_bytes=int(sql("SELECT pg_database_size(current_database())")))
     wait(start + interval * rounds)
     elapsed = time.monotonic() - start
     if elapsed < interval * rounds or accepted != hosts * rounds or sql("SELECT 1") != "1":
         raise RuntimeError("incomplete run")
-    return dict(mode=mode, seconds=elapsed, accepted=accepted, hosts=hosts, rounds=rounds)
+    return dict(mode=mode, run_id=run_id, verified_samples=accepted*3, seconds=elapsed, accepted=accepted, hosts=hosts, rounds=rounds)
 
 
 if __name__ == "__main__":

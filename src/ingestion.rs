@@ -11,7 +11,7 @@ pub struct Writers {
     connections: Vec<Writer>,
     cursor: AtomicUsize,
 }
-fn writable_config(url: &str) -> tokio_postgres::Config {
+pub(super) fn writable_config(url: &str) -> tokio_postgres::Config {
     let mut config = url
         .parse::<tokio_postgres::Config>()
         .unwrap_or_else(|_| panic!("invalid DATABASE_URL"));

@@ -1074,13 +1074,14 @@ dependencies = [
 
 [[package]]
 name = "rustmon"
-version = "2.4.0"
+version = "3.0.0"
 dependencies = [
  "axum",
  "http-body-util",
  "hyper",
  "hyper-util",
  "ldap3",
+ "ring",
  "serde",
  "serde_json",
  "tokio",

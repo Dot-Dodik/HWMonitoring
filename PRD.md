@@ -1,0 +1,541 @@
+# PRD HWMonitoring · RustMon
+
+**Dokumen kebutuhan produk · Revisi 1.1 · 16 Desember 2026**
+
+| Identitas | Nilai |
+|---|---|
+| Produk | Sistem monitoring perangkat dan layanan terpusat milik Dot-Dodik |
+| Lokasi kerja | [HWMonitoring PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) · `native-stabilization-v30` |
+| Baseline | [553f5476ef](https://github.com/Dot-Dodik/HWMonitoring/tree/553f5476ef889171de23a6474b742eb389cc13295ace5bcbc858cc045aa92e20) ditambah perubahan preset grafik dan ekspor v8 di cabang ini |
+| Versi | Paket Rust 3.0.0, migrasi database sampai 24. v3.2–v10 adalah penanda roadmap, bukan nomor rilis paket. |
+| Status | Kandidat lab. Belum ada persetujuan produksi atau pembuktian 10.000 host aktif selama 24 jam. |
+| Pemilik keputusan | Pemilik HWMonitoring menetapkan prioritas, kapasitas, toleransi risiko dan izin transisi lingkungan |
+| Acuan | Alur kerja Checkmk Ultimate dan Community, [AddOn-cmk-Rust](https://github.com/Dot-Dodik/AddOn-cmk-Rust) dan [cmkagent-rust](https://github.com/Dot-Dodik/cmkagent-rust) |
+
+**Keputusan produk.** Satu server harus mampu mengelola banyak site dan menurunkan pekerjaan operator. Jalur utama untuk agen custom adalah **Add host → Rescan → Accept All**. Operator perlu membedakan gangguan nyata, perangkat yang sedang tidak dipakai, data terlambat, dan periode tanpa pengukuran. Keberhasilan mencakup ketepatan status, keamanan tindakan, biaya sumber daya dan pemulihan data.
+
+## Isi
+
+1. [Mandat dan sasaran](#1-mandat-dan-sasaran)
+2. [Pengguna dan hak akses](#2-pengguna-dan-hak-akses)
+3. [Arsitektur dan bahasa](#3-arsitektur-dan-bahasa)
+4. [Minimum requirements dan kapasitas](#4-minimum-requirements-dan-kapasitas)
+5. [Instalasi dan konfigurasi lab](#5-instalasi-dan-konfigurasi-lab)
+6. [Host dan discovery](#6-host-dan-discovery)
+7. [Agen dan kontrak data](#7-agen-dan-kontrak-data)
+8. [Core Rust dan penyimpanan](#8-core-rust-dan-penyimpanan)
+9. [Dashboard dan NOC](#9-dashboard-dan-noc)
+10. [Insiden dan eskalasi](#10-insiden-dan-eskalasi)
+11. [Histori SLA dan ekspor](#11-histori-sla-dan-ekspor)
+12. [Matriks API](#12-matriks-api)
+13. [Keamanan dan privasi](#13-keamanan-dan-privasi)
+14. [Operasi dan pemulihan](#14-operasi-dan-pemulihan)
+15. [Pengujian dan bukti](#15-pengujian-dan-bukti)
+16. [Roadmap dan gerbang rilis](#16-roadmap-dan-gerbang-rilis)
+17. [Referensi dan pengendalian perubahan](#17-referensi-dan-pengendalian-perubahan)
+
+## 1. Mandat dan sasaran
+
+Tim mengelola server, perangkat jaringan, PC, laptop dan PDA dengan jadwal hidup berbeda. Perangkat infrastruktur diharapkan tersedia terus. Endpoint boleh dimatikan di luar jam kerja. Operator perlu mengetahui layanan terdampak, umur data, penanggung jawab dan tindakan terakhir.
+
+Skenario regresi meniru distribusi 68 host dan 1.515 layanan, terdiri atas 1.339 OK, 68 WARN, 98 CRIT dan 10 UNKNOWN. Dalam fixture, 24 host mempunyai data baru dan 44 mempunyai data lama. Ini data buatan. Stale tidak membuktikan perangkat mati.
+
+| ID | Prioritas | Kebutuhan | Ukuran penerimaan |
+|---|---|---|---|
+| OBJ-01 | P0 | Monitoring independen | Dashboard, API, polling, DB, NOC dan ekspor bekerja tanpa proses Nagios, Checkmk, CGI atau NOC eksternal |
+| OBJ-02 | P0 | Melindungi instalasi aktif | Tidak ada akses atau perubahan ke Checkmk Raw port 8081, OMV, data, volume atau agen produksi |
+| OBJ-03 | P1 | Registrasi singkat | Target custom terdaftar dapat dipindai dan diterima sekaligus tanpa memilih layanan satu per satu |
+| OBJ-04 | P0 | Status dapat dipercaya | Replay tidak memulihkan kesegaran secara keliru, data kosong bukan OK, layanan ignored tetap ignored |
+| OBJ-05 | P0 | Beban satu server | Selesaikan gerbang 24 jam dan ulangi dengan komposisi yang mewakili pengguna |
+| OBJ-06 | P0 | Pemulihan | Pulihkan salinan ke database terpisah, verifikasi tabel dan API, sumber tetap utuh |
+| OBJ-07 | P1 | Operasi terpadu | Pengguna dapat menelusuri site → host → layanan → bukti → tindakan → hasil |
+
+P0 menghalangi tahap terkait bila gagal. P1 adalah fungsi utama operator yang kekurangannya harus diterima secara eksplisit. P2 memuat peningkatan berikutnya. Istilah **tersedia** berarti sudah ada implementasi. **Parsial** berarti masih ada skenario terbuka. **Target** berarti perlu dibuktikan atau dikembangkan. Aturan proses dan kriteria kelulusan tidak otomatis menjadi fitur aplikasi.
+
+Tidak termasuk dalam mandat ini adalah penyalinan aset komersial, kompatibilitas seluruh plug-in Checkmk, pemindahan RRD produksi, pemasangan agen jarak jauh, pengiriman ke penerima nyata, merge, deployment atau rilis. Repositori acuan hanya dibaca.
+
+## 2. Pengguna dan hak akses
+
+Peran manusia bersifat kumulatif dan berlaku global. Site merupakan filter operasional. Jika dua organisasi tidak boleh melihat data satu sama lain, kandidat belum memenuhi kebutuhan tersebut dalam satu instalasi.
+
+| Aktor | Diizinkan | Batas |
+|---|---|---|
+| Tanpa login | Halaman awal, healthz serta status aktivasi dan formulir login | Tidak membaca data monitoring terlindungi |
+| Viewer | Dashboard, host, inventaris, detail, grafik, worker, notifikasi dan laporan termasuk unduhan | Tidak mengubah data, melihat kontak atau menyetujui layanan |
+| Operator | Hak Viewer, ACK, downtime, Cardbook baca, Rescan, tandai notifikasi dibaca | Tidak mengedit konfigurasi, aturan atau keputusan discovery |
+| Admin | Hak Operator, host, riwayat, profil, Cardbook tulis, aturan, discovery, audit, ringkasan pengiriman | Tidak otomatis berwenang mengelola OS atau merilis aplikasi |
+| Agen push | Ingest, replay dan inventaris dengan kredensial agen | Tidak mengakses API pengelolaan manusia |
+| Worker | Polling sesuai target terdaftar dan identitas worker | Proses worker tidak menyajikan dashboard |
+
+Alur Viewer berakhir pada bukti atau laporan. Operator memeriksa waktu data dan revisi sebelum bertindak. Admin meninjau konflik, memulihkan konfigurasi dan menilai batas cakupan. QA wajib menguji setiap jalur termasuk penolakan akses langsung melalui API.
+
+## 3. Arsitektur dan bahasa
+
+| Komponen | Bahasa dan teknologi | Tanggung jawab |
+|---|---|---|
+| Server dan worker | Rust edisi 2021, Axum 0.8, Tokio 1, Hyper 1, Serde | HTTP, autentikasi, penjadwalan, validasi, pembatasan kerja dan ekspor |
+| Pustaka bersama | Rust | Identitas, normalisasi JSON v1/v2, unit, threshold dan profil |
+| Penyimpanan | PostgreSQL 16, SQL, PL/pgSQL, tokio-postgres 0.7 | Status, transaksi, trigger, antrean, agregasi, audit dan migrasi |
+| Antarmuka | HTML, CSS dan JavaScript di `web/index.html` | Disertakan dalam binary. Perubahan tampilan memerlukan build server baru. |
+| Agen desktop | Rust, antarmuka OS Linux dan Windows | Pengumpulan, buffer, push dan pull |
+| Android | Java, Rust melalui JNI, Gradle | Pratinjau, pembacaan seluler dan antrean HTTPS |
+| Operasi dan QA | Shell, Python, Node.js, Dockerfile, YAML, GitHub Actions | Paket, simulator, regresi, DOM, benchmark dan pemulihan |
+
+Bahasa panduan dan alur utama adalah Bahasa Indonesia. Label seperti All Hosts, ACK, Rescan dan Accept All dipertahankan untuk operator. Kunci JSON, enum dan jalur API menggunakan nama teknis stabil. Format tanggal lokal pada UI harus dibedakan dari UTC pada ekspor.
+
+**Aliran data**
+
+1. Agen atau simulator menghasilkan snapshot site dan host.
+2. API atau worker memeriksa identitas, izin, batas, waktu dan konfigurasi.
+3. Writer menulis ke PostgreSQL. Aturan menentukan status, layanan baru, sampel dan perubahan keadaan.
+4. Browser meminta data per halaman. Preferensi lokal dan draf bukan sumber kebenaran konfigurasi.
+5. Pekerja menangani pengambilan pekerjaan, laporan, pemeliharaan dan antrean pengiriman. Tujuan luar kosong dalam lab.
+6. Operator melihat hasil tindakan dan bukti. Mutasi divalidasi kembali di server.
+
+**Topologi.** Embedded menjalankan API dan penjadwal pull pada proses yang sama. Central menjalankan API tanpa penjadwal pull tertanam. Worker menjalankan polling atas daftar targetnya. Gunakan identitas worker unik. Uji beberapa replika pada satu host tidak membuktikan ketahanan terhadap hilangnya mesin, gateway, DB atau storage.
+
+## 4. Minimum requirements dan kapasitas
+
+### 4.1 Minimum fungsional dan lingkungan acuan
+
+| Lingkungan | Persyaratan atau baseline pengujian |
+|---|---|
+| Compose | Linux, Docker Engine dan plugin Compose dengan healthcheck, profiles dan `up --wait`. Runtime Debian Bookworm slim dan PostgreSQL 16 Bookworm. Rust host tidak wajib untuk build Docker. |
+| Ubuntu | Ubuntu Server dengan Docker dan Compose yang berfungsi. Paket agen DEB menargetkan Ubuntu 24.04 amd64. Dukungan server dan paket agen dinilai terpisah. |
+| OpenMediaVault | Kandidat platform Docker pada mesin lab terpisah. Direktori privat lokal, volume persisten, ruang cadangan dan port bebas. Versi minimum OMV belum disertifikasi. |
+| Build native | Rust/Cargo 1.88.0 sebagai baseline server dan desktop. Gunakan Cargo.lock serta --locked. Linker sesuai platform. |
+| Lab integrasi | Linux x86_64 non-root, Python 3.11+ sebagai baseline panduan, PostgreSQL 16 dengan initdb, pg_ctl, psql, pg_dump, pg_restore di PATH dan riwayat Git lengkap untuk migrasi. |
+| Web | Node.js 22+ dan npm untuk uji. Browser dengan JavaScript modern, Fetch, dialog HTML dan CSS responsif. Batas versi per browser belum disertifikasi. |
+| Windows | Agen ZIP x64. Variasi versi OS, izin layanan dan sensor masih memerlukan uji fisik. |
+| Android | Android 8+ ARM64. Build Linux x86_64 dengan JDK 17, SDK 35, NDK, Gradle 8.11.1, Rust 1.91.1 dan target aarch64-linux-android. |
+| Waktu dan jaringan | Jam server, DB dan agen sinkron. Simulator memakai loopback dengan ruang jaringan yang terisolasi. |
+
+### 4.2 Usulan awal mesin lab
+
+**Minimum hardware produksi belum terukur.** Angka berikut adalah hipotesis untuk merencanakan lab terpisah, bukan hasil sertifikasi atau jaminan kapasitas. RAM menghitung seluruh sistem termasuk PostgreSQL.
+
+| Skenario | CPU | RAM | Ruang SSD kosong awal | Catatan |
+|---|---:|---:|---:|---|
+| Eksplorasi fungsi | 2 vCPU | 4 GiB | 30 GiB | Pisahkan build bila mengganggu uji |
+| Regresi, upgrade dan pemulihan | 4 vCPU | 8 GiB | 80 GiB | Sediakan ruang dua database, dump, WAL dan image |
+| Eksperimen 10.000 host | 8 vCPU | 16 GiB | 200 GiB | Ukur pertumbuhan aktual sebelum uji panjang, naikkan bila perlu |
+
+Mesin acuan pengguna mempunyai 2 core fisik, 4 thread dan sekitar 7,6 GiB RAM bersama aplikasi lain. Satu cuplikan CPU atau RAM tidak cukup untuk menyimpulkan kapasitas tersisa. Mesin produksi tersebut tidak dipakai sebagai lab.
+
+### 4.3 Model kapasitas
+
+- Laporan per detik = host / interval detik. Pada 10.000 host setiap 120 detik diperlukan sekitar 83,33 laporan/detik. Interval 60 detik memerlukan 166,67 laporan/detik.
+- Sampel per hari = host × metrik numerik aktif × 86.400 / interval. Pada interval 120 detik, tiga metrik menghasilkan 21,6 juta titik dan 20 metrik menghasilkan 144 juta titik.
+- Pada polling 10.000 host setiap 60 detik, 32 slot perlu rata-rata pekerjaan kurang dari 192 ms untuk satu worker dalam kondisi ideal. Tambahkan overhead, timeout dan antrean. Kapasitas push tidak membuktikan kapasitas pull.
+- Ukur pertumbuhan DB, indeks, WAL, log, laporan, agregat, backup dan ruang restore. Pantau CPU, swap aktif, RSS, I/O, latensi p95/p99, usia data, laju penolakan dan backlog. RSS binary Rust tidak mencakup DB.
+
+## 5. Instalasi dan konfigurasi lab
+
+1. Siapkan VM atau mesin kosong, checkout bersih cabang kandidat dengan SHA terverifikasi dan direktori yang tidak diekspor lewat SMB/NFS. Jangan memakai volume, proyek atau .env yang digunakan instalasi berjalan.
+2. Siapkan image kandidat dan PostgreSQL dalam lingkungan build. Untuk lab tertutup, sediakan dependensi dan image terlebih dahulu. Build standar `docker compose build server` dapat memerlukan registry dan repositori paket.
+3. Di checkout lab baru jalankan `sh scripts/init.sh`. Skrip mempertahankan .env lama bila sudah ada. Simpan file privat. Set `PORT=18080` bila bebas dan biarkan semua tujuan luar, direktori, worker dan target nyata kosong.
+4. Jalankan pemeriksaan berikut hanya di lab dengan image lokal dari SHA yang sudah diperiksa.
+
+```bash
+git branch --show-current
+git rev-parse HEAD
+docker compose -p hwmonlab34 config --quiet
+docker compose -p hwmonlab34 up -d --no-build --pull never --wait
+docker compose -p hwmonlab34 ps
+curl --fail --silent --show-error http://127.0.0.1:18080/healthz
+```
+
+5. Harapkan HTTP 200. Buka `http://127.0.0.1:18080/` dari mesin lab. Aktifkan hwadmin sesuai [login pertama](README.md#login-pertama-di-lab). Pastikan `local/collector` melapor. Collector container bukan pengukuran lengkap mesin fisik.
+6. Uji hak Viewer dan Operator, discovery, ACK, downtime, ekspor serta restore. Simpan bukti tersanitasi. Hentikan hanya proyek lab dengan `docker compose -p hwmonlab34 stop`. Pertahankan volume untuk investigasi.
+
+| Parameter | Aturan |
+|---|---|
+| PORT, BIND_ADDR | Compose menerbitkan 127.0.0.1 pada port host default 8080 menuju port 8080 container. Binary langsung default 127.0.0.1:8080. |
+| DB_PASSWORD, DATABASE_URL, pgdata | Compose memakai db:5432 dan volume permanen. Mengubah .env tidak mengubah sandi database yang sudah dibuat. |
+| ADMIN_TOKEN, AGENT_TOKEN | Wajib berbeda untuk server API. Agen tidak menerima token admin. |
+| VIEWER_TOKEN, OPERATOR_TOKEN | Opsional dan unik. Nilai kosong menonaktifkan jalur token peran terkait. |
+| POLL_ROLE, SERVER_ID, WORKER_ID | embedded, central atau worker. Gunakan ID unik pada proses aktif. |
+| PULL_TARGETS, WORKER_TARGETS, PULL_TOKEN | Daftar target manual dan worker. Token pull HTTP harus terpisah. |
+| DB_WRITERS, MAX_PENDING_PUSH | 1–16 writer per proses, default 4. Slot push 1–1.024, default 64. Compose dasar belum meneruskan MAX_PENDING_PUSH. |
+| SITE, MONITOR_HOST, INTERVAL | Identitas dan frekuensi. Desktop default 60 detik dengan batas 5–120. Collector Compose 15 detik. |
+| AGENT_MODE, AGENT_PROTOCOL, SERVER_ADDR, PULL_BIND | Default push, protokol 2 dan bind pull desktop 127.0.0.1:9876. |
+| AGENT_PROFILE, PLUGIN_DIR, BUFFER_DIR, HW_INVENTORY | Profil, sumber data plugin, antrean persisten dan inventaris tambahan. |
+| LDAP_URL, LDAP_BASE_DN, LDAP_ROLES | LDAPS opsional, pemetaan uid=role. |
+| WEBHOOK_URL, WEBHOOK_ID, WHATSAPP_URL, TELEGRAM_URL, SMTP_URL, SMTP_FROM | Nonaktifkan pengiriman nyata selama lab. Gunakan simulator lokal. |
+
+## 6. Host dan discovery
+
+### HOST-01 · Identitas dan konfigurasi
+
+Identitas host adalah pasangan site dan host. Nama sama di dua site tetap berbeda. Gunakan ID internal untuk tindakan. Site dan host native menerima 1–100 byte huruf ASCII, angka, titik, tanda hubung dan garis bawah. Alias dibatasi 200 byte pada API, 100 karakter pada formulir.
+
+Admin meninjau selisih sebelum menerapkan. Kembali mempertahankan draf di dialog, Batalkan membuangnya. Simpan dengan revisi yang dibaca. Identitas ganda atau revisi lama harus ditolak. Perubahan kelompok 1–50 host memakai penguncian berurutan. Satu ketidakcocokan membatalkan seluruh kelompok. Riwayat maksimum 20 revisi sebelumnya per host. Memulihkan alias, mode dan status menghasilkan revisi baru, tanpa memulihkan DB, kontak atau keputusan discovery.
+
+| Status | Makna |
+|---|---|
+| enabled | Pemantauan aktif sesuai mode |
+| paused | Monitoring ditangguhkan, tetap di inventaris |
+| archived | Dikeluarkan dari pemantauan rutin, histori mengikuti retensi |
+| pending / online / stale | Kesegaran terpisah dari konfigurasi. Belum melapor, segar atau melewati 180 detik. |
+
+### DISC-01 · Aturan layanan
+
+| Kondisi | Respons |
+|---|---|
+| Host push baru dengan laporan sah | Jalur native dapat membuat host push. Evaluasi batas identitas agen sebelum perluasan. |
+| CPU, Memory, Filesystem / pada laporan native | Langsung aktif saat pertama masuk |
+| Metrik tambahan native atau nama baru cmkagent-rust | Keputusan awal new, menunggu persetujuan |
+| Accept | Aktifkan satu layanan setelah memeriksa keputusan, waktu observasi dan jumlah kehilangan |
+| Accept All | Hanya daftar layanan baru yang terdeteksi, maksimal 512 ID unik, waktu seen sejajar dan revisi host cocok. Satu konflik membatalkan seluruh daftar. |
+| Ignore | Status ignored tetap dipertahankan saat rescan. Untuk memulihkan, lakukan perubahan individual. |
+| Hilang sekali dari snapshot lengkap | Tambah penghitung, jangan hapus layanan atau metrik |
+| Hilang dua kali berturut-turut | Vanished kecuali ignored. Nilai status menjadi UNKNOWN. |
+| Muncul kembali | Reset penghitung kehilangan tanpa membatalkan keputusan admin |
+| Snapshot parsial atau agen gagal dibaca | Jangan menganggap seluruh layanan menghilang. Kesegaran tetap dihitung. |
+
+Layanan baru di luar daftar yang ditinjau tetap pending. Setelah sukses, muat ulang tabel dan jumlah. Histori layanan tambahan dimulai dari laporan aktif berikutnya.
+
+### INV-01 · Inventaris
+
+Inventaris memuat model, CPU, RAM KiB, OS dan pasangan nama/versi paket bila tersedia. API membatasi badan sampai 256 KiB dan 4.096 pasangan paket. Bidang teks inventaris terkait maksimal 256 byte tanpa karakter kontrol. RAM yang diberikan harus positif. Inventaris lebih tua dari 48 jam ditandai basi secara terpisah dari heartbeat host. UI menyediakan kategori, pencarian dan pagination paket. Ketiadaan inventaris bukan alasan menjadikan layanan CRIT.
+
+## 7. Agen dan kontrak data
+
+### AG-01 · RustMon native
+
+| Jalur | Perilaku | Batas |
+|---|---|---|
+| Push | POST /api/ingest | Token agen, status dan mode sesuai |
+| Pull | HTTP GET /v1/report pada target terdaftar | Respons 200, maksimum 16.384 byte dan identitas cocok |
+| Hybrid | Push rutin, pull cadangan | Polling saat belum pernah melapor atau terlambat lebih dari 125 detik. Token pull dan push berbeda. |
+| Replay | POST /api/replay | Waktu sampel asli wajib. Tidak mengubah kesegaran, ACK, discovery atau status saat ini. |
+| SNMPv3 | Uptime perangkat lab terdaftar | Net-SNMP dan konfigurasi baca terbatas. Belum ada katalog SNMP penuh. |
+
+**v1.** CPU, memory dan disk berupa persentase 0–100. Hingga 64 layanan tambahan. Jika services tidak disertakan, daftar tambahan dianggap tidak lengkap.
+
+**v2.** Snapshot memuat version, site, host, complete dan 1–67 metrik dengan ID unik. Nilai numerik harus terbatas dan sesuai domain, atau null untuk data tidak tersedia. Ambang warn dan crit tidak boleh sama. Metrik inti memakai percent.
+
+```json
+{
+  "version": 2,
+  "site": "lab",
+  "host": "node-01",
+  "complete": false,
+  "metrics": [
+    {"id":"CPU","unit":"percent","value":42,"limits":{"warn":80,"crit":95}},
+    {"id":"Battery","unit":"percent","value":null,"limits":{"warn":25,"crit":10}}
+  ]
+}
+```
+
+| Unit JSON | Tampilan | Domain |
+|---|---|---|
+| percent | % | 0–100 |
+| celsius | °C | −273,15 hingga 10.000 |
+| dbm | dBm | −200 hingga 100 |
+| ms | ms | 0 hingga 10¹⁵ |
+| seconds | s | 0 hingga 10¹⁵ |
+
+### AG-02 · Platform dan jaringan terputus
+
+- Linux mengumpulkan metrik inti dan sensor yang tersedia. Tekanan sumber daya, inode, layanan dan paket bergantung OS, konfigurasi dan izin.
+- Windows mengumpulkan CPU, RAM, drive sistem, uptime dan baterai bila tersedia. Sensor dan izin perlu uji fisik.
+- Android memerlukan HTTPS. CPU yang tidak terbaca dapat dihilangkan. Antrean memori menampung hingga 120 laporan. Penutupan aktivitas dapat menghilangkan antrean. Belum ada jaminan layanan latar belakang permanen.
+- Buffer desktop opsional menyimpan hingga 120 laporan privat dan mencoba maksimal delapan laporan lama per putaran pemulihan. Pada interval 60 detik, kapasitas tersebut hanya sekitar dua jam.
+- Bila header `x-hw-sample-ms` diberikan, waktu epoch milidetik tidak boleh lebih dari 60 detik ke depan. Laporan langsung berumur maksimal 180 detik dan replay maksimal 24 jam. Replay menambah sampel numerik layanan aktif dengan unit cocok tanpa menciptakan transisi baru.
+
+### AG-03 · Profil dan plugin
+
+Profil Bakery versi 1 memuat site, host, mode, interval 5–120 detik, revisi positif dan maksimal 12 nama plugin unik. Nama setiap plugin 1–32 karakter huruf kecil ASCII, angka, garis bawah atau tanda hubung. Tidak ada token atau perintah dalam profil. Pembuatan profil memerlukan host aktif dan revisi tepat.
+
+Contoh validasi offline adalah `agent --check-profile lab node-01 2 < profile.json`. Pemeriksaan menolak payload lebih dari 4.096 byte. Saat startup, agen memeriksa semua konflik konfigurasi sebelum menerapkan nilai. Plugin memakai berkas data lokal. Distribusi otomatis bertanda tangan dan pencabutan perangkat individual masih menjadi target.
+
+### AG-04 · cmkagent-rust
+
+1. Daftarkan simulator seperti `PULL_TARGETS=lab/PC-99=cmkagent:agent-lab:6556`. Pada worker terpisah, atur WORKER_TARGETS sesuai penempatan. Browser tidak menentukan tujuan TCP bebas.
+2. Pilih Add host, site lab, host PC-99, Pull dan Enabled. Tinjau dan terapkan. Mode Hybrid tidak diterima untuk target ini.
+3. Rescan membaca satu respons TCP plain tanpa mengirim perintah atau token. Timeout 8 detik, ukuran maksimal 2 MiB dan 512 nama unik. Harus ada header check_mk, Hostname cocok tanpa membedakan kapitalisasi dan penutup baris terakhir.
+4. Parser hanya mengambil `<<<local:sep(0)>>>` dan `<<<local:cached(epoch,ttl):sep(0)>>>`. Section mentah tidak otomatis menghasilkan layanan baru. Nama maksimal 255 byte, perfdata 4.096 byte dan ringkasan disimpan hingga 2.048 karakter.
+5. Kode 0–3 berarti OK, WARN, CRIT dan UNKNOWN. Cache kedaluwarsa menjadi UNKNOWN. Komponen numerik pertama yang didukung dipakai untuk grafik. Bila tidak sesuai, kode status menjadi nilai cadangan. Perfdata asli tersedia di detail.
+6. Pilih Accept All. Rescan berikutnya mempertahankan Ignore. Nama host salah, nama ganda, respons kosong atau baris akhir terpotong ditolak tanpa menghapus layanan lama.
+
+**Batas transport.** TCP plain tidak mengautentikasi identitas secara kriptografis. Gunakan simulator di lab tepercaya dan terisolasi. Pendaftaran mTLS Checkmk Raw serta HTTP push cadangan dari agen custom belum didukung oleh pembaca ini. Jangan menonaktifkan mTLS, mencabut registrasi atau memasang ulang agen aktif.
+
+## 8. Core Rust dan penyimpanan
+
+### CORE-01 · Transaksi
+
+- Validasi dilakukan sebelum penulisan. Saat slot push penuh, kembalikan 429. Klien terputus tidak boleh membebaskan slot sebelum kerja SQL selesai.
+- Writer menggunakan prepared statement. Snapshot memperbarui host dan layanan melalui operasi SQL atomik. Kunci host mengoordinasikan perubahan mode dan status.
+- Layanan diidentifikasi oleh site, host dan nama. Perubahan status mengubah timestamp dan membersihkan ACK. Status yang tetap mempertahankan ACK pada laporan biasa.
+- Poller mengklaim hingga 16 host per kueri dengan `FOR UPDATE SKIP LOCKED`, lalu menjadwalkan ulang sekitar 60 detik kemudian. Tersedia 32 slot per proses yang juga dipakai pull manual. Worker dengan heartbeat lebih lama dari 45 detik tidak dinilai online.
+- Pemeliharaan dapat mengubah layanan aktif pada host enabled menjadi UNKNOWN bila seen melewati 180 detik. Transisi mengikuti giliran pemeliharaan.
+
+### CORE-02 · Status dan ambang
+
+Tanpa nilai, status native UNKNOWN. Metrik v2 bernilai tanpa limits menghasilkan OK sebelum aturan server. Untuk warn < crit, nilai ≥ crit adalah CRIT dan nilai ≥ warn yang belum mencapai crit adalah WARN. Untuk ambang terbalik, bandingkan menggunakan ≤. Contoh CPU 80/95 menghasilkan WARN pada 80 dan CRIT pada 95. Baterai 25/10 menghasilkan WARN pada 20 dan CRIT pada 10.
+
+Kedua ambang harus terisi dan berbeda, atau keduanya kosong untuk menghapus override. Gunakan revisi aturan dan unit yang cocok. Jangan mencampur unit pada seri. Kode custom tetap dipakai untuk state tanpa metrik numerik dan UNKNOWN. Untuk angka yang didukung, aturan eksplisit dapat mengganti status.
+
+### DATA-01 · Entitas
+
+| Entitas | Isi dan integritas |
+|---|---|
+| host_observations | Status eksplisit, waktu penerimaan server, aktor, host dan revisi. Pembersihan bertahap setelah 25 jam. |
+| monitored_hosts, host_config_history | Identitas, revisi, status, last_seen, next_poll dan konfigurasi sebelumnya |
+| checks | Layanan, seen, changed, unit, state, decision, aturan, downtime, ACK, ringkasan dan perfdata |
+| samples, sample_rollups | Nilai per waktu dan agregat per layanan, unit, resolusi dan status |
+| host_inventory | Data inventaris per host dan umur penerimaan sendiri |
+| events, notifications | Jejak peristiwa serta transisi yang layak diberitahukan |
+| bulk_actions | Aktor dan request_id unik beserta payload dan hasil |
+| host_cardbook, contact_policy, contact_queue | Kontak, revisi, jadwal, kanal dan percobaan |
+| report_schedule | Check dan rentang unik, zona, generasi, due, kegagalan dan workbook terakhir |
+| directory_sessions, access_audit | Digest sesi, masa berlaku, aktor, jalur tindakan dan hasil |
+| poll_workers, rustmon_migrations | Heartbeat, penghitung pekerjaan dan nomor migrasi |
+
+## 9. Dashboard dan NOC
+
+| ID | Layar | Perilaku penerimaan |
+|---|---|---|
+| UI-01 | Navigasi | Lokasi halaman, pencarian, menu sesuai peran, konteks kembali dan akses keyboard |
+| UI-02 | Services | Cari host atau layanan, pilih site dan status, lihat masalah yang diakui maupun belum |
+| UI-03 | All Hosts | Baris per host, nama, alias, umur laporan, jumlah layanan per status dan drill-down tanpa mencampur site |
+| UI-04 | Host management | Edit, pratinjau, pemulihan, discovery, pilihan kelompok dan profil |
+| UI-05 | Detail | State, waktu, nilai, grafik, SLA, keluaran agen, aturan dan tindakan sesuai izin |
+| UI-06 | Tampilan tersimpan | Hingga 30 per konteks browser. Kunci berdasarkan akun lokal, akun LDAP atau peran token bersama. Tidak tersinkron lintas perangkat. |
+| UI-07 | Laporan | Ringkasan site, CSV halaman dan XLSX layanan. Pintasan XLSX dari baris layanan memfokuskan pemilih rentang tanpa langsung mengunduh. |
+| UI-08 | Wallboard | Pertahankan site, halaman, filter dan waktu pembaruan. Keluar lewat tombol atau Esc ketika dialog tertutup. Gunakan Viewer pada layar bersama. |
+
+Dashboard dan NOC menampilkan 50 entri per halaman mulai indeks 0. Daftar administrasi mengambil 51 untuk mengetahui halaman berikutnya. Laporan site memakai langkah 100. Refresh UI sekitar 15 detik terpisah dari waktu pengambilan sampel. Data kosong, kegagalan jaringan dan belum pernah melapor harus dapat dibedakan. Jangan mengandalkan warna saja. Validasi fokus keyboard, keterbacaan ponsel dan tampilan TV tetap diperlukan.
+
+### NOC-01 · Prioritas
+
+- INFRA mendeteksi token seperti router, mikrotik, ruijie, reyee, unifi, omada, switch, firewall, server, srv, ap, sw dan fw. ENDPOINT mengenali pc, laptop, pda, desktop dan notebook. Batas token berupa titik, tanda hubung, garis bawah atau batas nama. Angka tambahan didukung. INFRA diprioritaskan. Sisanya UNCLASSIFIED.
+- Hitungan INFRA kritis dan jumlah data terlambat terpisah. Endpoint dimatikan tidak dianggap kegagalan jaringan. Nama host merupakan petunjuk, bukan klasifikasi perangkat terverifikasi.
+- Untuk baterai dan storage UNKNOWN dengan data terlambat lebih dari 180 detik, tampilkan petunjuk status terukur terakhir dalam 24 jam bila ada. Kenali nama model seperti Health_Storage (SSD). Jangan mengubah status aktual berdasarkan kartu historis.
+- Filter kartu tidak boleh mengubah jumlah global site pilihan. Kartu memprioritaskan CRIT, WARN, UNKNOWN dan OK. Ringkasan site memakai CRIT, UNKNOWN, WARN dan OK. Tema gelap, terang dan kontras tinggi tidak mengubah hak akses.
+
+## 10. Insiden dan eskalasi
+
+### INC-01 · ACK dan downtime
+
+1. ACK tunggal berlaku untuk state non-OK dengan changed cocok. Catatan maksimal 500 byte. Catatan kosong setelah trim menghilangkan ACK tunggal.
+2. Pilih 1–50 ID unik untuk aksi massal. Gunakan catatan tidak kosong maksimal 500 byte tanpa karakter kontrol dan request_id 16–64 karakter heksadesimal. Sertakan changed dan, untuk downtime atau cancel, revisi yang sesuai.
+3. Durasi 1–10.080 menit. Start nol berarti sekarang, selain itu epoch detik maksimal 365 hari ke depan. Satu jendela saat ini atau mendatang per layanan. Batas awal inklusif dan akhir eksklusif.
+4. Downtime menahan notifikasi transisi baru. Pengukuran, event dan SLA tetap berjalan. Pesan yang sudah mengantre tidak otomatis dibatalkan.
+5. Aktor, request_id dan payload sama mengembalikan hasil terdahulu. Payload berbeda dengan ID sama ditolak. HTTP sukses dapat berisi hasil campuran.
+
+| Hasil | Respons operator |
+|---|---|
+| applied | Periksa status akhir |
+| unavailable | Periksa status host dan layanan |
+| stale | Muat ulang sebelum membuat pilihan baru |
+| ok / acknowledged | Masalah pulih atau telah ditangani |
+| overlap | Tinjau jendela maintenance terdahulu |
+
+### INC-02 · Cardbook dan pemberitahuan
+
+Cardbook dibaca Operator dan diubah Admin dengan revisi. Peran kontak adalah pic, it_ops dan supervisor. Kanal mencakup webhook, perantara WhatsApp, Telegram dan email. Status pesan dibaca berbeda dari pengakuan masalah.
+
+Jadwal memakai WIB Asia/Jakarta, WITA Asia/Makassar dan WIT Asia/Jayapura. Kebijakan hari kerja memerlukan jam harian dan melewati akhir pekan. Kalender libur nasional belum ditentukan. Delay maksimal 10.080 menit. Cooldown maksimal 1.440 menit dan tidak digabung dengan delay atau jam harian. Bila tujuan sama, pilih peran paling awal yang memenuhi syarat. Digest menyimpan transisi terakhir per layanan.
+
+Validasi ulang kontak, revisi dan keadaan insiden untuk pekerjaan tertunda. Retry pada jalur pengiriman dibatasi hingga lima percobaan dengan jeda meningkat. Penerima harus siap menghadapi duplikasi. Uji hanya melalui loopback dan alamat fiktif.
+
+## 11. Histori SLA dan ekspor
+
+### HIST-01 · Masa simpan
+
+| Data | Kebijakan |
+|---|---|
+| Mentah | Sekitar 24 jam sebelum agregasi |
+| Bucket 5 menit | Sampai sekitar 30 hari |
+| Bucket 1 jam | Sampai sekitar 1 tahun |
+| Bucket harian | Sampai sekitar 5 tahun |
+| Event dan notifikasi | Bersihkan setelah 30 hari |
+| Audit akses | Bersihkan setelah 90 hari |
+| Sesi lokal dan LDAP | Kedaluwarsa 30 menit |
+| Konfigurasi host | Maksimal 20 revisi sebelumnya |
+
+Pemeliharaan bertahap dapat membuat data bertahan melewati batas nominal. Retensi tersebut tidak otomatis berlaku pada semua tabel. Tetapkan kebijakan tambahan untuk kontak, inventaris, aksi massal, backup dan arsip.
+
+### SLA-01 · Ketersediaan
+
+Jendela bergulir 24 jam dibagi menjadi 24 bucket satu jam mengikuti waktu kueri. Sampel berstatus berlaku hingga sampel berikut atau maksimal 180 detik. Potong di batas jendela dan jam. Replay tanpa status tidak memperpanjang pengukuran. API mengurutkan jam terlama dahulu dan UI menampilkan terbaru dahulu.
+
+- Tersedia = durasi OK + WARN. Gangguan = durasi CRIT. Terukur = tersedia + gangguan.
+- Cakupan harian = 100 × terukur / 86.400 detik. Untuk per jam gunakan 3.600 detik.
+- Ketersediaan = 100 × tersedia / terukur. Jika terukur nol, tampilkan belum ada data. UNKNOWN dan gap tidak dianggap tersedia.
+- Contoh 20 jam tersedia, 1 jam gangguan dan 3 jam kosong memberikan cakupan 87,5% dan ketersediaan sekitar 95,238%. Selalu laporkan keduanya.
+
+Jumlah per jam harus cocok dengan total harian. Jumlah sampel OK bukan SLA berbasis waktu. SLA bulanan, kalender layanan dan pengecualian maintenance merupakan target pengembangan.
+
+### SLA-02 · Observasi host eksplisit
+
+Di lab, Admin dapat mencatat satu observasi dengan `POST /api/hosts/{id}/observations` dan JSON `{"revision":1,"state":"UP"}`. Gunakan revisi aktual host enabled. Server menerima UP, DOWN, UNREACHABLE dan UNKNOWN. Server menetapkan waktu dan aktor. Kirim hanya hasil baru, tanpa replay atau pengulangan otomatis. Setiap permintaan sukses membuat observasi baru. Revisi atau status host yang tidak sesuai menghasilkan 409. Viewer dan Operator hanya boleh membaca laporan.
+
+Ekspor `GET /api/reports/xlsx?site=fixture&scope=host_sla` menampilkan jendela bergulir 24 jam, hingga 500 host per permintaan. Tambahkan parameter host untuk memilih satu host. Durasi berlaku sampai observasi berikutnya atau 180 detik, mana yang lebih dahulu. Jeda atau pengarsipan host menghentikan observasi dengan UNKNOWN. Waktu terukur adalah UP + DOWN + UNREACHABLE. Cakupan memakai 86.400 detik sebagai penyebut. Ketersediaan memakai waktu terukur. Saat waktu terukur nol, persentase ketersediaan kosong. UNKNOWN dan celah termasuk waktu tidak terukur. Maintenance belum dikecualikan.
+
+Tidak ada impor data lama atau inferensi dari keadaan layanan dan laporan agen. Perekaman otomatis oleh pengamat independen, pengujian skala, kebijakan pengiriman ulang dan kalender layanan tetap terbuka.
+
+### REP-01 · Grafik dan Excel
+
+Grafik dan XLSX langsung berbagi pemilih durasi. Kirim satu parameter days atau seconds. Empat belas rentang AddOn dipertahankan bersama opsi historis 1.825 hari. Durasi tetap tidak mengikuti panjang bulan kalender.
+
+| Rentang | Resolusi | Parameter contoh |
+|---|---|---|
+| 5, 15, 30 menit dan 1 jam | 1 menit | `seconds=300` |
+| 5 jam, 12 jam dan 24 jam | 5 menit | `seconds=18000` atau `days=1` |
+| 7 dan 30 hari | 1 jam | `days=7` |
+| 90, 180, 365, 730, 1.460 dan 1.825 hari | 1 hari | `days=1460` |
+
+Lembar Data memakai UTC, rata-rata tertimbang, minimum, maksimum, jumlah pengukuran dan CRIT. Grafik memuat tiga seri. Laporan satu hari menambahkan 24 baris SLA. Jangan mengisi interval tanpa data sebagai nol. Maksimal dua ekspor bersamaan per replika dan pembatas terpisah untuk pembacaan seri.
+
+Jadwal hanya mendukung 1, 30, 365 atau 1.825 hari. Worker mengklaim pekerjaan dua menit dan menaikkan generasi. Hasil lama tidak boleh menimpa generasi baru. CSV halaman hanya meliputi halaman tersebut. Kesetaraan tujuh cakupan laporan dan perbandingan loss/latency multi-target belum diklaim.
+
+## 12. Matriks API
+
+Kontrak kandidat mengikuti router di [server.rs](src/bin/server.rs). Setiap baris menyebut peran minimum. Kredensial agen memiliki jalur otorisasi tersendiri. Gunakan ID yang dikembalikan API dan cek ulang keadaan objek sesudah mutasi.
+
+| Metode | Path | Akses | Hasil yang diharapkan |
+|---|---|---|---|
+| GET | / | Publik | HTML konsol |
+| GET | /healthz | Publik | Kesiapan database untuk menulis |
+| GET | /api/local-admin | Publik | Status setup tanpa kredensial atau cache |
+| POST | /api/local-admin | Kunci admin saat aktivasi, lalu kredensial lokal | Aktivasi satu kali atau autentikasi hwadmin |
+| POST | /api/login | Publik | Sesi direktori jika diaktifkan dan identitas sah |
+| POST | /api/logout | Pengguna | Akhiri sesi dinamis, hapus kredensial klien |
+| POST | /api/ingest | Agen | Laporan saat ini |
+| POST | /api/replay | Agen | Pulihkan histori tertunda |
+| POST | /api/inventory | Agen | Kirim inventaris |
+| GET | /api/dashboard | Viewer | Halaman hasil sesuai site, status, q dan mode NOC |
+| GET | /api/hosts | Viewer | Daftar host untuk pengelolaan |
+| GET | /api/hosts/{id} | Viewer | Inventaris dan layanan host |
+| GET | /api/reports | Viewer | Ringkasan laporan |
+| GET | /api/workers | Viewer | Kondisi worker |
+| GET | /api/checks/{id} | Viewer | Detail pemeriksaan |
+| GET | /api/checks/{id}/series | Viewer | Titik grafik menurut durasi |
+| GET | /api/checks/{id}/xlsx | Viewer | Workbook langsung |
+| GET | /api/checks/{id}/scheduled | Viewer | Artefak jadwal terakhir bila tersedia |
+| GET | /api/notifications | Viewer | Daftar pemberitahuan |
+| GET | /api/hosts/{id}/contacts | Operator | Kontak operasional |
+| POST | /api/hosts/{id}/poll | Operator | Jalankan pemeriksaan ulang |
+| POST | /api/checks/{id}/ack | Operator | Perbarui penanganan insiden |
+| POST | /api/bulk | Operator | Aksi pada daftar pemeriksaan |
+| POST | /api/notifications/{id}/read | Operator | Tandai telah dibaca |
+| POST | /api/hosts | Admin | Simpan konfigurasi host |
+| POST | /api/host-changes | Admin | Terapkan perubahan kelompok |
+| GET | /api/hosts/{id}/history | Admin | Periksa revisi konfigurasi |
+| POST | /api/hosts/{id}/contacts | Admin | Simpan kontak dengan kontrol revisi |
+| POST | /api/hosts/{id}/profile | Admin | Buat profil agen |
+| POST | /api/hosts/{id}/accept-all | Admin | Terima hasil discovery yang masih berlaku |
+| POST | /api/hosts/{id}/services/{check} | Admin | Putuskan satu layanan |
+| POST | /api/checks/{id}/rule | Admin | Simpan aturan |
+| GET | /api/bulk | Admin | Riwayat operasi massal |
+| GET | /api/delivery | Admin | Ringkasan antrean pengiriman |
+| GET | /api/audit | Admin | Jejak aktivitas |
+
+Batas body standar 16 KiB, inventaris 256 KiB, Accept All 64 KiB. Klien harus mengecek status sebelum mengurai respons. Unduhan sukses berisi berkas biner. Jangan menyimpan respons gagal sebagai workbook.
+
+| Status | Perilaku klien yang disyaratkan |
+|---|---|
+| 400, 422 | Tandai input tidak sah dan pertahankan isian aman untuk diperbaiki |
+| 401, 403 | Minta autentikasi baru jika sesi kedaluwarsa atau tampilkan pembatasan peran bila akses ditolak |
+| 404 | Bedakan objek yang hilang dan artefak terjadwal yang belum tersedia |
+| 409 | Muat revisi terkini dan minta tinjauan ulang sebelum menyimpan |
+| 413 | Kurangi ukuran payload sesuai kontrak tanpa memotong snapshot secara diam-diam |
+| 429 | Tunda pembacaan berikutnya dan batasi percobaan ulang |
+| 500, 502, 503, 504 | Pertahankan konteks, periksa kesehatan dan hasil operasi sebelum mengulang mutasi |
+
+## 13. Keamanan dan privasi
+
+### AUTH-01 · Administrator lokal
+
+- Pada instalasi baru atau hasil upgrade, tampilkan username tetap `hwadmin`. Wajib membuat kata sandi unik, minimal 15 karakter dan maksimal 1.024 byte. Verifikasi kunci pemilik `ADMIN_TOKEN`, pasangan password dan confirmation serta batas panjang pada server. Tidak ada kata sandi bawaan.
+- Satu baris pada `local_admin` menyimpan salt acak 16 byte dan verifier PBKDF2-HMAC-SHA256 600.000 iterasi, 32 byte. Penyisipan bersamaan hanya boleh menghasilkan satu pemenang. Aktivasi berikutnya dengan kunci sah mengembalikan 409. Login biasa tanpa aktivasi gagal.
+- Sesi 30 menit memakai aktor `local/hwadmin` terpisah dari LDAP. Simpan token sesi di memori halaman dan digest di basis data. Setelah berhasil, buka All Hosts dengan label peran dan nama akun. Logout membatalkan sesi. Uji akses audit sesudah logout harus mendapat 401.
+- Login lokal dibatasi dua pekerjaan hash bersamaan per proses. Terapkan pembatasan tambahan di proxy sebelum membuka akses jaringan. Login token dan direktori tetap tersedia terpisah. Token admin lama tetap berwenang. Aktivasi bukan rotasi token.
+- Uji pemulihan penuh perlu menyertakan tabel local_admin dan memastikan sesi lama tidak diaktifkan kembali. Reset lokal mandiri belum tersedia.
+
+### Kontrol operasional
+
+| ID | Aturan operasional | Bukti penerimaan lab |
+|---|---|---|
+| SEC-01 | Pisahkan token per peran dan agen. Gunakan nilai acak unik minimal 24 karakter ASCII alfanumerik, tanda hubung atau garis bawah. Contoh pembuatan lokal `openssl rand -hex 32` | Startup menolak nilai tak sah sesuai validasi. Periksa kredensial lama setelah rotasi |
+| SEC-02 | Simpan konfigurasi sensitif di luar Git dengan izin terbatas. Larang token di URL, contoh, screenshot, log dan ekspor | Tinjau artefak dengan nilai dummy sebelum disimpan |
+| SEC-03 | Validasi izin pada server untuk setiap aksi. Tampilan tombol mengikuti hak pengguna | Uji tiap peran melalui API dan UI, pastikan penolakan tidak mengubah objek |
+| SEC-04 | Gunakan loopback dalam lab. Untuk rancangan akses lintas mesin wajib ada terminasi HTTPS, pembatas jaringan dan validasi sertifikat | Dokumentasikan batas TLS. Koneksi PostgreSQL NoTls dan TCP biasa agen custom masih membutuhkan isolasi |
+| SEC-05 | Gunakan identitas individual untuk tindakan administratif yang memerlukan atribusi | Verifikasi sesi LDAPS, kedaluwarsa 30 menit, logout dan pencatatan aktor. Token statis bersama tidak membuktikan identitas personal |
+| SEC-06 | Batasi pembacaan kontak dan perlakukan inventaris, ekspor, log serta backup sebagai data sensitif | Gunakan PIC fiktif. Periksa tampilan Viewer, akses Operator dan audit mutasi |
+| SEC-07 | Tolak ukuran, durasi dan identitas tidak sah sebelum pekerjaan mahal. Batasi antrean serta paralelisme | Uji input batas, permintaan bersamaan dan pemulihan sesudah penolakan |
+| SEC-08 | Gunakan simulator lokal untuk seluruh kanal. Jangan mengarahkan polling atau notifikasi ke infrastruktur aktual | Lampirkan konfigurasi tujuan yang sudah disamarkan dan bukti tidak ada pengiriman keluar |
+
+Jejak POST terautentikasi perlu memuat aktor, peran, jalur dan hasil tanpa menyimpan isi rahasia. Cakupan audit GET, ketahanan terhadap perubahan log, pemisahan tenant dan enkripsi backup harus diverifikasi tersendiri. Saat ada indikasi kebocoran, hentikan uji, isolasi artefak, rotasi kredensial lab, periksa audit dan uji ulang akses sebelum melanjutkan.
+
+## 14. Operasi dan pemulihan
+
+1. Catat SHA, hash binary, versi skema, konfigurasi nonrahasia, volume dan ukuran awal. Pastikan ruang cukup untuk sumber, dump dan database pemulihan.
+2. Buat titik pemulihan sebelum migrasi pada klaster sintetis. Catat waktu dan checksum. Jangan gunakan satu volume bersama untuk dua versi penulis.
+3. Uji basis kosong dan fixture v1.0, v1.8 serta v2.3. Periksa migrasi kumulatif sampai 18, inventaris 19, operasi massal 20, histori konfigurasi 21, dukungan agen custom 22, akun lokal 23 dan riwayat observasi host 24. Restart kedua harus mempertahankan data.
+4. Jalankan health check, ingest, discovery, pembacaan UI, ACK, grafik, unduhan serta satu skenario antrean lokal. Catat latensi, kesalahan, backlog, CPU, RSS, I/O dan ruang tersisa.
+5. Pulihkan dump ke database baru. Cocokkan `rustmon_migrations`, `monitored_hosts`, `host_config_history`, `checks`, `samples`, `host_inventory` dan `events`. Bandingkan isi penanda dan baca API dengan proses baru.
+6. Jika hasil berbeda, hentikan kandidat lab dan pertahankan sumber. Jalankan image lama terhadap salinan pra-migrasi yang kompatibel. Jangan mengarahkan binary lama ke skema baru tanpa uji kompatibilitas.
+7. Catat kehilangan data maksimum yang teramati dan waktu sampai pembacaan serta penulisan kembali normal. Sasaran RPO dan RTO perlu ditetapkan pemilik sebelum penggunaan nyata.
+
+Pemulihan tujuh tabel belum membuktikan pemulihan semua volume, konfigurasi, rahasia, seluruh antrean atau lampiran. Uji terpisah harus mencakup pembatasan akses setelah restore dan pencegahan pengiriman ulang ke penerima nyata.
+
+## 15. Pengujian dan bukti
+
+| Pengujian | Data dan kriteria utama |
+|---|---|
+| Unit Rust | Parser, batas parameter, hasil status, pembulatan dan penolakan durasi ambigu atau overflow |
+| Integrasi PostgreSQL | Basis kosong, migrasi, replay, konkurensi, deduplikasi, SLA dengan gap dan konsistensi agregat |
+| UI [dashboard.cjs](tests/dashboard.cjs) | Tiga lebar, fokus, filter, pilihan massal, pintasan XLSX dan semua durasi grafik |
+| Laporan [test-delivery.py](scripts/test-delivery.py) | Buka workbook hasil API, cek isi, seri, rentang, jadwal, respons kesalahan dan kanal simulasi |
+| Agen | Build Windows dan Android pada SHA sama. Uji fixture agen custom terpisah dari build agen bawaan |
+| Resiliensi | Perpindahan gateway dan pemulihan data dalam lingkungan Compose sekali pakai |
+| Kapasitas | Gunakan proses server yang sama sepanjang uji, ukur respons dan konsumsi sumber daya DB serta host |
+
+### Bukti acuan sintetis
+
+[Job baseline 553f5476ef](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49688269641/job/153055104818) mencatat tiga putaran 10.000 host dengan 16 klien HTTP. Durasi 3,476 / 3,561 / 3,675 detik dan p95 permintaan 7,65 / 8,11 / 7,91 ms. Pembacaan dashboard pada 200.000 layanan memerlukan 0,222 detik. Pemulihan terbatas tujuh tabel sekitar 0,70 detik. Angka tersebut hanya berlaku untuk konfigurasi job tersebut. Uji singkat 100 host dan 300 laporan selama 12 detik hanya memvalidasi mekanisme pengukuran.
+
+### Gerbang v9
+
+1. Siapkan runner terisolasi yang dapat hidup lebih dari 24 jam, PostgreSQL sementara, ruang terpantau, loopback dan data sintetis. Catat spesifikasi serta batas proses dan pastikan tidak ada tujuan produksi.
+2. Ikuti [prosedur endurance](UPGRADE1-STATUS.md). Gunakan 10.000 host, tiga metrik, batch 100 dan 720 putaran berjarak 120 detik. Target 7.200.000 laporan dan 21.600.000 pengukuran.
+3. Simpan log JSONL lengkap berisi pembukaan, 720 putaran dan penutupan. Jangan menggabungkan potongan dari sesi berbeda. Verifikasi dengan `python3 scripts/verify-endurance.py "$proof/endurance.jsonl" target/release/server`.
+4. Wajib lulus seluruh pemeriksaan waktu, latensi, kapasitas disk, RSS, kontinuitas, jumlah laporan dan hash dengan `binary_checked=true`. Simpan hasil verifikasi, konfigurasi, SHA dan metrik PostgreSQL bersama bukti.
+5. Ulangi dengan profil layanan representatif, kueri interaktif, gangguan konektivitas, replay dan ekspor serentak. Laporkan selisih antara tiga metrik dan jumlah layanan nyata. Jangan menganggap tiga metrik setara dengan seluruh layanan satu host.
+
+## 16. Roadmap dan gerbang rilis
+
+Angka di kolom pertama menandai urutan pekerjaan. Versi paket ditentukan oleh [Cargo.toml](Cargo.toml). Perubahan cabang kandidat tidak mengubah halaman default main atau GitHub Releases.
+
+| Tahap | Hasil yang diuji | Syarat keluar |
+|---|---|---|
+| v3.2 | Navigasi konsol | Menu dapat dijangkau lewat keyboard, hak akses konsisten |
+| v3.3 | All Hosts dan pencarian | Pencarian per host, site dan pemulihan filter tetap akurat lintas halaman |
+| v3.4 | Layanan | Telusuri status ke detail tanpa mencampur host bernama sama |
+| v3.5 | Grafik | Rentang, unit, interval kosong dan nilai agregat sesuai sumber |
+| v3.6 | Inventaris | Identitas, atribut perangkat dan waktu pengamatan dapat dilacak |
+| v3.7 | Filter dan laporan | Hasil ekspor sesuai cakupan dan zona waktu yang ditampilkan |
+| v3.8 | ACK dan downtime | Peran, daftar sasaran, konflik dan histori dapat diperiksa |
+| v3.9 | Performa | Kueri terbatas dan hasil paginasi konsisten pada fixture besar |
+| v4 | Validasi | Regresi UI, API dan migrasi lulus pada kandidat yang sama |
+| v5 | Setup dan agen | Registrasi, profil dan Add host → Rescan → Accept All lolos uji idempotensi |
+| v6 | Core Rust | Polling, ingest, replay, worker dan transisi status pulih setelah gangguan |
+| v7 | Histori SLA | Durasi per jam dan hari cocok, cakupan kosong dinyatakan eksplisit |
+| v8 | Kesetaraan AddOn, parsial | Tutup matriks NOC, Cardbook, eskalasi, tujuh cakupan Excel, perbandingan multi-target serta histori |
+| v9 | Endurance, terbuka | Lampirkan bukti kontinu yang lolos pemeriksa dan hasil profil representatif |
+| v10 | Instalasi dan pemulihan, parsial | Instalasi bersih, upgrade, restore lengkap, rollback image dan penerimaan operator pada lab terpisah |
+
+Sebelum uji fisik, catat seluruh penyimpangan, dampak dan keputusan pemilik. Hentikan proses bila data hilang, izin keliru, target produksi terjangkau, artefak berbeda SHA atau terjadi pengiriman di luar lab. Lulus CI tidak memberikan izin melakukan merge, rilis atau deployment.
+
+## 17. Referensi dan pengendalian perubahan
+
+- [Status dan langkah reproduksi](UPGRADE1-STATUS.md) menjadi acuan progres. [README](README.md) memuat panduan operator.
+- [AddOn-cmk-Rust](https://github.com/Dot-Dodik/AddOn-cmk-Rust) menjadi acuan fungsi dan [cmkagent-rust](https://github.com/Dot-Dodik/cmkagent-rust) menjadi acuan data agen custom. Keduanya hanya dibaca.
+- [Antarmuka](web/index.html), [ekspor](src/export.rs), [agregasi](src/export.sql) dan [router](src/bin/server.rs) menjadi rujukan kontrak aktual.
+- [Perubahan v8](https://github.com/Dot-Dodik/HWMonitoring/commit/af29773144f48c562e85764fce1459f0a44b4a4e0e1bba1a5a8962aebce3ecf5) menutup rangkaian perubahan preset dan pengujian integrasi.
+
+Sebelum setiap pekerjaan, cek status PR, HEAD, CI terakhir dan pekerjaan aktif. Bila HEAD berpindah, baca ulang perubahan dan hindari penimpaan. Bila PR ditutup atau pekerjaan selesai, berhenti. Simpan perubahan hanya pada cabang kandidat. Catatan serah terima minimal memuat SHA, cakupan perubahan, uji lulus atau gagal, tautan run, batas hasil dan langkah berikut. Perubahan kontrak API harus memperbarui UI, pengujian positif dan negatif, dokumentasi serta strategi kompatibilitas. Setiap perubahan skema memerlukan jalur pemulihan yang diuji.

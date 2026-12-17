@@ -3,7 +3,8 @@
   <meta charset="utf-8" /><meta
     name="viewport"
     content="width=device-width,initial-scale=1"
-  /><title>RustMon · Main dashboard</title>
+  /><title>HWMonitoring</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%233de4a1' d='M16 0L31 8V24L16 32L1 24V8Z'/%3E%3Cpath fill='none' stroke='%23102726' stroke-width='3' d='M4 16H10L14 8L19 23L23 16H28'/%3E%3C/svg%3E">
   <style>
     * {
       box-sizing: border-box;
@@ -426,10 +427,35 @@
     #noc[aria-pressed="true"], #problems[aria-pressed="true"] { background: #ffca72; color: #182227; }
     #cards:not([hidden]) { display:grid; gap:12px; padding:14px; grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr)); }
     #cards button { display:grid; gap:7px; text-align:left; white-space:normal; height:auto; overflow-wrap:anywhere; padding:14px; }
+    #cards article { display:flex; flex-direction:column; min-width:0 }
+    #cards article > button[data-i] { flex:1 }
+    #cards button[data-alarm] { padding:8px 14px; border-left:4px solid #ffca54 }
+    #cards button[data-alarm="CRIT"] { border-left-color:#ff626c }
+    #cards button[data-book] { color:var(--green); padding:7px 14px; border-top:0 }
+    body.light #cards button[data-book] { color:#006044 }
+    body.wallboard #cards button[data-book] { display:none }
     #cards .badge { justify-self:start; }
     #sla { margin: 16px 0; padding: 14px; background: #152126; border-radius: 8px; }
     #sla strong { display: block; font-size: 21px; margin: 8px 0; }
     #sla meter { width: 100%; height: 15px; }
+    #sla details { margin-top: 12px; }
+    #sla summary { cursor: pointer; }
+    #slaTrack { display:flex; height:26px; margin:8px 0; overflow:hidden }
+    #slaTrack button { padding:0; border:0; border-radius:0; min-width:0; flex:var(--duration) 1 0; background:var(--state) }
+    #slaTrack button:is(:focus-visible,:hover,[aria-pressed=true]) { outline:2px solid currentColor; outline-offset:-2px }
+    #slaIntervals { max-height:260px; overflow:auto }
+    #slaIntervals table { width:100%; white-space:nowrap }
+    #slaIntervals th, #slaIntervals td { padding:5px 8px; text-align:left }
+    #slaIntervals tbody th { border-left:5px solid var(--state) }
+    #slaIntervals tr[aria-current=true] { background:rgba(36,214,147,.18) }
+    #slaHours { display:grid; grid-template-columns:repeat(24,minmax(0,1fr)); gap:2px; margin:8px 0 }
+    #slaHours button { min-width:0; height:32px; padding:0; border:0; border-radius:2px }
+    #slaHours button[aria-pressed=true] { outline:2px solid currentColor; outline-offset:1px }
+    @media(max-width:640px) { #slaHours { grid-template-columns:repeat(12,minmax(0,1fr)) } }
+    #sla .hourTable { overflow: auto; max-height: 320px; }
+    #sla .hourTable table { width: 100%; white-space: nowrap; }
+    #sla .hourTable th, #sla .hourTable td { padding: 6px 8px; text-align: right; }
+    #sla .hourTable th:first-child { text-align: left; }
     @media (max-width: 650px) {
       #monitor h3, #monitor .row { flex-wrap: wrap; }
       #monitor select, #monitor button { max-width: 100%; min-height: 44px; }
@@ -487,28 +513,193 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    body:not([data-role="admin"]) :is(#addHost, [data-edit], #editHost, #inventory button, .admin-only),
+    body:not([data-role="admin"]) :is(#addHost, [data-edit], #editHost, #inventory [data-choice], .admin-only),
     body[data-role="viewer"] :is(#ack, #undo, #poll, [data-read]) { display: none !important; }
+    #nocHealth:not([hidden]) { margin:12px 0; padding:14px; background:var(--panel);
+      border-left:5px solid var(--line); line-height:1.6; overflow-wrap:anywhere }
+    #nocHealth[data-level="crit"] { border-color:#ff5c66 }
+    #nocHealth[data-level="warn"] { border-color:#efa62a }
+    body.light { background:#eef3f5; color:#172e38; --line:#b5c8cd; --muted:#415e6b;
+      --panel:white; --green:#006d50 }
+    body.light :is(nav,header,article,dialog,select,button,input,textarea,th,td,#sla,#launcher) {
+      color:#172e38; background:#fff; border-color:var(--line) }
+    body.light :is(button:hover,tr[data-i]:hover td,#rail [aria-current]) { background:#d5f3ea; color:#004d38 }
+    body.light :is(small,label) { color:var(--muted) }
+    body.light #rail button:first-child, body.light button.green { background:#006d50; color:white }
+    body.light :is(.err,.error) { color:#9d1e30 }
+    body.light #cards button strong { color:#142c36 }
+    body.contrast { --line:#86999f; --muted:#eee; --panel:#101619; background:#050809; color:white }
+    body.contrast :is(button,input,select,td) { border-color:var(--line) }
+    #panel:not([hidden]) { display:grid; grid-template-columns:minmax(0,1fr); gap:12px }
+    #workspace { min-width:0 }
+    body.wallboard main:has(#panel:not([hidden])) { padding:12px; max-width:none }
+    body.wallboard #panel:not([hidden]) { grid-template-columns:minmax(0,1fr) }
+    body.wallboard #rail, body.wallboard #summary, body.wallboard #crumbs,
+    body.wallboard #workspace > header, body.wallboard #monitor > .row,
+    body.wallboard #rings { display:none }
+    body.wallboard #cards button { font-size:1.1rem }
+    #wallBar:not([hidden]) { display:flex; gap:12px; flex-wrap:wrap; align-items:center;
+      background:var(--panel); padding:12px; border-bottom:2px solid var(--green) }
+    #wallScope { overflow-wrap:anywhere; flex:1; min-width:120px }
+    #rail { overflow:auto }
+    #menuChanges { position:relative }
+    #changeCount { position:absolute; right:3px; top:2px; min-width:16px; line-height:16px; padding:0 2px; font-size:11px; border-radius:12px; background:#ffcf4a; color:#121a20 }
+    #rail button { min-height:52px; font-weight:bold }
+    #rail button:first-child { font-size:17px; letter-spacing:1px }
+    #rail [aria-current] { box-shadow:inset 3px 0 var(--green); color:var(--green); background:#25383b }
+    #rail button:first-child[aria-current] { color:#09231b; background:var(--green) }
+    #crumbs { display:flex; gap:10px; align-items:center; padding-top:14px; color:var(--muted); font-size:13px }
+    #crumbs button { background:none; color:var(--green); border:none; padding:4px 0 }
+    #summary { display:block; background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:16px; align-self:start }
+    #summary strong { display:block; margin:8px 0 18px; font-size:20px; overflow-wrap:anywhere }
+    #summary small { color:var(--muted) }
+    #summary button { width:100%; margin-top:10px }
+    @media(min-width:821px) {
+      main:has(#panel:not([hidden])) { padding-left:102px; max-width:none }
+    }
+    @media(min-width:1151px) {
+      #panel:has(#summary:not([hidden])) { grid-template-columns:minmax(0,1fr) 210px }
+      #summary { position:sticky; top:12px; margin-top:14px }
+    }
+    @media(max-width:1150px) {
+      #summary { grid-row:1; margin-top:8px }
+    }
+    @media(max-width:820px) {
+      #rail button:first-child { display:block; font-size:12px; padding:8px 0 }
+      #rail button { min-width:60px }
+      header { padding:10px 0 }
+    }
+    #launcher { margin:0; inset:0 auto 0 82px; width:min(445px, calc(100vw - 82px)); max-width:none;
+      height:100dvh; max-height:100dvh; padding:20px; border:0; border-right:2px solid var(--green); border-radius:0 }
+    #launcher::backdrop { background:#07121699 }
+    .menuTop { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px }
+    .menuTop h2 { margin:0; font-size:20px }
+    #menuFilter { width:100%; padding:12px }
+    #destinations h3 { background:none; padding:20px 0 8px; color:var(--green); font-size:13px }
+    #destinations button { display:block; width:100%; text-align:left; margin:3px 0; padding:11px; overflow-wrap:anywhere }
+    #destinations button:after { content:"›"; float:right; color:var(--green) }
+    @media(max-width:820px) {
+      #launcher { inset:auto 0 0; width:100%; height:78dvh; border:0; border-top:2px solid var(--green) }
+      #rail { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)) }
+      body[data-role="admin"] #rail { grid-template-columns:repeat(8,minmax(0,1fr)) }
+      #menuChanges { padding-top:19px }
+      #rail button { min-width:0; font-size:clamp(9px,2.55vw,12px); padding-inline:0; overflow-wrap:anywhere }
+    }
+    #hostView h3 { flex-wrap:wrap }
+    #hostMatrix td { padding:4px 8px }
+    #hostMatrix button { padding:5px 9px; font-weight:bold; border:0; background:transparent }
+    #hostMatrix button[data-state] { color:#101619; width:100%; min-width:48px }
+    #hostMatrix button:hover { text-decoration:underline }
+    #matrixRows td:nth-child(n+4) { text-align:center; font-variant-numeric:tabular-nums }
+    #matrixRows tr:nth-child(even) { background:#263339 }
+    #matrixRows small { display:block; color:var(--muted) }
+    #hostServices { max-height:48vh; overflow:auto }
+    #hostServices small { display:block; color:var(--muted); margin-top:5px }
+    #hostServices meter { margin-left:8px; width:82px; accent-color:var(--green) }
+    #serviceFilter { flex:1; min-width:120px }
+    #hostServices button { width:100%; text-align:left; margin:3px 0; overflow-wrap:anywhere }
+    #bulkBar input, #rows input[type=checkbox] { width:18px; height:18px; vertical-align:middle; accent-color:var(--green) }
+    #rows tr:has(input:checked) { background:#164b40 }
+    #bulkList { max-height:34vh; overflow:auto }
+    #bulkList p { padding:6px; border-bottom:1px solid var(--line) }
+    #bulkForm label { display:block; margin:12px 0 }
+    #bulkForm :is(select,input) { max-width:100% }
+    .maintenance { display:block; color:#ffcd68; margin-top:5px }
+    #hostRows .hostPick { width:18px; height:18px; vertical-align:middle; accent-color:var(--green) }
+    #hostRows tr:has(.hostPick:checked) { background:#164b40 }
+    #groupPreview { max-height:40vh; overflow:auto }
+    main:has(#login:not([hidden])) { max-width:100%; min-height:100dvh; padding:clamp(20px,10vh,110px) 16px 30px; background:radial-gradient(ellipse at 50% 0%,#21433f,transparent 65%),#141c20 }
+    #login { margin:0 auto; max-width:400px; padding:28px; background:#202b30; color:#f3f7f8; border:1px solid #39494e; border-top:3px solid #3de4a1; border-radius:5px; box-shadow:0 12px 48px #0003 }
+    #login .brand { display:flex; align-items:center; gap:12px; font-size:22px; font-weight:bold; margin-bottom:24px }
+    #login .brand svg { color:#42e3a4 }
+    #login h2 { font-size:18px; margin:0 0 16px }
+    #login label { display:block; font-size:13px; margin:14px 0; color:#d9e4e6 }
+    #login input { width:100%; margin-top:6px; padding:10px; border-radius:3px; background:#141d21; border-color:#536167; color:white; font-size:16px }
+    #login input:focus { outline:2px solid #45db9e; outline-offset:1px }
+    #login button { background:#43e3a0; color:#102b25; width:100%; padding:11px; font-weight:bold }
+    #login button:hover { background:#70efb9 }
+    #login details { margin-top:16px; border-top:1px solid #3d4b50; padding-top:14px; font-size:13px; color:#cad6d8 }
+    #login p { color:#c4d0d4; font-size:13px; line-height:1.5 }
+    #login #localError:not(:empty), #login:not([hidden]) + #error { margin:12px auto; max-width:400px; color:#ffabab }
+    body:not(.light):not(.contrast) #rail { background:#1d282c; border-right:1px solid #344045 }
+    #rail button svg { width:21px; height:21px; margin:0 auto 5px }
+    #rail button:first-child svg { margin:0 auto }
+    #rail button { padding:12px 2px; font-size:11px }
+    #hostMatrix #matrixRows td:nth-child(n+4):nth-child(-n+7) { padding:0 }
+    #hostMatrix #matrixRows button[data-state] { border-radius:0; padding:8px 12px; text-align:right }
+    #hostMatrix #matrixRows td.muted { padding-right:12px; text-align:right }
+    #matrixRows td:first-child { font-size:11px; font-weight:bold; text-align:center }
+    body:not(.contrast) #matrixRows .report-online { background:#51e897; color:#112a20 }
+    body:not(.contrast) #matrixRows .report-stale { background:#ffda61; color:#30250c }
+    #matrixRows small:empty { display:none }
+    body.light #matrixRows tr:nth-child(even) { background:#ecf3f5 }
+    body:not(.contrast) #hostMatrix #matrixRows button[data-state="OK"] { background:#51e897 !important }
+    body:not(.contrast) #hostMatrix #matrixRows button[data-state="WARN"] { background:#ffef69 !important }
+    #matrixRows tr:hover { outline:1px solid var(--green); outline-offset:-1px }
+    @media(min-width:821px) {
+      #rail { width:72px }
+      #launcher { left:72px }
+      main:has(#panel:not([hidden])) { padding-left:88px }
+      #workspace > header { padding:10px 0; gap:6px }
+      #workspace > header button, #workspace > section > .row :is(button,input,select) { padding:6px 9px; font-size:13px }
+      #workspace h1 { font-size:20px }
+      #workspace table { font-size:13px }
+      #workspace th { padding-block:7px }
+      #rows td { padding-block:5px }
+      body:not(.light):not(.contrast) #rows tr:nth-child(even):not(:has(input:checked)):not(:hover) { background:#253035 }
+    }
+    @media(max-width:820px) {
+      #rail button svg { display:none }
+      #rail button { font-size:clamp(9px,2.55vw,11px) }
+    }
+    .tools { display:flex; flex-wrap:wrap; gap:3px; max-width:100% }
+    .tools button[aria-pressed=true] { border-color:var(--green); box-shadow:inset 0 -2px var(--green) }
+    #workspace > header { display:flex; flex-wrap:wrap; align-items:center; gap:7px }
+    #workspace > header h1 { flex-basis:100%; margin:0 0 4px }
+    #overview article { background:var(--panel); border:1px solid var(--line); margin:0 0 12px }
+    .metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr)); gap:10px; margin:12px 0 }
+    #overview .metrics > * { margin:0; padding:16px; text-align:left; font-size:13px; border-radius:4px; overflow-wrap:anywhere }
+    #dashStates { padding:0 12px }
+    #dashStates button { border-left:5px solid }
+    #dashData .metrics > [draggable="true"] { cursor:grab }
+    #dashData .metrics > .dropTarget { outline:2px dashed currentColor; outline-offset:-4px }
+    .metrics strong { display:block; margin:8px 0; font-size:28px; font-variant-numeric:tabular-nums }
+    #dashTrend { height:104px; display:flex; align-items:flex-end; gap:3px; margin:18px; border-bottom:1px solid var(--line) }
+    #dashTrend div { flex:1; max-width:38px; background:var(--green); border-radius:2px 2px 0 0 }
+    #dashSite { max-width:55vw }
+    #overview [role=status]:empty { display:none }
+    #summary { border-top:2px solid var(--green) }
+    #summary strong { font-variant-numeric:tabular-nums }
+    @media(max-width:550px) { #workspace > header button { padding:6px; font-size:12px } }
+    #folderLayers fieldset { min-width:0; border:1px solid var(--line); margin:10px 0; padding:10px }
+    #folderLayers legend, #folderResult { overflow-wrap:anywhere }
+    #folderLayers input { max-width:100% }
   </style>
 
   <main>
     <article id="login">
-      <h3>RustMon · Login</h3>
-      <form class="pad" id="signin">
-        <p>Masukkan token Viewer, Operator, atau Admin.</p>
-        <div class="row">
-          <input
-            id="key"
-            type="password"
-            autocomplete="off"
-            required
-            aria-label="Token akses"
-          /><button class="green">Masuk</button>
-        </div>
+      <div class="brand"><svg width="38" height="42" viewBox="0 0 38 42" aria-hidden="true"><path fill="currentColor" d="M19 1 37 11v20L19 41 1 31V11Z"/><path stroke="#102c26" stroke-width="3" fill="none" d="M5 22h7l4-10 6 17 4-7h7"/></svg>HWMonitoring</div>
+      <form id="localForm" hidden>
+        <h2 id="loginTitle">Masuk</h2>
+        <p id="setupHelp" class="muted" hidden>Gunakan ADMIN_TOKEN dari .env server untuk aktivasi pertama. Buat kata sandi baru minimal 15 karakter.</p>
+        <label>Username<input id="localName" name="username" autocomplete="username" value="hwadmin" required readonly></label>
+        <label id="setupLabel" hidden>Kunci aktivasi<input id="setupKey" type="password" autocomplete="off" disabled></label>
+        <label><span id="passLabel">Kata sandi</span><input id="localPassword" name="password" type="password" autocomplete="current-password" maxlength="1024" required></label>
+        <label id="repeatLabel" hidden>Ulangi kata sandi baru<input id="repeatPassword" type="password" autocomplete="new-password" disabled></label>
+        <button class="green" id="localSubmit">Masuk</button>
       </form>
-      <details class="pad" id="directory" hidden>
+      <p id="localStatus" role="status">Memeriksa akun lokal…</p>
+      <div class="err" role="alert" id="localError"></div>
+      <details id="tokenLogin">
+        <summary>Masuk dengan token</summary>
+        <form id="signin">
+          <label>Token Viewer, Operator atau Admin<input id="key" type="password" autocomplete="off" required aria-label="Token akses"></label>
+          <button class="green">Masuk dengan token</button>
+        </form>
+      </details>
+      <details id="directory" hidden>
         <summary>Masuk dengan LDAP</summary>
-        <form id="directoryLogin" class="pad">
+        <form id="directoryLogin">
           <label>UID <input id="uid" autocomplete="username" required maxlength="100"></label>
           <label>Kata sandi <input id="password" type="password" autocomplete="current-password" required></label>
           <button class="green">Masuk LDAP</button>
@@ -517,20 +708,81 @@
     </article>
     <div id="error" class="err" role="alert"></div>
     <div id="panel" hidden>
+      <nav id="rail" aria-label="Navigasi utama">
+        <button id="goMonitor" onclick="navigateTo('services')" aria-label="Semua layanan"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M3 8 12 3l9 5v9l-9 5-9-5Z M5 13h4l2-5 3 9 2-4h3"/></svg>RM</button>
+        <button id="menuSearch" data-group="Search"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0 M15 15l6 6"/></svg>Search</button>
+        <button id="menuMonitor" data-group="Monitor"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M4 19v-5h2v5z M11 19V9h2v10z M18 19V4h2v15z"/></svg>Monitor</button>
+        <button id="menuSetup" data-group="Setup"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M3 7h18M3 17h18 M7 4v6 M16 14v6"/></svg>Setup</button>
+        <button id="menuCustomize" data-group="Customize"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z"/></svg>Customize</button>
+        <button id="menuChanges" class="admin-only" aria-haspopup="dialog"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 4h14v16H5z M8 9l3 3 5-5 M8 16h8"/></svg>Changes<span id="changeCount" hidden></span></button>
+        <button id="goNoc" onclick="navigateTo('noc')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>NOC</button>
+        <button id="goHosts" onclick="navigateTo('matrix')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M3 4h18v12H3z M12 16v4 M7 20h10"/></svg>Hosts</button>
+      </nav>
+      <dialog id="launcher" aria-labelledby="menuHeading">
+        <div class="menuTop"><h2 id="menuHeading"></h2>
+          <button id="menuClose" aria-label="Tutup menu">Esc ×</button></div>
+        <input id="menuFilter" type="search" autocomplete="off" aria-label="Cari menu atau objek">
+        <div id="destinations"></div>
+      </dialog>
+      <div id="workspace">
+      <div id="crumbs" aria-label="Lokasi halaman">
+        <button id="crumbRoot" onclick="$('menu' + this.textContent).click()">Monitor</button> › <span id="crumbGroup">Overview</span> › <span id="crumbPage">Services</span>
+      </div>
       <header>
-        <h1 id="viewTitle">RustMon / Main dashboard</h1>
-        <button
-          id="showHosts"
-          class="active"
-          onclick="showHosts($('hostView').hidden)"
-        >
-          Hosts
-        </button>
+        <h1 id="viewTitle">Services</h1>
+        <div class="tools" role="group" aria-label="Monitoring">
+          <button id="goDashboard" onclick="navigateTo('dashboard')">Dashboard</button>
+          <button id="showHosts" onclick="navigateTo('matrix')">All Hosts</button>
+          <button id="goServices" onclick="navigateTo('services')">Services</button>
+        </div>
+        <div class="tools" role="group" aria-label="Tampilan">
+        <button id="toggleSummary" aria-controls="summary" aria-expanded="false">Ringkasan</button>
+        <button id="light" aria-pressed="false">Tema terang</button>
+        <button id="contrast" aria-pressed="false">Kontras tinggi</button>
+        </div>
         <button class="admin-only" id="audit">Audit</button>
         <button id="inbox" onclick="inbox(true)">Notifikasi</button>
         <small id="role"></small><span class="demo">LIVE</span><small id="stamp" class="end"></small
         ><button id="logout">Keluar</button>
       </header>
+      <section id="overview" hidden aria-label="Dashboard operasional">
+        <div class="row"><label>Site <select id="dashSite"><option value="">Semua site</option></select></label>
+          <button onclick="loadOverview()">Refresh</button>
+          <button id="dashViews" onclick="savedViews()">Tampilan tersimpan</button><small id="dashTime" class="end"></small>
+        </div>
+        <p id="dashMessage" role="status"></p>
+        <div id="dashData" hidden>
+          <details><summary>Atur widget · per site</summary><p>Seret kartu ke posisi tujuan atau gunakan tombol panah untuk mengubah urutan. Pulihkan hingga 10 revisi lokal. Pemulihan membuat revisi baru.</p><div id="widgetEdit" class="row"></div><small id="widgetStatus" role="status"></small>
+            <fieldset id="layoutServer"><legend>Tata letak server</legend>
+              <div class="row">
+                <button id="layoutRefresh" type="button">Periksa server</button>
+                <select id="layoutList" aria-label="Tata letak tersedia" disabled></select>
+                <button id="layoutNext" type="button" disabled>Berikutnya</button>
+                <button id="layoutLoad" type="button" disabled>Salin ke browser</button>
+                <button id="layoutExport" type="button" disabled>Ekspor JSON</button>
+              </div>
+              <div class="admin-only">
+                <label>Pembaca tambahan <input id="layoutReader" maxlength="105" placeholder="ldap/nama atau token/viewer"></label>
+                <button id="layoutSave" type="button" disabled>Simpan tata letak ke server</button>
+                <p>Kosongkan pembaca lalu simpan untuk mencabut akses. Token satu peran berbagi identitas. Salinan yang sudah diunduh tetap ada.</p>
+              </div>
+              <small id="layoutMessage" role="status"></small>
+            </fieldset></details>
+          <div class="metrics">
+            <article>Laporan terkini<strong id="dashRecent"></strong>≤ 180 detik</article>
+            <article>Terlambat<strong id="dashStale"></strong>&gt; 180 detik</article>
+            <article>Tanpa layanan aktif<strong id="dashPending"></strong>Host enabled</article>
+            <button id="dashProblems" onclick="searchServices('', 'PROBLEM')">Layanan bermasalah<strong id="dashIssues"></strong>Lihat layanan →</button>
+          </div>
+          <article><h3>Status layanan <span class="end" id="dashTotal"></span></h3>
+            <div class="metrics" id="dashStates"></div>
+          </article>
+          <article><h3>Tren layanan bermasalah</h3>
+            <div id="dashTrend" role="img"></div>
+            <p class="pad muted" id="dashCaption"></p>
+          </article>
+        </div>
+      </section>
       <section id="hostView" hidden>
         <div class="row">
           <input
@@ -544,17 +796,28 @@
             <option>archived</option></select
           ><button onclick="hosts()">Refresh</button
           ><button id="workers" onclick="showWorkers()">Poll workers</button
+          ><button id="folderDraft" class="admin-only" disabled>Pratinjau folder</button
+          ><button id="groupHost" class="admin-only" disabled>Ubah status · 0</button
           ><button class="green end" id="addHost" onclick="editHost()">
             + Add host
           </button>
         </div>
         <article>
           <h3>
-            Host management <small id="hostPage"></small
+            <span id="hostHeading">Host management</span> <small id="hostPage"></small
             ><button class="end chip" id="hostPrev">← Prev</button
             ><button class="chip" id="hostNext">Next →</button>
           </h3>
-          <div class="scroll">
+          <div class="scroll" id="hostMatrix" hidden>
+            <table aria-label="Layanan aktif per host">
+              <thead><tr><th>Last report</th><th>Host</th><th>Site</th>
+                <th>OK</th><th>WARN</th><th>CRIT</th><th>UNKNOWN</th><th>Total</th>
+              </tr></thead>
+              <tbody id="matrixRows"></tbody>
+            </table>
+            <p class="pad muted">STALE berarti laporan terakhir lebih dari 180 detik lalu. PENDING berarti belum ada laporan. Pilih angka untuk melihat layanan.</p>
+          </div>
+          <div class="scroll" id="hostAdminTable">
             <table>
               <thead>
                 <tr>
@@ -575,12 +838,17 @@
         </article>
       </section>
       <section id="monitor">
+        <div id="wallBar" hidden>
+          <strong>NOC</strong><span id="wallScope"></span><span id="wallTime"></span>
+          <button id="leaveWall">Keluar Wallboard · Esc</button>
+        </div>
         <div class="row">
           <select id="scope" aria-label="Site">
             <option value="">All sites</option>
           </select>
           <button id="problems" aria-pressed="false">Masalah</button>
           <button id="noc" aria-pressed="false">NOC</button>
+          <button id="enterWall" hidden aria-controls="wallBar">Wallboard</button>
           <select id="status" aria-label="Status">
             <option value="">All services</option>
             <option>PROBLEM</option>
@@ -594,16 +862,23 @@
             id="q"
             placeholder="Search host or service…"
             aria-label="Search"
-          /><button id="reportsButton" onclick="reports()">Laporan</button><button class="end" onclick="refresh()">Refresh</button>
+          /><button id="savedViews" onclick="savedViews()">Tampilan</button>
+          <button id="pageCsv" disabled>CSV halaman</button>
+          <button id="reportsButton" onclick="reports()">Laporan</button><button class="end" onclick="refresh()">Refresh</button>
         </div>
+        <div id="nocHealth" hidden role="status"></div>
         <div class="grid" id="rings"></div>
         <article>
           <h3>
-            <span id="viewTitle">Services</span> <small id="matches"></small
+            <span id="listTitle">Services</span> <small id="matches"></small
             ><button class="end chip" id="prev">← Prev</button
             ><button id="next" class="chip">Next →</button>
           </h3>
           <div id="cards" hidden></div>
+          <div class="row pad" id="bulkBar" hidden>
+            <label><input type="checkbox" id="selectPage"> Pilih halaman</label>
+            <button id="bulkOpen" disabled>Aksi massal · 0</button>
+          </div>
           <div class="scroll" id="serviceTable">
             <table>
               <thead>
@@ -629,6 +904,15 @@
           detik · Klik service untuk grafik dan riwayat.
         </footer>
       </section>
+      </div>
+      <aside id="summary" hidden aria-label="Ringkasan monitoring">
+        <small>Site yang dipantau</small><strong id="summarySite"></strong>
+        <small>Host aktif / total</small><strong id="summaryHosts"></strong>
+        <small>Layanan bermasalah</small><strong id="summaryProblems"></strong>
+        <small id="summaryTime"></small>
+        <button id="openProblems">Lihat masalah</button>
+        <button onclick="$('toggleSummary').click()">Tutup panel</button>
+      </aside>
     </div>
     <dialog id="modal">
       <div id="content"></div>
@@ -698,7 +982,7 @@
         "</div></div></article>"
       );
     }
-    async function api(path, body) {
+    async function api(path, body, binary = false) {
       const res = await fetch("/api/" + path, {
         method: body ? "POST" : "GET",
         headers: {
@@ -709,7 +993,7 @@
         cache: "no-store",
       });
       if (!res.ok)
-        throw Error(
+        throw Object.assign(Error(
           res.status === 401
             ? "Token tidak valid"
             : res.status === 409
@@ -719,30 +1003,640 @@
                 : [502, 504].includes(res.status)
                   ? "Agen pull belum merespons. Periksa konfigurasi dan identitas host."
                   : "API error " + res.status,
-        );
+        ), {status:res.status});
+      if (binary) return res.blob();
       if (res.status !== 204) return res.json();
     }
     // Adapted from Dot-Dodik/AddOn-cmk-Rust cmk-noc (MIT, bff7573).
     let nocMode = false;
+    function wallboard(open) {
+      if (open && (!nocMode || $("monitor").hidden || $("cards").hidden)) return;
+      if (open === document.body.classList.contains("wallboard")) return;
+      document.body.classList.toggle("wallboard", open);
+      $("wallBar").hidden = !open;
+      (open ? $("leaveWall") : $("enterWall")).focus();
+    }
+    $("enterWall").onclick = () => wallboard(true);
+    $("leaveWall").onclick = () => wallboard(false);
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape" && !document.querySelector("dialog[open]")) wallboard(false);
+    });
+    function nocHealth(h) {
+      const bar = $("nocHealth");
+      bar.hidden = !h;
+      if (!h) return;
+      const critical = h.infra_critical || h.hardware_critical;
+      bar.dataset.level = critical ? "crit" : h.infra_stale || h.hardware_warning ? "warn" : "neutral";
+      bar.textContent = [
+        "Semua host di cakupan site · INFRA " + h.infra + " · ENDPOINT " + h.endpoints +
+          " · Belum terklasifikasi " + h.unclassified,
+        "Infrastruktur kritis " + h.infra_critical + " · Data terlambat " + h.infra_stale,
+        "Baterai / penyimpanan · Kritis " + h.hardware_critical + " · Peringatan " + h.hardware_warning
+      ].join("   |   ");
+      bar.title = "Klasifikasi berdasarkan nama host. Data terlambat belum memastikan perangkat mati. Alarm perangkat keras dapat memakai sampel terakhir dalam 24 jam.";
+    }
     function hostCard(c) {
       const health = c.crit ? "CRIT" : c.warn ? "WARN" : c.unknowns ? "UNKNOWN" : "OK";
-      return `<button type="button" data-i="${Number(c.id)}">
+      const source = c.hardware_source;
+      const alarm = source && Number.isSafeInteger(source.id) && ["CRIT","WARN"].includes(source.state);
+      const bookName = esc(c.site+" / "+c.host).replaceAll('"',"&quot;");
+      const book = ["admin","operator"].includes(document.body.dataset.role) &&
+        Number.isSafeInteger(c.host_id) && c.host_id > 0;
+      return `<article><button type="button" data-i="${Number(c.id)}">
         <small>${esc(c.site)} · ${c.stale ? "STALE" : "ACTIVE"}</small>
         <strong>${esc(c.host)}</strong>${badge(health)}
+        <small>${esc(c.device_class || "UNCLASSIFIED")}</small>
+        ${!alarm && (c.hardware_critical || c.hardware_warning) ? '<b>Perangkat keras · ' +
+          (c.hardware_critical ? 'CRIT' : 'WARN') + (c.stale ? ' · data terakhir' : '') + '</b>' : ''}
         <span>${c.total} layanan · ${c.crit} kritis · ${c.warn} peringatan · ${c.unknowns} tak diketahui</span>
-        <small>${esc(c.service)} · ${esc(c.state)}${c.acked ? " · ✓ ACK" : ""} →</small></button>`;
+        <small>${esc(c.service)} · ${esc(c.state)}${c.acked ? " · ✓ ACK" : ""} →</small></button>
+        ${alarm ? `<button type="button" data-i="${source.id}" data-alarm="${source.state}">
+          <b>Perangkat keras · ${source.state} · ${esc(source.service)}</b>
+          <small>${source.historical ? "Histori 24 jam" : "Sampel terakhir"} ·
+            ${esc(new Date(source.ts).toLocaleString("id-ID",{timeZoneName:"shortOffset"}))} →</small>
+        </button>` : ""}
+        ${book ? `<button type="button" data-book="${c.host_id}" data-name="${bookName}"
+          aria-label="Cardbook · ${bookName}">Cardbook</button>` : ""}</article>`;
     }
     $("cards").onclick = (e) => {
+      const book = e.target.closest("button[data-book]");
+      if (book) return cardbook(book.dataset.book,book.dataset.name,() => {
+        $("modal").close();
+        const current = $("cards").querySelector('[data-book="'+book.dataset.book+'"]');
+        (current || $("goNoc")).focus();
+      });
       const card = e.target.closest("button[data-i]");
       if (card) detail(card.dataset.i);
+    };
+    const launcher = $("launcher");
+    let menuGroup = "";
+    function searchServices(value, status = "") {
+      clearTimeout(timer);
+      $("q").value = value;
+      $("status").value = status;
+      page = 0;
+      navigateTo("services");
+      $("q").focus();
+    }
+    let matrixMode = false;
+    function searchHosts(value, matrix = false) {
+      clearTimeout(hTimer);
+      $("hostQ").value = value;
+      $("hostStatus").value = "";
+      hPage = 0;
+      navigateTo(matrix ? "matrix" : "hosts");
+      $("hostQ").focus();
+    }
+    function paintMenu() {
+      const value = $("menuFilter").value.trim();
+      const root = $("destinations");
+      root.replaceChildren();
+      const groups = {
+        Monitor: [
+          ["Dashboard", () => navigateTo("dashboard")],
+          ["All Hosts · Host Search", () => searchHosts("", true)],
+          ["Semua layanan", () => searchServices("")],
+          ["Masalah layanan", () => searchServices("", "PROBLEM")],
+          ["NOC Command Center", () => navigateTo("noc")],
+          ["Notifikasi", () => inbox(true)],
+          ["Laporan site", () => reports()],
+        ],
+        Setup: [
+          ["Host dan discovery", () => searchHosts("")],
+          ["Poll workers", () => showWorkers()],
+        ],
+        Customize: [
+          ["Tampilan tersimpan", () => savedViews()],
+          [($("summary").hidden ? "Tampilkan" : "Sembunyikan") + " ringkasan site",
+            () => setSummary($("summary").hidden)],
+          [document.body.classList.contains("contrast") ? "Tema gelap standar" : "Kontras tinggi",
+            () => $("contrast").click()],
+        ],
+      };
+      if (document.body.dataset.role === "admin") {
+        groups.Setup.push(["Tambah host", () => { navigateTo("hosts"); editHost(); }],
+                          ["Riwayat aksi massal", bulkHistory],
+                          ["Audit perubahan", () => $("audit").click()]);
+      }
+      if (menuGroup === "Search") {
+        groups.Objek = [
+          ["Cari layanan di site terpilih · " + value, () => searchServices(value)],
+          ["Cari host di semua site · " + value, () => searchHosts(value, true)],
+        ];
+      }
+      for (const [group, entries] of Object.entries(groups)) {
+        if (menuGroup !== "Search" && menuGroup !== group) continue;
+        const matches = entries.filter(([name]) => group === "Objek" ||
+          (group + " " + name).toLowerCase().includes(value.toLowerCase()));
+        if (!matches.length) continue;
+        const heading = document.createElement("h3");
+        heading.textContent = group;
+        root.append(heading);
+        for (const [name, action] of matches) {
+          const button = document.createElement("button");
+          button.textContent = name;
+          button.onclick = () => { launcher.close(); action(); };
+          root.append(button);
+        }
+      }
+      if (!root.childElementCount) root.textContent = "Tidak ada menu yang cocok.";
+    }
+    for (const button of document.querySelectorAll("#rail [data-group]")) {
+      button.setAttribute("aria-haspopup", "dialog");
+      button.onclick = () => {
+        menuOrigin = button;
+        menuGroup = button.dataset.group;
+        $("menuHeading").textContent = menuGroup;
+        $("menuFilter").value = "";
+        $("menuFilter").placeholder = menuGroup === "Search" ? "Cari menu, host atau layanan" : "Filter menu";
+        paintMenu();
+        launcher.showModal();
+        $("menuFilter").focus();
+      };
+    }
+    let menuOrigin;
+    launcher.addEventListener("close", () => {
+      if (document.activeElement === document.body) menuOrigin?.focus();
+    });
+    $("menuClose").onclick = () => { launcher.close(); menuOrigin?.focus(); };
+    $("menuFilter").oninput = paintMenu;
+    $("menuFilter").onkeydown = e => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        $("destinations").querySelector("button")?.click();
+      }
+    };
+    document.addEventListener("keydown", e => {
+      if (e.key === "/" && !e.ctrlKey && !e.altKey && !e.metaKey &&
+          !$("panel").hidden && !document.querySelector("dialog[open]") &&
+          !e.target.closest?.("input,textarea,select,[contenteditable]")) {
+        e.preventDefault();
+        $("menuSearch").click();
+      }
+    });
+    function syncLocation(hostsOpen) {
+      const setup = hostsOpen && !matrixMode;
+      $("crumbRoot").textContent = setup ? "Setup" : "Monitor";
+      $("crumbGroup").textContent = setup ? "Hosts" : "Overview";
+      const name = dashboardMode ? "Dashboard" : hostsOpen ? (matrixMode ? "All Hosts" : "Host management") : nocMode ? "NOC · Host" : "Services";
+      $("viewTitle").textContent = $("crumbPage").textContent = name;
+      document.title = name + " · HWMonitoring";
+      const current = dashboardMode ? "menuMonitor" : setup ? "menuSetup" : hostsOpen ? "goHosts" : nocMode ? "goNoc" : "goMonitor";
+      for (const [id,target] of [["goDashboard","menuMonitor"],["showHosts","goHosts"],["goServices","goMonitor"]])
+        $(id).setAttribute("aria-pressed", String(target === current));
+      for (const id of ["goMonitor", "goHosts", "goNoc", "menuSetup", "menuMonitor"]) {
+        if (id === current) $(id).setAttribute("aria-current", "page");
+        else $(id).removeAttribute("aria-current");
+      }
+    }
+    let dashboardMode = false, overviewSeq = 0;
+    const trendSamples = [];
+    let trendSite = null;
+    $("dashSite").onchange = () => {
+      $("scope").value = $("dashSite").value;
+      page = 0;
+      loadOverview();
+    };
+    async function loadOverview() {
+      const ticket = ++overviewSeq;
+      const site = $("scope").value;
+      const changed = trendSite !== site;
+      if (changed) {
+        trendSite = site;
+        trendSamples.length = 0;
+        $("dashData").hidden = true;
+        $("dashTime").textContent = "";
+        $("summarySite").textContent = site || "Semua site";
+        for (const id of ["summaryHosts","summaryProblems","summaryTime"]) $(id).textContent = "—";
+      }
+      if (changed) $("dashSite").replaceChildren(...Array.from($("scope").options, o => new Option(o.text, o.value)));
+      $("dashSite").value = site;
+      $("dashMessage").textContent = $("dashData").hidden ? "Memuat ringkasan…" : "";
+      $("overview").setAttribute("aria-busy","true");
+      try {
+        const r = await api("dashboard?" + new URLSearchParams({site, status:"", noc:false, q:"", page:0}));
+        if (ticket !== overviewSeq || !dashboardMode) return;
+        arrangeWidgets(site);
+        const sites = [...new Set([...r.sites, ...(site ? [site] : [])])];
+        for (const id of ["scope","dashSite"]) {
+          const picker = $(id);
+          if (Array.from(picker.options).slice(1).map(o => o.value).join("\n") !== sites.join("\n")) {
+            picker.replaceChildren(new Option("Semua site",""), ...sites.map(s=>new Option(s,s)));
+            picker.value = site;
+          }
+        }
+        const issues = r.services - (r.states.OK || 0);
+        const time = new Date().toLocaleTimeString("id-ID");
+        const pending = r.pending_hosts ?? 0;
+        const empty = !r.hosts && !pending;
+        $("dashTime").textContent = $("stamp").textContent = $("summaryTime").textContent = "Diperbarui " + time;
+        $("summarySite").textContent = site || "Semua site";
+        $("summaryHosts").textContent = (r.hosts-r.stale) + " / " + r.hosts;
+        $("summaryProblems").textContent = fmt(issues);
+        $("dashData").hidden = empty;
+        $("dashMessage").textContent = empty ? "Tidak ada host aktif pada site ini." : "";
+        if (empty) { trendSamples.length = 0; return; }
+        $("dashRecent").textContent = fmt(r.hosts-r.stale);
+        $("dashStale").textContent = fmt(r.stale);
+        $("dashPending").textContent = fmt(pending);
+        $("dashIssues").textContent = fmt(issues);
+        $("dashTotal").textContent = fmt(r.services) + " layanan";
+        const states = ["OK","CRIT","WARN","UNKNOWN"];
+        if (!$("dashStates").childElementCount) states.forEach((state, index) => {
+          const button = document.createElement("button");
+          button.style.borderLeftColor = colors[index];
+          button.append(state, document.createElement("strong"));
+          button.onclick = () => searchServices("",state);
+          $("dashStates").append(button);
+        });
+        states.forEach((state,i) => $("dashStates").children[i].lastElementChild.textContent = fmt(r.states[state] || 0));
+        trendSamples.push({time,issues});
+        if (trendSamples.length > 40) trendSamples.shift();
+        const peak = Math.max(1,...trendSamples.map(s=>s.issues));
+        $("dashTrend").replaceChildren(...trendSamples.map(s=>{
+          const bar = document.createElement("div");
+          bar.style.height = (100*s.issues/peak) + "%";
+          bar.title = s.time + " · " + s.issues;
+          return bar;
+        }));
+        $("dashTrend").setAttribute("aria-label",trendSamples.map(s=>s.time+" "+s.issues).join(", "));
+        $("dashCaption").textContent = trendSamples.length + " pembaruan selama sesi dashboard · " +
+          trendSamples[0].time + " – " + time + " · Maks " + Math.max(...trendSamples.map(s=>s.issues));
+        $("error").textContent = "";
+      } catch {
+        if (ticket === overviewSeq) $("dashMessage").textContent = $("dashData").hidden ?
+          "Gagal memuat dashboard. Coba Refresh." : "Pembaruan gagal. Data terakhir mungkin kedaluwarsa.";
+      } finally {
+        if (ticket === overviewSeq) $("overview").setAttribute("aria-busy","false");
+      }
+    }
+    function navigateTo(view) {
+      clearTimeout(timer);
+      clearTimeout(hTimer);
+      ++overviewSeq;
+      if (view !== "dashboard") trendSite = null;
+      dashboardMode = view === "dashboard";
+      $("overview").hidden = !dashboardMode;
+      if (dashboardMode) {
+        wallboard(false);
+        ++seq;
+        ++hSeq;
+        $("monitor").hidden = $("hostView").hidden = true;
+        syncLocation(false);
+        loadOverview();
+        return;
+      }
+      if (view === "matrix" || view === "hosts") {
+        matrixMode = view === "matrix";
+        hPage = 0;
+        $("hostStatus").value = "";
+      } else {
+        if (nocMode !== (view === "noc")) page = 0;
+        nocMode = view === "noc";
+      }
+      showHosts(view === "hosts" || view === "matrix", matrixMode);
+    }
+    function setSummary(open) {
+      $("summary").hidden = !open;
+      $("toggleSummary").setAttribute("aria-expanded", String(open));
+    }
+    setSummary(window.innerWidth > 1150);
+    $("toggleSummary").onclick = () => setSummary($("summary").hidden);
+    $("light").onclick = () => {
+      document.body.classList.remove("contrast");
+      $("contrast").setAttribute("aria-pressed","false");
+      $("light").setAttribute("aria-pressed", String(document.body.classList.toggle("light")));
+    };
+    $("contrast").onclick = () => {
+      document.body.classList.remove("light");
+      $("light").setAttribute("aria-pressed","false");
+      $("contrast").setAttribute("aria-pressed", String(document.body.classList.toggle("contrast")));
+    };
+    $("openProblems").onclick = () => {
+      $("status").value = "PROBLEM";
+      $("q").value = "";
+      page = 0;
+      navigateTo("services");
     };
     $("noc").onclick = () => {
       nocMode = !nocMode;
       page = 0;
       refresh();
     };
+    let viewOwner = "";
+    let widgetOwner;
+    function arrangeWidgets(site) {
+      const key = "hw.widgets.v2/" + JSON.stringify([viewOwner,site]);
+      if (widgetOwner === key) return;
+      widgetOwner = key;
+      const feedback = $("widgetStatus");
+      feedback.textContent = site || "Semua site";
+      const grid = $("dashData").querySelector(".metrics");
+      const cards = ["dashRecent","dashStale","dashPending","dashProblems"].map(id => $(id).closest("article,button"));
+      const names = ["Terkini","Terlambat","Tanpa layanan","Masalah"];
+      const controls = $("widgetEdit").closest("details");
+      let dragged = null;
+      function clearDrag() {
+        dragged = null;
+        for (const card of cards) card.classList.remove("dropTarget");
+      }
+      controls.ontoggle = () => {
+        clearDrag();
+        for (const card of cards) card.draggable = controls.open;
+      };
+      controls.ontoggle();
+      cards.forEach((card,i) => {
+        card.ondragstart = e => {
+          if (!controls.open) return;
+          dragged = i;
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain",names[i]);
+        };
+        card.ondragover = e => {
+          if (!controls.open || dragged === null || dragged === i) return;
+          e.preventDefault();
+          card.classList.add("dropTarget");
+        };
+        card.ondragleave = () => card.classList.remove("dropTarget");
+        card.ondragend = clearDrag;
+        card.ondrop = e => {
+          if (!controls.open || dragged === null || dragged === i) return;
+          e.preventDefault();
+          const target = order.indexOf(i), moved = dragged;
+          clearDrag();
+          order.splice(order.indexOf(moved),1);
+          order.splice(target,0,moved);
+          render(true,"size-" + moved);
+        };
+      });
+      let order = [0,1,2,3], wide = [], revision = 0, past = [], raw = null;
+      const valid = v => v && Array.isArray(v.order) && v.order.every(Number.isInteger) &&
+        [...v.order].sort().join() === "0,1,2,3" && Array.isArray(v.wide) &&
+        v.wide.every(i => v.order.includes(i)) && new Set(v.wide).size === v.wide.length;
+      const snapshot = () => ({revision,order:[...order],wide:[...wide]});
+      try {
+        raw = localStorage.getItem(key);
+        const saved = JSON.parse(raw ?? localStorage.getItem("hw.widgets.v1/" + viewOwner));
+        if (valid(saved) && (raw === null || (saved.version === 2 && saved.site === site))) {
+          order = saved.order;
+          wide = saved.wide;
+          if (raw !== null && Number.isSafeInteger(saved.revision) && saved.revision > 0) {
+            revision = saved.revision;
+            if (Array.isArray(saved.past)) {
+              past = saved.past.slice(0,10).filter((v,n)=>valid(v) && v.revision === revision-n-1);
+            }
+          }
+        }
+      } catch {}
+      let committed = snapshot();
+      function render(save, focus) {
+        const editor = $("widgetEdit");
+        editor.textContent = "";
+        function action(label, name, change) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.dataset.layout = name;
+          b.textContent = label;
+          b.onclick = () => {
+            if (widgetOwner !== key) return;
+            change();
+            render(true, name);
+          };
+          editor.append(b);
+        }
+        order.forEach((i,n) => {
+          grid.append(cards[i]);
+          cards[i].style.gridColumn = wide.includes(i) ? "1 / -1" : "";
+          if (n) action("← " + names[i], "left-" + i, () => { [order[n-1],order[n]] = [i,order[n-1]]; });
+          action(names[i] + (wide.includes(i) ? " · ringkas" : " · lebar"), "size-" + i,
+            () => { wide = wide.includes(i) ? wide.filter(x => x !== i) : wide.concat(i); });
+          if (n < order.length-1) action(names[i] + " →", "right-" + i,
+            () => { [order[n],order[n+1]] = [order[n+1],i]; });
+        });
+        action("Reset", "reset", () => { order = [0,1,2,3]; wide = []; });
+        if (save) {
+          try {
+            if (localStorage.getItem(key) !== raw) {
+              widgetOwner = null;
+              arrangeWidgets(site);
+              feedback.textContent = "Tata letak berubah di tab lain. Versi tersimpan dimuat ulang. Ulangi perubahan.";
+              $("widgetEdit").querySelector('[data-layout="reset"]').focus();
+              return;
+            }
+            const next = [committed,...past].slice(0,10);
+            const payload = JSON.stringify({version:2,site,order,wide,revision:revision+1,past:next});
+            localStorage.setItem(key,payload);
+            raw = payload;
+            revision++;
+            past = next;
+            committed = snapshot();
+            feedback.textContent = (site || "Semua site") + " · Tersimpan · r" + revision + " · " + order.map(i => names[i]).join(", ");
+          } catch { feedback.textContent = "Perubahan hanya berlaku sementara. Penyimpanan lokal gagal."; }
+        }
+        if (past.length) {
+          const versions = document.createElement("select");
+          versions.id = "widgetVersions";
+          versions.style.maxWidth = "100%";
+          versions.style.minWidth = "0";
+          versions.setAttribute("aria-label","Revisi tata letak sebelumnya");
+          for (const v of past) {
+            const label = v.order.map(i=>names[i]+(v.wide.includes(i)?" (lebar)":"")).join(" / ");
+            versions.add(new Option("r"+v.revision+" · "+label,String(v.revision)));
+          }
+          editor.append(versions);
+          action("Pulihkan revisi","restore",()=>{
+            const old = past.find(v=>String(v.revision)===versions.value);
+            if (old) { order = [...old.order]; wide = [...old.wide]; }
+          });
+        }
+        if (!save) return;
+        const select = name => editor.querySelector('[data-layout="' + name + '"]');
+        (select(focus) || select("size-" + focus.split("-")[1])).focus();
+      }
+      render(false);
+      const server = $("layoutServer"), list = $("layoutList"), reader = $("layoutReader");
+      const message = $("layoutMessage"), save = $("layoutSave");
+      const read = $("layoutLoad"), download = $("layoutExport");
+      const nextPage = $("layoutNext");
+      nextPage.disabled = true;
+      let cursor = null;
+      const admin = document.body.dataset.role === "admin";
+      const endpoint = "layouts?" + new URLSearchParams({site});
+      const context = {};
+      server.context = context;
+      server.disabled = false;
+      message.textContent = "Tata letak lokal tetap digunakan sampai Anda memilih salinan.";
+      list.replaceChildren();
+      list.disabled = read.disabled = download.disabled = save.disabled = true;
+      reader.value = "";
+      let own = null;
+      const active = () => widgetOwner === key && server.context === context;
+      async function run(action) {
+        if (!active() || server.disabled) return;
+        server.disabled = true;
+        message.textContent = "Memuat…";
+        try { await action(); }
+        catch(err) {
+          if (!active()) return;
+          message.textContent = err.message + " · Periksa server lagi. Salinan lokal tetap tersedia.";
+          nextPage.disabled = save.disabled = read.disabled = download.disabled = true;
+        } finally { if (active()) server.disabled = false; }
+      }
+      async function refresh(after = null) {
+        const rows = await api(after ? endpoint + "&after=" + encodeURIComponent(after) : endpoint);
+        if (!active()) return;
+        nextPage.disabled = rows.length < 100;
+        cursor = rows.at(-1)?.id;
+        if (!after) {
+          own = rows.find(r=>r.mine);
+          reader.value = own?.reader || "";
+        } else if (!rows.length) {
+          message.textContent = "Halaman terakhir. Periksa server untuk kembali ke awal.";
+          return;
+        }
+        list.replaceChildren(...rows.map(r=>new Option(r.owner+" · r"+r.revision,r.id)));
+        read.disabled = download.disabled = list.disabled = !rows.length;
+        save.disabled = !admin;
+        message.textContent = rows.length ? "Pilih tata letak yang akan disalin atau diekspor." : "Belum ada tata letak yang dapat dibaca.";
+      }
+      $("layoutRefresh").onclick = () => run(refresh);
+      nextPage.onclick = () => {
+        if (cursor && !nextPage.disabled) return run(() => refresh(cursor));
+      };
+      save.onclick = () => run(async () => {
+        if (!admin || save.disabled) return;
+        const body = {site,order:[...order],wide:[...wide],reader:reader.value.trim() || null,
+          revision:own?.revision || 0,id:own?.id || null};
+        if (!confirm("Simpan posisi dan lebar kartu " + (site || "semua site") +
+            (own ? " menggantikan revisi " + own.revision : "") +
+            " dengan akses baca " + (body.reader || "privat") + "?")) {
+          message.textContent = "Penyimpanan dibatalkan.";
+          return;
+        }
+        const saved = await api("layouts",body);
+        if (!active()) return;
+        await refresh();
+        if (active()) message.textContent = "Tersimpan di server · r" + saved.revision;
+      });
+      function fetchLayout(exportFile) {
+        const id = list.value, before = committed;
+        if (!id) return;
+        return run(async () => {
+          const [row] = await api(endpoint + "&id=" + encodeURIComponent(id));
+          if (!active()) return;
+          if (!row || row.site !== site || !valid(row.layout)) throw Error("Tata letak tidak sesuai.");
+          if (exportFile) {
+            const data = JSON.stringify({site,revision:row.revision,layout:row.layout},null,2);
+            const url = URL.createObjectURL(new Blob([data],{type:"application/json"}));
+            const a = document.createElement("a");
+            a.download = "dashboard-" + row.id + "-r" + row.revision + ".json";
+            a.href = url;
+            a.click();
+            setTimeout(()=>URL.revokeObjectURL(url),10000);
+            message.textContent = "JSON tata letak diunduh.";
+            return;
+          }
+          if (committed !== before) throw Error("Tata letak lokal berubah selama pemuatan.");
+          if (!confirm("Gunakan tata letak " + row.owner + " r" + row.revision + " di browser ini?")) {
+            message.textContent = "Penyalinan dibatalkan.";
+            return;
+          }
+          order = [...row.layout.order];
+          wide = [...row.layout.wide];
+          render(true,"size-0");
+          if (active()) message.textContent = "Tata letak diterapkan · r" + row.revision;
+        });
+      }
+      read.onclick = () => fetchLayout(false);
+      download.onclick = () => fetchLayout(true);
+    }
+    function savedViews() {
+      const key = "rustmon.views.v1/" + viewOwner;
+      openHostDialog('<h2>Tampilan tersimpan</h2>' +
+        '<p>Filter Dashboard, Services dan NOC disimpan di browser ini per akun atau peran token. Dashboard menyimpan pilihan site dan memakai tata letak terbaru untuk site itu.</p>' +
+        '<form id="viewSave" class="row"><input required maxlength="60" id="viewName" placeholder="Nama tampilan" aria-label="Nama tampilan">' +
+        '<button class="green">Simpan</button></form><div id="viewEntries"></div>');
+      $("viewSave").hidden = !dashboardMode && $("monitor").hidden;
+      let views, raw;
+      try {
+        raw = localStorage.getItem(key);
+        views = JSON.parse(raw || "[]");
+        if (!Array.isArray(views)) throw Error();
+        views = views.filter(v => v && typeof v.name === "string" &&
+          typeof v.q === "string" && typeof v.site === "string" &&
+          typeof v.status === "string" && typeof v.noc === "boolean").slice(0,30);
+      } catch {
+        $("hostError").textContent = "Penyimpanan browser tidak tersedia atau data tidak valid.";
+        $("viewSave").hidden = true;
+        return;
+      }
+      function persist(next) {
+        try {
+          if (raw !== localStorage.getItem(key)) {
+            savedViews();
+            $("hostError").textContent = "Daftar berubah di tab lain. Periksa ulang sebelum menyimpan atau menghapus.";
+            return;
+          }
+          const serialized = JSON.stringify(next);
+          localStorage.setItem(key, serialized);
+          raw = serialized;
+        } catch {
+          $("hostError").textContent = "Gagal menulis ke penyimpanan browser.";
+          return;
+        }
+        views = next;
+        $("viewName").value = "";
+        $("hostError").textContent = "";
+        render();
+      }
+      function render() {
+        const root = $("viewEntries");
+        root.textContent = views.length ? "" : "Belum ada tampilan tersimpan.";
+        for (const v of views) {
+          const row = document.createElement("div");
+          row.className = "row";
+          const apply = document.createElement("button");
+          const overview = v.dashboard === true;
+          const kind = overview ? "Dashboard" : v.noc ? "NOC" : "Services";
+          apply.textContent = v.name + " · " + kind + " · " + (v.site || "Semua site") +
+            (overview ? "" : " · " + (v.status || "Semua status") + " · " + v.q);
+          apply.onclick = () => {
+            if (![...$("scope").options].some(o => o.value === v.site) ||
+                ![...$("status").options].some(o => o.value === v.status)) {
+              $("hostError").textContent = "Site atau status sudah tidak tersedia.";
+              return;
+            }
+            clearTimeout(timer);
+            $("scope").value = v.site;
+            $("status").value = v.status;
+            $("q").value = v.q;
+            page = 0;
+            $("modal").close();
+            navigateTo(overview ? "dashboard" : v.noc ? "noc" : "services");
+          };
+          const remove = document.createElement("button");
+          remove.textContent = "Hapus";
+          remove.onclick = () => persist(views.filter(entry => entry !== v));
+          row.append(apply, remove);
+          root.append(row);
+        }
+      }
+      $("viewSave").onsubmit = e => {
+        e.preventDefault();
+        const name = $("viewName").value.trim();
+        if (!name || views.some(v => v.name === name) || views.length >= 30) {
+          $("hostError").textContent = "Gunakan nama unik, maksimal 30 tampilan.";
+          return;
+        }
+        persist([...views, {name, site:$("scope").value, dashboard:dashboardMode,
+          status:dashboardMode ? "" : $("status").value,
+          q:dashboardMode ? "" : $("q").value, noc:!dashboardMode && nocMode}]);
+      };
+      render();
+    }
     async function refresh() {
       if ($("monitor").hidden) return;
+      $("pageCsv").disabled = true;
       const ticket = ++seq;
       const site = $("scope").value;
       try {
@@ -757,9 +1651,16 @@
             }),
         );
         if (ticket !== seq) return;
+        if (viewOwner !== JSON.stringify([r.actor,r.role])) { drafts.clear(); updateChangeCount(); }
+        viewOwner = JSON.stringify([r.actor, r.role]);
+        const exportNoc = nocMode;
+        const filename = "hwmonitoring-" + (nocMode ? "noc" : "services") + "-" + (page+1) + ".csv";
+        $("pageCsv").onclick = () => exportDashboardPage(r.rows, exportNoc, filename);
+        $("pageCsv").disabled = !r.rows.length;
         document.body.dataset.role = r.role || "viewer";
-        $("role").textContent = document.body.dataset.role.toUpperCase() + (r.actor?.startsWith("ldap/") ? " · " + r.actor.slice(5) : "");
+        $("role").textContent = document.body.dataset.role.toUpperCase() + (/^(ldap|local)\//.test(r.actor) ? " · " + r.actor.split("/")[1] : "");
         $("login").hidden = true;
+        for (const id of ["localForm","signin","directoryLogin"]) $(id).reset();
         $("panel").hidden = false;
         inbox();
         $("key").value = "";
@@ -795,7 +1696,22 @@
         $("next").disabled = (page + 1) * 50 >= r.matches;
         $("empty").hidden = r.rows.length > 0;
         $("noc").setAttribute("aria-pressed", String(nocMode));
-        $("viewTitle").textContent = nocMode ? "NOC · Host" : "Services";
+        nocHealth(nocMode && r.health);
+        $("enterWall").hidden = !nocMode;
+        if (!nocMode) wallboard(false);
+        $("wallScope").textContent = [site || "Semua site", $("status").value || "Semua status",
+          $("q").value, "Halaman " + (page + 1)].filter(Boolean).join(" · ");
+        $("wallTime").textContent = $("stamp").textContent;
+        $("summarySite").textContent = site || "Semua site";
+        $("summaryHosts").textContent = (r.hosts - r.stale) + " / " + r.hosts;
+        $("summaryProblems").textContent = String(r.services - (r.states.OK || 0));
+        $("summaryTime").textContent = $("stamp").textContent;
+        syncLocation(false);
+        $("listTitle").textContent = nocMode ? "NOC · Host" : "Services";
+        const canBulk = !nocMode && ["admin","operator"].includes(document.body.dataset.role);
+        $("bulkBar").hidden = !canBulk;
+        const previous = new Set(selectedRows().map(c => c.id + ":" + c.changed + ":" + c.downtime_revision));
+        bulkRows = canBulk ? r.rows : [];
         $("cards").hidden = !nocMode;
         $("serviceTable").hidden = nocMode;
         $("cards").innerHTML = nocMode ? r.rows.map(hostCard).join("") : "";
@@ -813,7 +1729,7 @@
               "</td><td>" +
               esc(c.host) +
               "</td><td>" +
-              esc(c.service) +
+              esc(c.service) + downtimeLabel(c) +
               "</td><td>" +
               measurement(c) +
               "</td><td>" +
@@ -822,65 +1738,124 @@
               esc(c.site) +
               '</td><td><button class="chip">' +
               (c.ack ? "✓ ACK" : "Details") +
-              "</button></td></tr>",
+              '</button> <button class="chip" data-export title="Pilih rentang laporan layanan">XLSX</button>' +
+              (canBulk ? pickBox(c, previous) : "") + "</td></tr>",
           )
           .join("");
+        syncBulk();
       } catch (e) {
+        if (ticket !== seq) return;
         $("error").textContent =
           e.message + " · Data sebelumnya mungkin kedaluwarsa.";
       }
     }
     function measurement(c) {
+      if (c.unit === "state") return esc(c.state || "UNKNOWN");
       return c.value == null ? "—" : c.value.toFixed(1) + " " + esc(c.unit || "%");
     }
-    function chart(points, unit) {
-      if (!points.length) return "<p>Belum ada sampel.</p>";
-      const values = points.map(p => p.value);
-      const lo = unit === "%" ? 0 : Math.min(...values, 0);
-      const hi = unit === "%" ? 100 : Math.max(...values, 0, lo + 1);
-      const xy = points.map((s, i) => [
-        36 + (i * 468) / Math.max(1, points.length - 1),
-        120 - 100 * (s.value - lo) / (hi - lo),
-      ]);
-      return (
-        '<svg viewBox="0 0 520 150"><g fill="#bcd0db" font-size="11">' +
-        [0, 50, 100]
-          .map(
-            (n) =>
-              '<text x="6" y="' +
-              (124 - n) +
-              '">' +
-              Number((lo + n * (hi - lo) / 100).toPrecision(3)) +
-              '</text><path stroke="' +
-              "#334046" +
-              '" stroke-dasharray="3,4" d="M36 ' +
-              (120 - n) +
-              'H504"/>',
-          )
-          .join("") +
-        '<text x="36" y="140">' +
-        new Date(points[0].ts).toLocaleTimeString() +
-        '</text><text text-anchor="end" x="504" y="140">' +
-        new Date(points.at(-1).ts).toLocaleTimeString() +
-        '</text></g><polyline stroke="#24d693" stroke-width="2" fill="none" points="' +
-        xy.join(" ") +
-        '"/>' +
-        xy
-          .map(
-            ([x, y], i) =>
-              '<circle cx="' +
-              x +
-              '" cy="' +
-              y +
-              '" r="2" fill="#24d693"><title>' +
-              new Date(points[i].ts).toLocaleString() +
-              " · " +
-              measurement({value: points[i].value, unit}) +
-              "</title></circle>",
-          )
-          .join("") +
-        "</svg>"
-      );
+    function trend(points, unit, interval = 0) {
+      const panel = $("trendPanel");
+      const mid = Math.floor(points.length / 2);
+      function draw(mode) {
+        const slices = [points.slice(0,mid), points.slice(-mid)];
+        const mean = rows => {
+          const values = rows.map(p => p.value).filter(Number.isFinite);
+          return values.length ? measurement({unit,value:values.reduce((a,b)=>a+b,0)/values.length}) : "—";
+        };
+        panel.innerHTML = (mid >= 2 ? '<div class="row">' +
+          ["Semua","Awal","Terbaru"].map((label,i) => '<button type="button" data-zoom="' + i +
+          '" aria-pressed="' + (mode === i) + '">' + label + '</button>').join("") +
+          '</div><small>Rerata ' + mid + ' titik awal → akhir (tanpa celah) · ' +
+          mean(slices[0]) + ' → ' + mean(slices[1]) + '</small>' : "") +
+          chart(mode ? slices[mode-1] : points,unit,interval);
+        for (const b of panel.querySelectorAll("[data-zoom]")) b.onclick = () => draw(Number(b.dataset.zoom));
+      }
+      draw(0);
+    }
+    function compareTrend(panel, series) {
+      const {current, previous, unit, seconds} = series;
+      const stamp = ts => new Date(ts).toLocaleString("id-ID");
+      function draw(mode) {
+        const mid = Math.floor(current.length / 2);
+        const slice = data => mode === 1 ? data.slice(0,mid) : mode === 2 ? data.slice(mid) : data;
+        const groups = [slice(current),slice(previous)];
+        const labels = ["Periode pilihan","Periode sebelumnya"];
+        const inks = ["#24d693","#e4a557"];
+        const valid = groups.flat().filter(p=>Number.isFinite(p.value));
+        const lo = Math.min(0,...valid.map(p=>p.low ?? p.value));
+        const hi = Math.max(lo+1,unit==="%"?100:0,...valid.map(p=>p.high ?? p.value));
+        const value = n => Number.isFinite(n) ? measurement({unit,value:n}) : "—";
+        const summary = groups.map((rows,i) => {
+          const points = rows.filter(p=>Number.isFinite(p.value));
+          const count = points.reduce((n,p)=>n+p.samples,0);
+          const total = points.reduce((n,p)=>n+p.samples*p.value,0);
+          return '<tr><th><span style="color:' + inks[i] + '">' + (i ? "┄ " : "━ ") + labels[i] +
+            '</span></th><td>' + stamp(rows[0].ts) + ' – ' + stamp(Date.parse(rows.at(-1).ts)+seconds*1000) +
+            '</td><td>' + count + '</td><td>' + value(Math.min(...points.map(p=>p.low ?? p.value))) +
+            '</td><td>' + value(count ? total/count : null) + '</td><td>' +
+            value(Math.max(...points.map(p=>p.high ?? p.value))) + '</td></tr>';
+        }).join("");
+        const plot = groups.map((rows,i) => {
+          let path = "", dots = "", move = true;
+          rows.forEach((p,k) => {
+            if (!Number.isFinite(p.value)) { move = true; return; }
+            const x = (60 + 440*k/(rows.length-1)).toFixed(2);
+            const y = (114 - 100*(p.value-lo)/(hi-lo)).toFixed(2);
+            path += (move ? "M" : "L") + x + " " + y;
+            move = false;
+            dots += '<circle cx="'+x+'" cy="'+y+'" r="'+(rows.length>300?1.5:3)+'" fill="'+inks[i]+'"><title>' +
+              labels[i] + ' · ' + stamp(p.ts) + ' · ' + value(p.value) + '</title></circle>';
+          });
+          return '<g data-window="'+i+'"><path d="'+path+'" stroke="'+inks[i]+'" fill="none" stroke-width="2"'+
+            (i ? ' stroke-dasharray="5,4"' : '')+'/>'+dots+'</g>';
+        }).join("");
+        const ticks = [0,50,100].map(n => '<text x="2" y="'+(118-n)+'">'+Number((lo+n*(hi-lo)/100).toPrecision(3))+
+          '</text><path stroke="#546369" stroke-dasharray="3,4" d="M60 '+(114-n)+'H500"/>').join("");
+        panel.innerHTML = '<div class="row">' + ["Semua","Awal","Terbaru"].map((s,i)=>
+          '<button type="button" data-zoom="'+i+'" aria-pressed="'+(mode===i)+'">'+s+'</button>').join("") +
+          '</div>' + (valid.length ? '<svg viewBox="0 0 520 150" role="img" aria-label="Dua periode sejajar">' +
+          '<g fill="#bcd0db" font-size="11">'+ticks+'<text x="60" y="140">'+stamp(groups[0][0].ts)+
+          '</text><text x="500" y="140" text-anchor="end">'+stamp(groups[0].at(-1).ts)+'</text></g>'+plot+'</svg>' :
+          '<p>Belum ada sampel.</p>') +
+          '<div class="scroll"><table id="periodStats"><thead><tr><th>Periode</th><th>Rentang lokal</th>' +
+          '<th>Sampel</th><th>Min</th><th>Rerata</th><th>Maks</th></tr></thead><tbody>'+summary+'</tbody></table></div>' +
+          '<small>Sumbu waktu mengikuti periode pilihan. Rerata berbobot jumlah sampel per ' + seconds/60 +
+          ' menit. Jeda berarti tidak ada data.</small>';
+        for (const b of panel.querySelectorAll("[data-zoom]")) b.onclick = () => draw(Number(b.dataset.zoom));
+      }
+      draw(0);
+    }
+    function chart(points, unit, interval = 0) {
+      const valid = points.filter(p => Number.isFinite(p.value));
+      if (!valid.length) return "<p>Belum ada sampel.</p>";
+      const min = Math.min(...valid.map(p => p.low ?? p.value));
+      const max = Math.max(...valid.map(p => p.high ?? p.value));
+      const lo = Math.min(0, min), hi = Math.max(max, unit === "%" ? 100 : 0, lo + 1);
+      const start = Date.parse(points[0].ts), end = Date.parse(points.at(-1).ts);
+      const label = ts => new Date(ts).toLocaleString("id-ID");
+      let line = "", markers = "", last = null;
+      for (const point of points) {
+        if (!Number.isFinite(point.value)) { last = null; continue; }
+        const ts = Date.parse(point.ts);
+        const x = end > start ? 60 + 440 * (ts - start) / (end - start) : 280;
+        const y = 114 - 100 * (point.value - lo) / (hi - lo);
+        line += (last === null || (!interval && ts - last > 180000) ? "M" : "L") +
+          x.toFixed(2) + " " + y.toFixed(2);
+        last = ts;
+        markers += '<circle cx="' + x + '" cy="' + y + '" r="' + (valid.length > 300 ? 1.4 : 3) +
+          '" fill="#24d693"><title>' + label(ts) + " · " + measurement({...point, unit}) +
+          '</title></circle>';
+      }
+      const axes = [0,50,100].map(n => '<text x="2" y="' + (118-n) + '">' +
+        Number((lo + n*(hi-lo)/100).toPrecision(3)) + '</text><path stroke="#546369" stroke-dasharray="3,4" d="M60 ' +
+        (114-n) + 'H500"/>').join("");
+      return '<svg viewBox="0 0 520 150" role="img" aria-label="Riwayat pengukuran"><g fill="#bcd0db" font-size="11">' +
+        axes + '<text x="60" y="140">' + label(start) + '</text><text text-anchor="end" x="500" y="140">' +
+        label(end) + '</text></g><path class="trend" d="' + line +
+        '" fill="none" stroke="#24d693" stroke-width="2"/>' + markers + '</svg>' +
+        '<p>Min ' + measurement({value:min,unit}) + " · Maks " + measurement({value:max,unit}) +
+        '</p><small>' + (interval ? "Rata-rata per " + interval/60 + " menit" : "Hingga 120 sampel terakhir") +
+        " · Waktu lokal · Jeda menunjukkan data yang tidak tersedia.</small>";
     }
     async function inbox(open = false) {
       try {
@@ -904,35 +1879,237 @@
         });
       } catch(e) { $("inbox").textContent = "Notifikasi tidak tersedia"; }
     }
+    const drafts = new Map();
+    function updateChangeCount() {
+      $("changeCount").hidden = !drafts.size;
+      $("changeCount").textContent = String(drafts.size);
+      $("menuChanges").setAttribute("aria-label","Changes · " + drafts.size + " draf ambang");
+    }
+    function activationPanel() {
+      return '<div id="ruleQueue"></div><button id="previewRules" type="button" hidden>Simulasikan dampak</button>' +
+        '<div id="ruleImpact" aria-live="polite"></div><button type="button" class="green" id="activateRules" hidden></button>';
+    }
+    $("menuChanges").onclick = () => {
+      if (document.body.dataset.role !== "admin") return;
+      openHostDialog('<h2>Changes</h2><p>Draf ambang di tab ini hilang saat halaman dimuat ulang. ' +
+        'Simulasikan seluruh daftar sebelum aktivasi.</p><div id="changeResult" role="status"></div>' +
+        activationPanel() + '<p id="err" class="err" role="alert"></p>');
+      renderDrafts();
+      bindActivation(null);
+    };
+    function bindActivation(id) {
+      let reviewed = null;
+      $("previewRules").onclick = async e => {
+        const button = e.currentTarget, panel = $("ruleImpact");
+        const batch = [...drafts];
+        if (!batch.length) return;
+        const current = () => button.isConnected && $("modal").open && batch.length === drafts.size &&
+          batch.every(([key,d]) => drafts.get(key) === d);
+        button.disabled = true;
+        reviewed = null;
+        $("activateRules").disabled = true;
+        panel.textContent = "Menghitung dampak…";
+        try {
+          const rows = await api("checks/" + batch[0][0] + "/rule", {
+            preview: batch.map(([id,d]) => ({id,rule:d.rule}))
+          });
+          if (!current()) return;
+          const changed = rows.filter(r => r.pending != null && r.current !== r.pending).length;
+          const waiting = rows.filter(r=>r.pending == null).length;
+          panel.innerHTML = '<h3>Simulasi · ' + changed + ' status berubah · ' + waiting + ' menunggu agen</h3>' +
+            '<p>Berdasarkan sampel terakhir. Nilai hilang atau UNKNOWN tetap UNKNOWN. Aktivasi berlaku pada laporan berikutnya.</p>' +
+            '<div class="scroll"><table><thead><tr><th>Site / Host / Service</th><th>Revisi</th>' +
+            '<th>Sampel · waktu lokal</th><th>Sekarang</th><th>Simulasi</th></tr></thead><tbody>' +
+            rows.map(r => '<tr><td>' + [r.site,r.host,r.service].map(esc).join(" / ") +
+              '</td><td>' + esc(r.revision) + '</td><td>' + measurement(r) + ' · ' +
+              (r.seen ? esc(new Date(r.seen).toLocaleString()) : "—") + '</td><td>' + badge(r.current) +
+              '</td><td>' + (r.pending == null ? "Menunggu agen" : badge(r.pending)) + '</td></tr>').join("") +
+            '</tbody></table></div>';
+          reviewed = batch;
+          $("activateRules").disabled = false;
+        } catch (err) {
+          if (current()) panel.textContent = err.message + " · Periksa revisi dan batas ambang.";
+        } finally { if (current()) button.disabled = false; }
+      };
+      $("activateRules").onclick = async e => {
+        const button = e.currentTarget, batch = reviewed;
+        if (button.disabled || !batch || batch.length !== drafts.size ||
+            batch.some(([key,d])=>drafts.get(key)!==d)) return;
+        if (!confirm("Aktifkan " + batch.length + " perubahan ambang yang sudah disimulasikan?")) return;
+        reviewed = null;
+        button.disabled = true;
+        try {
+          await api("checks/" + batch[0][0] + "/rule", {changes: batch.map(([id,d]) => ({id,rule:d.rule}))});
+          for (const [key,d] of batch) if (drafts.get(key) === d) drafts.delete(key);
+          updateChangeCount();
+          if (button.isConnected && $("modal").open) {
+            if (id != null) { $("modal").close(); await detail(id); }
+            else {
+              renderDrafts();
+              $("changeResult").textContent = batch.length + " perubahan diaktifkan. Berlaku mulai laporan berikutnya.";
+            }
+          }
+        } catch (err) {
+          if (button.isConnected) $("err").textContent = err.message + " · Periksa kembali revisi semua draf.";
+        }
+      };
+    }
+    function renderDrafts() {
+      updateChangeCount();
+      const root = $("ruleQueue");
+      if (!root) return;
+      root.innerHTML = drafts.size ? '<div class="scroll"><table><thead><tr>' +
+        '<th>Site / Host / Service / Unit</th><th>Revisi dasar</th><th>Saat disusun</th><th>Usulan WARN / CRIT</th>' +
+        '<th>Tindakan</th></tr></thead><tbody>' + Array.from(drafts, ([id,d]) =>
+          '<tr><td>' + esc(d.label) + '</td><td>r' + d.rule.revision + '</td><td>' + esc(d.old) +
+          '</td><td>' + esc(d.rule.warn === null ? "Agen" : d.rule.warn + " / " + d.rule.crit) +
+          '</td><td><button type="button" data-drop="' + id + '">Batalkan</button></td></tr>').join("") +
+        '</tbody></table></div>' : '<p>Tidak ada draf ambang.</p>';
+      for (const b of root.querySelectorAll("button")) b.onclick = () => {
+        drafts.delete(Number(b.dataset.drop));
+        renderDrafts();
+      };
+      $("ruleImpact").replaceChildren();
+      $("previewRules").hidden = !drafts.size;
+      $("previewRules").disabled = false;
+      $("activateRules").hidden = !drafts.size;
+      $("activateRules").disabled = true;
+      $("activateRules").textContent = "Activate Changes (" + drafts.size + ")";
+    }
     function ruleForm(c) {
       const match = c.rule_unit === c.unit;
+      const status = active => active ? '<strong style="color:var(--green)">✓ Berlaku</strong>' :
+        '<span class="muted">— Tidak berlaku</span>';
+      const source = '<div class="scroll"><table id="effectiveRule"><thead><tr><th>Sumber</th>' +
+        '<th>Berlaku untuk</th><th>WARN / CRIT</th><th>Status aturan</th></tr></thead><tbody>' +
+        '<tr><td>Kustom · r' + esc(c.rule_revision) + '</td><td>' + [c.site,c.host,c.service].map(esc).join(" / ") +
+        '</td><td>' + (c.rule_unit == null ? "Belum diatur" : esc(c.rule_warn) + " / " + esc(c.rule_crit) +
+        " " + esc(c.rule_unit) + (match ? "" : " · satuan berbeda")) + '</td><td>' + status(match) +
+        '</td></tr><tr><td>Agen</td><td>Laporan layanan ini</td><td>Dari laporan</td><td>' +
+        status(!match) + '</td></tr></tbody></table></div>';
       return '<details class="admin-only"><summary>Aturan ambang · ' + (match ? 'Kustom' : 'Dari agen') +
-        '</summary><p>WARN lebih besar dari CRIT berarti nilai rendah lebih buruk. Berlaku mulai laporan berikutnya.</p>' +
+        '</summary><p>WARN lebih besar dari CRIT berarti nilai rendah lebih buruk. Berlaku mulai laporan berikutnya.</p>' + source +
         '<form id="rule" class="row"><label>WARN ' + esc(c.unit) +
         '<input required type="number" step="any" id="warn" value="' + (match ? c.rule_warn : '') +
         '"></label><label>CRIT ' + esc(c.unit) + '<input required type="number" step="any" id="crit" value="' +
         (match ? c.rule_crit : '') + '"></label><button class="green">Simpan</button>' +
-        '<button id="resetRule" type="button">Gunakan agen</button></form></details>';
+        '<button id="resetRule" type="button">Gunakan agen</button><button id="stageRule" type="button">Tambah draf</button>' +
+        '<button id="stageAgent" type="button">Draf kembali ke agen</button></form>' +
+        '<p>Simpan dan Gunakan agen berlaku langsung. Untuk kelompok, simulasikan draf sebelum aktivasi. Draf hilang saat muat ulang.</p>' + activationPanel() +
+        '<button type="button" id="ruleHistory">Riwayat aktivasi</button><div id="ruleVersions" aria-live="polite"></div></details>';
+    }
+    function slaTimeline(s,zone) {
+      if (!Array.isArray(s.timeline) || !s.timeline.length) return "";
+      const colors = new Map([["OK","#24d693"],["WARN","#facb52"],["CRIT","#ed625d"],
+        ["UNKNOWN","#bc93ec"],["GAP","#62707a"]]);
+      const stamp = t => new Date(t).toLocaleString("id-ID",{timeZoneName:"shortOffset"});
+      const blocks = [], rows = [];
+      for (const [i,item] of s.timeline.entries()) {
+        if (!colors.has(item.state) || !Number.isFinite(item.seconds) || item.seconds <= 0) return "";
+        const start = stamp(item.start), end = stamp(item.end);
+        const label = item.state === "GAP" ? "Jeda data" : item.state;
+        const duration = item.seconds.toLocaleString("id-ID",{maximumFractionDigits:6})+" dtk";
+        const title = label+" · "+start+" – "+end+" · "+duration;
+        const style = "--state:"+colors.get(item.state);
+        blocks.push('<button type="button" data-span="'+i+'" aria-pressed="false" title="'+esc(title)+
+          '" aria-label="'+esc(title)+'" style="'+style+';--duration:'+item.seconds+'"></button>');
+        rows.push('<tr style="'+style+'"><th scope="row">'+label+'</th><td>'+start+
+          '</td><td>'+end+'</td><td>'+duration+'</td></tr>');
+      }
+      return `<h4>Urutan status · ${zone}</h4>
+        <small>${s.timeline_truncated ? "Hanya 256 interval terbaru. Total SLA tetap 24 jam." : "24 jam terakhir."}
+        Hijau OK, kuning WARN, merah CRIT, ungu UNKNOWN, abu-abu jeda data.</small>
+        <div id="slaTrack" role="group" aria-label="Urutan status dari awal ke akhir">${blocks.join("")}</div>
+        <details><summary>Rincian interval (${rows.length})</summary>
+        <div id="slaIntervals" role="region" aria-label="Interval status" tabindex="0">
+        <table><thead><tr><th>Status</th><th>Mulai</th><th>Selesai</th><th>Durasi</th></tr></thead>
+        <tbody>${rows.join("")}</tbody></table></div></details>`;
     }
     function slaReport(s) {
       if (!s) return "";
       const pct = n => n == null ? "Belum ada data" : Number(n).toFixed(3) + "%";
       const seconds = n => Number(n).toLocaleString("id-ID", {maximumFractionDigits: 1}) + " dtk";
+      const zone = esc(Intl.DateTimeFormat().resolvedOptions().timeZone || "lokal");
+      const maintenance = Number.isFinite(s.maintenance_seconds);
+      const breakdown = Number.isFinite(s.unknown_state_seconds) && Number.isFinite(s.gap_seconds);
+      const hourly = Array.isArray(s.hours) && s.hours.length === 24 ?
+        `<p>Per jam · terlama ke terbaru · hijau tersedia, merah gangguan, kuning UNKNOWN, abu-abu jeda. Garis biru menandai maintenance.</p>
+        <div id="slaHours" role="group" aria-label="Pilih jam untuk melihat rincian">
+        ${s.hours.map((h,i) => {
+          const up = h.up_seconds/36, down = up+h.down_seconds/36;
+          const unknown = down+(h.unknown_state_seconds || 0)/36;
+          const label = new Date(h.start).toLocaleString("id-ID") + " · Gangguan " + seconds(h.down_seconds) +
+            " · Maintenance " + seconds(h.maintenance_seconds || 0);
+          const color = "linear-gradient(to top,#24d693 "+up+"%,#ed625d "+up+"% "+down+"%,#facb52 "+down+"% "+unknown+"%,#62707a "+unknown+"%)";
+          return '<button type="button" data-hour="'+i+'" aria-pressed="false" aria-label="'+label+'" title="'+label+
+            '" style="background:'+color+(h.maintenance_seconds>0?';box-shadow:inset 0 4px #419df5':'')+'"></button>';
+        }).join("")}</div>
+        <details><summary>Riwayat per jam · ${zone}</summary>
+        <div class="hourTable" tabindex="0" role="region" aria-label="Riwayat SLA per jam">
+        <table aria-label="SLA per jam, terbaru dahulu">
+          <thead><tr><th scope="col">Mulai</th><th scope="col">Tersedia</th>
+          <th scope="col">Cakupan</th><th scope="col">Gangguan</th>
+          ${breakdown ? '<th scope="col">UNKNOWN</th><th scope="col">Jeda data</th>' : '<th scope="col">Tidak terukur</th>'}
+          ${maintenance ? '<th scope="col">Maintenance</th><th scope="col">CRIT saat maintenance</th><th scope="col">Terukur di luar</th><th scope="col">SLA di luar</th>' : ""}</tr></thead><tbody>
+          ${s.hours.slice().reverse().map(h => `<tr>
+            <th scope="row">${new Date(h.start).toLocaleString("id-ID")}</th>
+            <td>${pct(h.availability_pct)}</td><td>${pct(h.coverage_pct)}</td>
+            <td>${seconds(h.down_seconds)}</td>
+            ${breakdown ? `<td>${seconds(h.unknown_state_seconds)}</td><td>${seconds(h.gap_seconds)}</td>` :
+              `<td>${seconds(h.unknown_seconds)}</td>`}
+            ${maintenance ? `<td>${seconds(h.maintenance_seconds)}</td><td>${seconds(h.maintenance_down_seconds)}</td>
+              <td>${seconds(h.outside_measured_seconds)}</td><td>${pct(h.outside_availability_pct)}</td>` : ""}
+          </tr>`).join("")}</tbody></table></div></details>` : "";
       return `<section id="sla" aria-label="SLA 24 jam">
         SLA · 24 jam hingga ${new Date(s.end).toLocaleString("id-ID")}
         <strong>${pct(s.availability_pct)} · Ketersediaan terukur</strong>
         Cakupan data ${pct(s.coverage_pct)}
         <meter aria-label="Cakupan data" max="100" value="${Number(s.coverage_pct)}"></meter>
         <p>Tersedia ${seconds(s.up_seconds)} · Gangguan ${seconds(s.down_seconds)}
-        · Tanpa data ${seconds(s.unknown_seconds)}</p>
-        <small>OK dan WARN dihitung tersedia, CRIT sebagai gangguan. UNKNOWN dan jeda
-        setelah 180 detik tidak masuk perhitungan ketersediaan.</small></section>`;
+        · ${breakdown ? `UNKNOWN ${seconds(s.unknown_state_seconds)} · Jeda data ${seconds(s.gap_seconds)}` :
+          `Tidak terukur ${seconds(s.unknown_seconds)}`}</p>
+        <p>Waktu terukur ${seconds(s.up_seconds + s.down_seconds)} dari 86.400 dtk · ${zone}</p>
+        ${maintenance ? `<div id="slaMaintenance"><p>Maintenance ${seconds(s.maintenance_seconds)} · CRIT saat maintenance ${seconds(s.maintenance_down_seconds)}</p>
+        <p>Di luar maintenance · ${pct(s.outside_availability_pct)} · Terukur ${seconds(s.outside_measured_seconds)}</p>
+        <small>SLA utama tetap mencakup maintenance. Pembanding mengecualikan waktu terukur selama maintenance.</small></div>` : ""}
+        <small>OK dan WARN dihitung tersedia, CRIT sebagai gangguan. Ketersediaan = waktu tersedia dibagi waktu terukur.
+        UNKNOWN dan jeda tidak dihitung. Setiap sampel berlaku hingga laporan berikutnya atau maksimal 180 detik.</small>${hourly}
+        ${s.office_hours ? `<details id="officeHours"><summary>Jam layanan · Senin–Jumat 08.00–17.00</summary>
+        <p>Contoh jadwal dalam 24 jam terakhir. Hari libur nasional tetap dihitung. Maintenance termasuk dalam SLA.
+        Penyebut hanya waktu terukur pada jam layanan masing-masing zona.</p>
+        <div class="scroll" tabindex="0" role="region" aria-label="Jam layanan menurut zona"><table>
+        <thead><tr><th>Zona</th><th>Jendela</th><th>Tersedia</th><th>Gangguan</th><th>UNKNOWN</th>
+        <th>Jeda data</th><th>Maintenance</th><th>Terukur</th><th>SLA</th></tr></thead>
+        <tbody>${["WIB","WITA","WIT"].map(code => {
+          const p = s.office_hours[code];
+          return '<tr><th scope="row">'+code+'</th>'+[p.window_seconds,p.up_seconds,p.down_seconds,
+            p.unknown_state_seconds,p.gap_seconds,p.maintenance_seconds,p.measured_seconds]
+            .map(v=>'<td>'+seconds(v)+'</td>').join("")+'<td>'+
+            (p.window_seconds ? pct(p.availability_pct) : "Di luar jadwal")+'</td></tr>';
+        }).join("")}</tbody></table></div></details>` : ""}
+        ${slaTimeline(s,zone)}</section>`;
     }
-    async function detail(id) {
+    // Sub-day options carry seconds. Whole-day values preserve old links and saved choices.
+    const reportWindows = [
+      ["s300","5 menit"], ["s900","15 menit"], ["s1800","30 menit"],
+      ["s3600","1 jam"], ["s18000","5 jam"], ["s43200","12 jam"],
+      ["1","24 jam"], ["7","7 hari"], ["30","30 hari"], ["90","90 hari"],
+      ["180","180 hari"], ["365","365 hari"], ["730","730 hari"],
+      ["1460","1.460 hari"], ["1825","1.825 hari"]
+    ];
+    function reportOptions() {
+      return reportWindows.map(([value,label]) =>
+        '<option value="' + value + '"' + (value === "1" ? " selected" : "") + '>' + label + '</option>').join("");
+    }
+    function reportQuery(value) {
+      return value.startsWith("s") ? "seconds=" + value.slice(1) : "days=" + value;
+    }
+    async function detail(id, back = null, focusExport = false, source = $("hostServices")) {
       try {
         const path = "checks/" + id,
           d = await api(path),
           c = d.check;
+        if (back && (!$("modal").open || !source?.isConnected)) return;
         $("content").innerHTML =
           badge(c.state) +
           " &nbsp; " +
@@ -946,9 +2123,17 @@
           "</h2><p>Last seen " +
           new Date(c.seen).toLocaleString() +
           "</p>" +
+          (c.agent_output || c.agent_perfdata ? '<section id="agentOutput"><h3>cmkagent-rust</h3><p style="white-space:pre-wrap;overflow-wrap:anywhere">' +
+            esc((c.agent_output || "").replaceAll("\\n", "\n")) +
+            '</p><code style="overflow-wrap:anywhere">' + esc(c.agent_perfdata || "") + "</code></section>" : "") +
           slaReport(d.sla) +
-          chart(d.history || [], c.unit || "%") +
-          "<small>Hingga 120 sampel terakhir dalam satuan yang sama</small>" +
+          '<label>Grafik <select id="period"><option value="">Terbaru</option>' +
+          reportOptions() + '</select></label>' +
+          '<label><input type="checkbox" id="comparePeriod" disabled> Bandingkan periode sebelumnya</label>' +
+          '<div id="trendPanel" aria-live="polite"></div>' +
+          '<p class="row"><select id="xlsxDays" aria-label="Rentang ekspor">' +
+          reportOptions() +
+          '</select><button class="green" id="xlsx">Unduh XLSX</button><button id="scheduled">Hasil terjadwal</button></p>' +
           ruleForm(c) +
           (c.state === "OK"
             ? ""
@@ -970,18 +2155,166 @@
                 "</p>",
             )
             .join("");
-        $("modal").showModal();
-        async function updateRule(reset) {
+        if (back) {
+          const previous = document.createElement("button");
+          previous.id = "backServices";
+          previous.textContent = source.id === "inventory" ? "← Service discovery" : "← Services of Host";
+          previous.onclick = back;
+          $("content").prepend(previous, document.createElement("hr"));
+          $("modal").scrollTop = 0;
+          previous.focus();
+        }
+        if (!$("modal").open) $("modal").showModal();
+        if ($("slaTrack")) {
+          const track = $("slaTrack"), grid = $("slaIntervals"), rows = grid.querySelector("tbody").rows;
+          function highlight(event) {
+            const button = event.target.closest("[data-span]");
+            if (!button) return;
+            const row = rows[Number(button.dataset.span)];
+            for (const b of track.children) b.setAttribute("aria-pressed",String(b===button));
+            for (const r of rows) r.setAttribute("aria-current",String(r===row));
+            if (event.type === "click") grid.closest("details").open = true;
+            if (grid.closest("details").open) grid.scrollTop = row.offsetTop - rows[0].offsetTop;
+          }
+          track.onclick = track.onmouseover = highlight;
+          track.addEventListener("focus",highlight,true);
+        }
+        if ($("slaHours")) $("slaHours").onclick = event => {
+          const button = event.target.closest("[data-hour]");
+          if (!button) return;
+          for (const b of $("slaHours").children) b.setAttribute("aria-pressed",String(b===button));
+          const grid = $("sla").querySelector(".hourTable");
+          grid.closest("details").open = true;
+          const row = grid.querySelector("tbody").rows[23-Number(button.dataset.hour)];
+          for (const r of row.parentElement.rows) r.style.backgroundColor = r===row ? "rgba(36,214,147,.18)" : "";
+          grid.scrollTop = row.offsetTop - grid.querySelector("tbody").rows[0].offsetTop;
+        };
+        const period = $("period"), panel = $("trendPanel");
+        trend(d.history || [], c.unit || "%");
+        const range = $("xlsxDays"), scheduled = $("scheduled");
+        period.value = "";
+        range.onchange = () => {
+          scheduled.disabled = !["1","30","365","1825"].includes(range.value);
+          scheduled.title = scheduled.disabled ? "Jadwal tersedia untuk 1, 30, 365 atau 1.825 hari" : "";
+        };
+        range.onchange();
+        if (focusExport) range.focus();
+        let version = 0;
+        const compare = $("comparePeriod");
+        compare.onchange = () => period.onchange();
+        period.onchange = async () => {
+          const ticket = ++version;
+          compare.disabled = !period.value || c.unit === "state";
+          if (compare.disabled) compare.checked = false;
+          if (!period.value) {
+            trend(d.history || [], c.unit || "%");
+            return;
+          }
+          range.value = period.value;
+          range.onchange();
+          panel.textContent = "Memuat grafik…";
+          try {
+            if (compare.checked) {
+              const pair = await api(path + "/comparison?" + reportQuery(period.value));
+              if (ticket === version && panel.isConnected) compareTrend(panel,pair);
+              return;
+            }
+            const series = await api(path + "/series?" + reportQuery(period.value));
+            if (ticket === version) trend(series.points, series.unit, series.seconds);
+          } catch (error) {
+            if (ticket === version) panel.textContent = error.message === "API error 404"
+              ? "Belum ada sampel untuk rentang ini." : error.message;
+          }
+        };
+        $("xlsx").onclick = $("scheduled").onclick = async e => {
+          const button = e.currentTarget, days = $("xlsxDays").value;
+          button.disabled = true;
+          try {
+            const blob = await api(path + "/" + button.id + "?" + reportQuery(days), null, true);
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(blob);
+            const suffix = days.startsWith("s") ? days.slice(1) + "s" : days + "d";
+            link.download = "rustmon-" + id + "-" + suffix + ".xlsx";
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+          } catch (err) {
+            if (button.isConnected) $("err").textContent =
+              err.message === "API error 404" ? "Belum ada hasil untuk rentang ini." : err.message;
+          } finally { button.disabled = false; }
+        };
+        async function updateRule(reset, stage = false) {
           try {
             const warn = reset ? null : Number($("warn").value);
             const crit = reset ? null : Number($("crit").value);
             if (!reset && (warn === crit || !Number.isFinite(warn) || !Number.isFinite(crit)))
               throw Error("Masukkan dua angka ambang berbeda.");
-            await api(path + "/rule", {warn, crit, unit: c.unit, revision: c.rule_revision});
+            const rule = {warn, crit, unit: c.unit, revision: c.rule_revision};
+            if (stage) {
+              if (!drafts.has(Number(id)) && drafts.size >= 50) throw Error("Maksimal 50 draf.");
+              drafts.set(Number(id), {rule, label: [c.site,c.host,c.service,c.unit].join(" / "),
+                old: c.rule_unit === c.unit ? c.rule_warn + " / " + c.rule_crit : "Agen"});
+              renderDrafts();
+              return;
+            }
+            await api(path + "/rule", rule);
+            drafts.delete(Number(id));
+            updateChangeCount();
             $("modal").close();
             await detail(id);
           } catch(e) { $("err").textContent = e.message; }
         }
+        renderDrafts();
+        $("ruleHistory").onclick = async e => {
+          const button = e.currentTarget, panel = $("ruleVersions");
+          button.disabled = true;
+          panel.textContent = "Memuat riwayat…";
+          try {
+            const groups = await api(path + "/rule");
+            if (!button.isConnected || !$("modal").open) return;
+            const pair = (warn,crit) => warn == null ? "Agen" : esc(warn) + " / " + esc(crit);
+            panel.textContent = groups.length ? "20 aktivasi terbaru untuk layanan ini · waktu lokal" : "Belum ada aktivasi tercatat.";
+            for (const group of groups) {
+              const entry = document.createElement("details");
+              entry.innerHTML = "<summary>#" + esc(group.activation) + " · " +
+                esc(new Date(group.created).toLocaleString()) + " · " + esc(group.actor) +
+                " · " + group.items.length + " layanan" +
+                (group.restored_from == null ? "" : " · pemulihan #" + esc(group.restored_from)) +
+                '</summary><div class="scroll"><table><thead><tr><th>Site / Host / Service</th>' +
+                '<th>Revisi</th><th>Unit</th><th>Sebelum</th><th>Sesudah</th></tr></thead><tbody>' +
+                group.items.map(r => "<tr><td>" + [r.site,r.host,r.service].map(esc).join(" / ") +
+                  "</td><td>" + esc(r.revision) + "</td><td>" + esc(r.unit) + "</td><td>" +
+                  pair(r.old_warn,r.old_crit) + "</td><td>" + pair(r.new_warn,r.new_crit) +
+                  "</td></tr>").join("") + "</tbody></table></div>";
+              panel.append(entry);
+              if (!group.available) {
+                entry.append("Pemulihan terkunci karena target, revisi atau satuan sudah berubah.");
+                continue;
+              }
+              const undo = document.createElement("button"), result = document.createElement("p");
+              undo.type = "button";
+              undo.textContent = "Pulihkan seluruh kelompok";
+              entry.append("Nilai Sebelum akan menjadi revisi baru pada semua layanan. Berlaku mulai laporan berikutnya.",undo,result);
+              undo.onclick = async () => {
+                if (group.items.some(r=>drafts.has(r.id))) {
+                  result.textContent = "Batalkan draf terkait sebelum memulihkan.";
+                  return;
+                }
+                if (!confirm("Pulihkan " + group.items.length + " layanan ke nilai sebelum aktivasi #" + group.activation + "?")) return;
+                undo.disabled = true;
+                try {
+                  await api(path + "/rule", {restore:group.activation});
+                  if (undo.isConnected && $("modal").open) { $("modal").close(); await detail(id); }
+                } catch(err) {
+                  result.textContent = err.message + " · Muat ulang riwayat sebelum mencoba lagi.";
+                }
+              };
+            }
+          } catch(err) { panel.textContent = err.message; }
+          finally { button.disabled = false; }
+        };
+        $("stageAgent").onclick = () => updateRule(true,true);
+        $("stageRule").onclick = () => { if ($("rule").reportValidity()) updateRule(false,true); };
+        bindActivation(id);
         $("rule").onsubmit = e => { e.preventDefault(); updateRule(false); };
         $("resetRule").onclick = () => updateRule(true);
         async function save(note) {
@@ -1004,11 +2337,181 @@
         $("error").textContent = e.message;
       }
     }
-    $("rows").onclick = (e) => {
-      const row = e.target.closest("tr");
-      if (row) detail(row.dataset.i);
+    let bulkRows = [];
+    function downtimeLabel(c) {
+      const now = Date.now()/1000;
+      if (!(c.downtime_end > now)) return "";
+      const format = seconds => new Date(seconds * 1000).toLocaleString("id-ID");
+      const label = c.downtime_start > now ? "Terjadwal " + format(c.downtime_start) : "Downtime";
+      return '<small class="maintenance">' + label + " → " + format(c.downtime_end) + '</small>';
+    }
+    function pickBox(c, previous) {
+      const checked = previous.has(c.id + ":" + c.changed + ":" + c.downtime_revision);
+      return ' <input class="pick" type="checkbox" aria-label="Pilih layanan ' +
+        Number(c.id) + '"' + (checked ? " checked" : "") + ">";
+    }
+    function selectedRows() {
+      const ids = new Set(Array.from($("rows").querySelectorAll(".pick:checked"),
+        box => Number(box.closest("tr").dataset.i)));
+      return bulkRows.filter(c => ids.has(c.id));
+    }
+    function syncBulk() {
+      const count = selectedRows().length;
+      $("selectPage").checked = count > 0 && count === bulkRows.length;
+      $("selectPage").indeterminate = count > 0 && count < bulkRows.length;
+      $("selectPage").disabled = !bulkRows.length;
+      $("bulkOpen").disabled = !count;
+      $("bulkOpen").textContent = "Aksi massal · " + count;
+    }
+    $("selectPage").onchange = () => {
+      for (const box of $("rows").querySelectorAll(".pick")) box.checked = $("selectPage").checked;
+      syncBulk();
     };
-    $("directory").hidden = !(location.protocol === "https:" || ["localhost","127.0.0.1"].includes(location.hostname));
+    $("rows").onchange = syncBulk;
+    const actionNames = {ack:"ACK", downtime:"Jadwalkan downtime", cancel:"Batalkan downtime"};
+    const outcomes = {applied:"Berhasil", stale:"Data berubah atau jadwal berakhir", ok:"Status OK",
+      unavailable:"Layanan tidak aktif", acknowledged:"Sudah di-ACK", overlap:"Sudah terjadwal"};
+    async function bulkHistory() {
+      try {
+        const list = await api("bulk");
+        openHostDialog("<h2>Riwayat aksi massal</h2>" + (list.map(row =>
+          '<details class="pad"><summary>' + esc(actionNames[row.action]) + ' · ' +
+          esc(row.actor) + " · " + new Date(row.created).toLocaleString("id-ID") +
+          "</summary><p>" + esc(row.note) + "</p>" + row.outcome.map(o =>
+          "<p>#" + Number(o.id) + " · " + esc(outcomes[o.result]) + "</p>").join("") +
+          "</details>").join("") || "Belum ada aksi."));
+      } catch (e) { $("error").textContent = e.message; }
+    }
+    $("bulkOpen").onclick = () => {
+      const rows = selectedRows();
+      if (!rows.length) return;
+      const labels = new Map(rows.map(c => [c.id, [c.site,c.host,c.service,c.state].map(esc).join(" / ")]));
+      const list = '<div id="bulkList">' + rows.map(c => "<p>" + labels.get(c.id) + downtimeLabel(c) + "</p>").join("") + "</div>";
+      function edit() {
+        openHostDialog('<h2>Aksi massal · ' + rows.length + ' layanan</h2><form id="bulkForm">' +
+          '<select id="bulkAction" aria-label="Jenis aksi">' + Object.entries(actionNames).map(([k,v]) =>
+            '<option value="' + k + '">' + v + '</option>').join("") + '</select>' +
+          '<div id="scheduleFields" hidden><label>Mulai (waktu lokal, kosong untuk sekarang) ' +
+          '<input id="bulkStart" type="datetime-local"></label><label>Durasi (menit) ' +
+          '<input id="duration" type="number" required min="1" max="10080" value="60"></label>' +
+          '<p>Hanya notifikasi baru yang ditahan. Pemeriksaan dan SLA tetap berjalan.</p></div>' +
+          '<label>Alasan <input id="bulkNote" required maxlength="120"></label>' +
+          '<button class="green">Pratinjau</button></form>' + list);
+        $("bulkAction").onchange = () => {
+          $("scheduleFields").hidden = $("bulkAction").value !== "downtime";
+          $("duration").disabled = $("scheduleFields").hidden;
+        };
+        $("bulkForm").onsubmit = e => {
+          e.preventDefault();
+          const action = $("bulkAction").value, note = $("bulkNote").value.trim();
+          const timed = action === "downtime", minutes = timed ? Number($("duration").value) : 0;
+          const start = timed && $("bulkStart").value ? Date.parse($("bulkStart").value)/1000 : 0;
+          if (!note || !Number.isFinite(start) || (start && (start <= Date.now()/1000 || start > Date.now()/1000+31536000))) {
+            $("hostError").textContent = "Isi alasan dan pilih waktu mulai dalam satu tahun ke depan.";
+            return;
+          }
+          const request_id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+            b => b.toString(16).padStart(2,"0")).join("");
+          const payload = {request_id,action,note,start,minutes,targets:rows.map(c =>
+            ({id:c.id,changed:c.changed,revision:c.downtime_revision}))};
+          const time = timed ? (start ? new Date(start*1000).toLocaleString("id-ID") : "Sekarang") + " · " + minutes + " menit" : "";
+          openHostDialog("<h2>" + esc(actionNames[action]) + " · " + rows.length + " layanan</h2><p>" +
+            esc(note) + "</p><p>" + time + "</p>" + list +
+            '<p>Layanan yang berubah atau tidak memenuhi syarat akan dilewati.</p>' +
+            '<button id="bulkEdit">Ubah</button> <button class="green" id="bulkConfirm">Konfirmasi</button>');
+          $("bulkEdit").onclick = edit;
+          const confirm = $("bulkConfirm"), error = $("hostError");
+          confirm.onclick = async () => {
+            confirm.disabled = true;
+            $("bulkEdit").disabled = true;
+            try {
+              const done = await api("bulk", payload);
+              if (confirm.isConnected && $("modal").open) openHostDialog("<h2>Hasil aksi</h2>" +
+                done.map(o => "<p>" + labels.get(o.id) + " · " + esc(outcomes[o.result]) + "</p>").join(""));
+              $("selectPage").checked = false;
+              $("selectPage").onchange();
+              refresh();
+            } catch (err) {
+              error.textContent = err.message;
+              confirm.disabled = false;
+              if (confirm.isConnected) $("bulkEdit").disabled = false;
+            }
+          };
+        };
+      }
+      edit();
+    };
+    $("rows").onclick = (e) => {
+      if (e.target.closest(".pick")) return;
+      const row = e.target.closest("tr");
+      if (row) detail(row.dataset.i, null, !!e.target.closest("[data-export]"));
+    };
+    const trustedLogin = location.protocol === "https:" || ["localhost","127.0.0.1","[::1]"].includes(location.hostname);
+    $("directory").hidden = !trustedLogin;
+    $("tokenLogin").hidden = !trustedLogin;
+    async function localStatus() {
+      if (!trustedLogin) {
+        $("localStatus").textContent = "Gunakan HTTPS atau tunnel SSH ke localhost untuk masuk.";
+        return;
+      }
+      try {
+        const {setup} = await api("local-admin");
+        if (typeof setup !== "boolean") throw Error();
+        $("localForm").hidden = false;
+        $("localStatus").hidden = true;
+        $("loginTitle").textContent = setup ? "Aktivasi administrator" : "Masuk";
+        $("passLabel").textContent = setup ? "Kata sandi baru" : "Kata sandi";
+        $("localSubmit").textContent = setup ? "Buat kata sandi dan masuk" : "Masuk";
+        $("localPassword").autocomplete = setup ? "new-password" : "current-password";
+        $("localPassword").minLength = setup ? 15 : 1;
+        for (const id of ["setupLabel","repeatLabel","setupHelp"]) $(id).hidden = !setup;
+        for (const id of ["setupKey","repeatPassword"]) {
+          $(id).disabled = !setup;
+          $(id).required = setup;
+        }
+      } catch {
+        $("localStatus").hidden = false;
+        $("localStatus").textContent = "Status akun tidak tersedia. Muat ulang halaman.";
+      }
+    }
+    localStatus();
+    $("localForm").onsubmit = async e => {
+      e.preventDefault();
+      if (!trustedLogin || $("localSubmit").disabled) return;
+      const setup = !$("setupKey").disabled;
+      const data = {username:$("localName").value, password:$("localPassword").value};
+      const headers = {"Content-Type":"application/json"};
+      $("localError").textContent = "";
+      if (setup) {
+        if (data.password !== $("repeatPassword").value) {
+          $("localError").textContent = "Kedua kata sandi belum sama.";
+          $("repeatPassword").focus();
+          return;
+        }
+        data.confirmation = data.password;
+        headers.Authorization = "Bearer " + $("setupKey").value.trim();
+      }
+      $("localSubmit").disabled = true;
+      for (const id of ["setupKey","localPassword","repeatPassword"]) $(id).value = "";
+      try {
+        const res = await fetch("/api/local-admin", {method:"POST", headers, body:JSON.stringify(data), cache:"no-store"});
+        if (!res.ok) {
+          if (res.status === 409) await localStatus();
+          $("localError").textContent = res.status === 409 ? "Akun sudah aktif. Masuk dengan kata sandi yang dibuat." :
+            res.status === 429 ? "Terlalu banyak permintaan. Coba lagi sebentar." :
+            res.status === 400 ? "Gunakan minimal 15 karakter dan jangan pakai token sebagai kata sandi." :
+            setup ? "Aktivasi gagal. Periksa kunci aktivasi." : "Login gagal. Periksa kata sandi.";
+          return;
+        }
+        token = (await res.json()).token;
+        await refresh();
+        if (!$("panel").hidden) navigateTo("matrix");
+        else await localStatus();
+      } catch {
+        $("localError").textContent = "Koneksi terputus. Periksa status akun sebelum mencoba kembali.";
+        await localStatus();
+      } finally { $("localSubmit").disabled = false; }
+    };
     $("directoryLogin").onsubmit = async e => {
       e.preventDefault();
       const password = $("password").value;
@@ -1023,6 +2526,7 @@
       }
     };
     $("logout").onclick = async () => {
+      { drafts.clear(); updateChangeCount(); }
       try {
         if (token.startsWith("s.")) await api("logout", {});
       } catch {
@@ -1062,12 +2566,16 @@
       refresh();
     };
     $("q").oninput = () => {
+      $("pageCsv").disabled = true;
       page = 0;
       clearTimeout(timer);
       timer = setTimeout(refresh, 250);
     };
     setInterval(() => {
-      if (!$("panel").hidden) $("hostView").hidden ? refresh() : (hosts(), inbox());
+      if ($("panel").hidden || document.hidden) return;
+      if (dashboardMode) { loadOverview(); inbox(); }
+      else if ($("hostView").hidden) refresh();
+      else { hosts(); inbox(); }
     }, 15000);
     let hPage = 0,
       hSeq = 0,
@@ -1076,6 +2584,74 @@
       const alert = $("modal").open ? $("hostError") : $("error");
       if (alert) alert.textContent = e.message;
     };
+    function matrixRow(h) {
+      const totals = ["OK","CRIT","WARN","UNKNOWN"];
+      const cells = ["OK","WARN","CRIT","UNKNOWN"].map(state => {
+        const count = h.states[state];
+        if (!count) return '<td class="muted">0</td>';
+        return '<td><button data-state="' + state + '" style="background:' +
+          colors[totals.indexOf(state)] + '" aria-label="' + state + ' ' + count +
+          '">' + count + '</button></td>';
+      }).join("");
+      return '<tr data-host="' + Number(h.id) + '"><td class="report-' + esc(h.freshness.toLowerCase()) + '">' + esc(h.freshness.toUpperCase()) +
+        '</td><td><button>' + esc(h.host) + '</button><small>' + esc(h.alias) +
+        '</small></td><td>' + esc(h.site) + '</td>' + cells + '<td>' + h.active + '</td></tr>';
+    }
+    $("matrixRows").onclick = async e => {
+      const button = e.target.closest("button");
+      if (!button) return;
+      const state = button.dataset.state;
+      const id = button.closest("tr").dataset.host;
+      openHostDialog("<p>Memuat layanan…</p>");
+      const pending = $("content").firstElementChild;
+      try {
+        const { host, services } = await api("hosts/" + id);
+        if (!$("modal").open || !pending.isConnected) return;
+        const active = services.filter(s => s.decision === "active");
+        let query = "", selected = state || "", offset = 0;
+        function renderServices() {
+          openHostDialog("<small>All Hosts / " + esc(host.site) + " / Services of Host</small><h2>" +
+            esc(host.host) + "</h2>" +
+            '<div class="row"><input id="serviceFilter" type="search" placeholder="Cari layanan…" aria-label="Cari layanan host">' +
+            '<select id="serviceState" aria-label="Status layanan host"><option value="">Semua status</option>' +
+            '<option>OK</option><option>WARN</option><option>CRIT</option><option>UNKNOWN</option></select></div>' +
+            '<p id="serviceCount" aria-live="polite"></p><div id="hostServices"></div>');
+          const field = $("serviceFilter"), select = $("serviceState"), list = $("hostServices");
+          field.value = query;
+          select.value = selected;
+          function filter() {
+            query = field.value;
+            selected = select.value;
+            const term = query.trim().toLowerCase();
+            const matches = active.filter(s => (!selected || s.state === selected) &&
+              s.name.toLowerCase().includes(term));
+            $("serviceCount").textContent = matches.length + " / " + active.length + " layanan aktif";
+            list.innerHTML = matches.map(s => {
+              const meter = s.unit === "%" && Number.isFinite(s.value) && s.value >= 0 && s.value <= 100
+                ? '<meter aria-label="Persentase" min="0" max="100" value="' + s.value + '"></meter>' : "";
+              const seen = s.seen ? new Date(s.seen).toLocaleString("id-ID") : "—";
+              return '<button data-service="' + Number(s.id) + '">' + badge(s.state) +
+                " " + esc(s.name) + " · " + measurement(s) + meter +
+                "<small>Terakhir diperiksa · " + esc(seen) + "</small></button>";
+            }).join("") || "Tidak ada layanan yang cocok.";
+            list.scrollTop = 0;
+          }
+          field.oninput = select.onchange = filter;
+          filter();
+          list.scrollTop = offset;
+          field.focus({preventScroll:true});
+          list.onclick = event => {
+            const row = event.target.closest("button");
+            if (!row) return;
+            offset = list.scrollTop;
+            detail(row.dataset.service, renderServices);
+          };
+        }
+        renderServices();
+      } catch (error) {
+        if (pending.isConnected) pending.textContent = error.message;
+      }
+    };
     async function hosts() {
       const ticket = ++hSeq;
       try {
@@ -1083,7 +2659,7 @@
           "hosts?" +
             new URLSearchParams({
               q: $("hostQ").value,
-              status: $("hostStatus").value,
+              status: matrixMode ? "enabled" : $("hostStatus").value,
               page: hPage,
             }),
         );
@@ -1093,25 +2669,36 @@
         $("hostPrev").disabled = hPage === 0;
         $("hostNext").disabled = result.length < 51;
         $("hostPage").textContent = "Page " + (hPage + 1);
+        $("hostEmpty").hidden = result.length > 0;
+        if (matrixMode) {
+          $("matrixRows").innerHTML = result.slice(0, 50).map(matrixRow).join("");
+          return;
+        }
+        const retained = new Set(pickedHosts().map(h => h.id + "/" + h.revision));
+        hostPageRows = result.slice(0,50);
         $("hostRows").innerHTML = result
           .slice(0, 50)
           .map(
             (h) =>
-              `<tr data-i="${h.id}"><td><strong>${esc(h.host)}</strong><br><small>${esc(h.alias)}</small></td><td>${esc(h.site)}</td><td>${h.mode.toUpperCase()}</td><td>${h.status} · ${h.freshness}</td><td>${h.active}</td><td>${h.pending}</td><td>${h.vanished}</td><td><button class="chip active">Discovery</button> <button class="chip" data-edit>Edit</button></td></tr>`,
+              `<tr data-i="${h.id}"><td><strong>${esc(h.host)}</strong><br><small>${esc(h.alias)}</small></td><td>${esc(h.site)}</td><td>${h.mode.toUpperCase()}</td><td>${h.status} · ${h.freshness}</td><td>${h.active}</td><td>${h.pending}</td><td>${h.vanished}</td><td><button class="chip active">Discovery</button> <button class="chip" data-edit>Edit</button> <input type="checkbox" class="admin-only hostPick" aria-label="Pilih host ${Number(h.id)}" ${retained.has(h.id + "/" + h.revision) ? "checked" : ""}></td></tr>`,
           )
           .join("");
-        $("hostEmpty").hidden = result.length > 0;
+        syncGroup();
       } catch (e) {
         hostError(e);
       }
     }
-    function showHosts(on) {
+    function showHosts(on, matrix = false) {
+      wallboard(false);
+      matrixMode = on && matrix;
+      $("hostMatrix").hidden = !matrixMode;
+      $("hostAdminTable").hidden = matrixMode;
+      $("hostHeading").textContent = matrixMode ? "All Hosts" : "Host management";
+      for (const id of ["addHost","workers","hostStatus","groupHost","folderDraft"]) $(id).hidden = matrixMode;
       $("monitor").hidden = on;
       $("hostView").hidden = !on;
-      $("viewTitle").textContent = on
-        ? "RustMon / Hosts"
-        : "RustMon / Main dashboard";
-      $("showHosts").textContent = on ? "Dashboard" : "Hosts";
+      syncLocation(on);
+
       if (on) {
         ++seq;
         hosts();
@@ -1133,37 +2720,94 @@
  <div class="hostFields"><label>Site<input id="siteName" required maxlength="100" pattern="[A-Za-z0-9._\\x2d]+"></label>
  <label>Host<input id="hostName" required maxlength="100" pattern="[A-Za-z0-9._\\x2d]+"></label></div>
  <label>Alias<input id="alias" maxlength="100"></label>
- <div class="hostFields"><label>Mode<select id="mode"><option value="push">Push</option><option value="pull">Pull</option><option value="hybrid">Hybrid</option></select></label>
+ <div class="hostFields"><label>Mode<select id="mode"><option value="push">Push</option><option value="pull">Pull · RustMon / cmkagent-rust</option><option value="hybrid">Hybrid</option></select></label>
  <label>Status<select id="managedStatus"><option value="enabled">Enabled</option><option value="paused">Paused</option><option value="archived">Archived</option></select></label></div>
- <p class="muted">Gunakan mode yang sama di agen. Pull memerlukan target terdaftar di server. Pause dan arsip menghentikan monitoring tanpa menghapus riwayat.</p>
- <button class="green">Save host</button></form>`);
+ <p class="muted">Untuk cmkagent-rust, pilih Pull dan gunakan Hostname agen yang sudah terdaftar di PULL_TARGETS. Setelah disimpan, pilih Rescan lalu Accept All. Pause dan arsip menghentikan monitoring tanpa menghapus riwayat.</p>
+ <button class="green">Tinjau perubahan</button></form>
+ <section id="hostPreview" hidden>
+ <h3>Pratinjau perubahan</h3>
+ <p id="hostTarget"></p>
+ <div class="scroll"><table><thead><tr><th>Pengaturan</th><th>Sebelum</th><th>Sesudah</th></tr></thead>
+ <tbody id="hostDiff"></tbody></table></div>
+ <p id="hostImpact"></p>
+ <div class="row"><button id="reviseHost">Kembali</button>
+ <button id="discardHost">Batalkan</button>
+ <button id="applyHost" class="green">Terapkan perubahan</button></div>
+ </section>`);
       $("siteName").value = h.site;
       $("hostName").value = h.host;
       $("siteName").readOnly = $("hostName").readOnly = !!h.id;
       $("alias").value = h.alias;
       $("mode").value = h.mode;
       $("managedStatus").value = h.status;
-      $("hostForm").onsubmit = async (e) => {
+      const form = $("hostForm"), preview = $("hostPreview"), error = $("hostError");
+      const revise = $("reviseHost"), discard = $("discardHost"), apply = $("applyHost");
+      let draft = null;
+      revise.onclick = () => {
+        draft = null;
+        preview.hidden = true;
+        form.hidden = false;
+        error.textContent = "";
+        $("alias").focus();
+      };
+      discard.onclick = () => {
+        draft = null;
+        $("modal").close();
+      };
+      form.onsubmit = e => {
         e.preventDefault();
+        if (form.hidden) return;
+        draft = {
+          id: h.id, revision: h.revision, site: $("siteName").value.trim(),
+          host: $("hostName").value.trim(), alias: $("alias").value.trim(),
+          mode: $("mode").value, status: $("managedStatus").value,
+        };
+        const fields = [["alias","Alias"],["mode","Mode"],["status","Status"]]
+          .filter(([key]) => !h.id || h[key] !== draft[key]);
+        if (!fields.length) {
+          error.textContent = "Tidak ada perubahan.";
+          return;
+        }
+        error.textContent = "";
+        $("hostTarget").textContent = draft.site + " / " + draft.host +
+          (h.id ? " · revisi " + h.revision : " · host baru");
+        $("hostDiff").innerHTML = fields.map(([key,label]) =>
+          "<tr><td>" + label + "</td><td>" + esc(h.id ? h[key] || "—" : "—") +
+          "</td><td>" + esc(draft[key] || "—") + "</td></tr>").join("");
+        $("hostImpact").textContent = draft.status !== "enabled"
+          ? "Pemantauan dinonaktifkan. Riwayat tetap disimpan."
+          : draft.mode === "push" ? "Pemantauan aktif. Server menunggu laporan agen."
+          : "Pemantauan aktif. Pastikan target pull terdaftar dan mode agen sesuai.";
+        form.hidden = true;
+        preview.hidden = false;
+        revise.focus();
+      };
+      apply.onclick = async () => {
+        if (!draft || apply.disabled) return;
+        apply.disabled = revise.disabled = discard.disabled = true;
         try {
-          const row = await api("hosts", {
-            id: h.id,
-            revision: h.revision,
-            site: $("siteName").value.trim(),
-            host: $("hostName").value.trim(),
-            alias: $("alias").value.trim(),
-            mode: $("mode").value,
-            status: $("managedStatus").value,
-          });
-          await hosts();
-          await discover(row.id);
+          const row = await api("hosts", draft);
+          draft = null;
+          if (!$("hostView").hidden) await hosts();
+          if (preview.isConnected && $("modal").open) await discover(row.id);
         } catch (err) {
-          hostError(err);
+          error.textContent = err.message;
+          apply.disabled = revise.disabled = discard.disabled = false;
         }
       };
     }
-    function saveCsv(rows) {
-      const keys = ["site","host","alias","status","mode","health","last_seen","active","pending","ignored","samples","ok_pct","last_problem"];
+    function exportDashboardPage(rows, noc, filename) {
+      if (!noc) return saveCsv(rows, ["site","host","service","state","value","unit","seen"], filename);
+      const fields = ["site","host","stale","total","crit","warn","unknowns","service","state",
+        "device_class","hardware_critical","hardware_warning","alarm_service","alarm_state","alarm_sample","alarm_historical"];
+      saveCsv(rows.map(row => {
+        const alarm = row.hardware_source;
+        return {...row, alarm_service:alarm?.service, alarm_state:alarm?.state,
+          alarm_sample:alarm?.ts, alarm_historical:alarm?.historical};
+      }), fields, filename);
+    }
+    function saveCsv(rows, fields, filename) {
+      const keys = fields || ["site","host","alias","status","mode","health","last_seen","active","pending","ignored","samples","ok_pct","last_problem"];
       function quote(value) {
         let text = String(value ?? "");
         if (/^[\s\u0000-\u001f]*[=+@-]/.test(text)) text = "'" + text;
@@ -1172,7 +2816,7 @@
       const lines = [keys.join(","), ...rows.map(r=>keys.map(k=>quote(r[k])).join(","))];
       const link = document.createElement("a");
       link.href = URL.createObjectURL(new Blob(["\ufeff"+lines.join("\r\n")],{type:"text/csv;charset=utf-8"}));
-      link.download = "hwmonitoring-inventory.csv";
+      link.download = filename || "hwmonitoring-inventory.csv";
       link.click();
       setTimeout(()=>URL.revokeObjectURL(link.href), 10000);
     }
@@ -1183,6 +2827,36 @@
         const health = x => x ? badge(x) : "—";
         openHostDialog(`<h2>Laporan · ${esc(site || "Semua site")}</h2>
           <small>${esc(new Date(data.generated).toLocaleString())} · ${data.total} host</small>
+          <details><summary>Excel · Layanan, SLA, kejadian dan matriks</summary>
+          <form id="scopeBook" class="row">
+            <label>Site<select id="bookSite" required>
+              <option value="">Pilih site</option>
+              ${data.sites.map(s=>`<option>${esc(s.site)}</option>`).join("")}
+            </select></label>
+            <label><span id="bookHostLabel">Host (opsional)</span><input id="bookHost" list="bookChoices" placeholder="Semua host di site"></label>
+            <datalist id="bookChoices"></datalist>
+            <label>Cakupan<select id="bookScope">
+              <option value="live_services">Status layanan terkini</option>
+              <option value="full">Workbook gabungan · 1 host · 24 jam</option>
+              <option value="group">Workbook gabungan · banyak host · 24 jam</option>
+              <option value="host_sla">SLA host · 24 jam</option>
+              <option value="service_sla">SLA layanan · 24 jam</option>
+              <option value="rrd_matrix">Matriks dan grafik · 24 jam</option>
+              <option value="alerts">Riwayat kejadian · 24 jam</option>
+            </select></label>
+            <fieldset id="groupBox" hidden><legend>Host di halaman ini</legend>
+              <div class="scroll" style="max-height:180px" id="groupChoices"></div>
+              <button type="button" id="findMetrics" disabled>Cari layanan bersama</button>
+              <label>Layanan bersama untuk grafik (opsional)<input id="groupMetric" list="commonMetrics" maxlength="256" placeholder="Pilih atau ketik nama persis"></label>
+              <datalist id="commonMetrics"></datalist><small id="metricStatus" role="status"></small>
+            </fieldset>
+            <fieldset id="matrixBox" hidden><legend id="matrixLegend">Pilih 2–8 layanan dengan satuan sama</legend>
+              <div class="scroll" style="max-height:180px" id="matrixChoices" aria-live="polite"></div>
+            </fieldset>
+            <button class="green" id="downloadScope">Unduh XLSX</button>
+          </form>
+          <small id="bookHint"></small>
+          <p>Waktu UTC · maksimal 10.000 baris. Saran host dari halaman ini. Matriks memerlukan satu host dari halaman ini.</p></details>
           <h3>Kondisi site</h3>
           <div class="scroll"><table><thead><tr><th>Site</th><th>Status</th><th>Aktif</th><th>OK</th><th>WARN</th><th>CRIT</th><th>UNKNOWN</th></tr></thead>
           <tbody>${data.sites.map(s=>`<tr><td>${esc(s.site)}</td><td>${health(s.health)}</td><td>${s.enabled}/${s.hosts}</td><td>${s.ok}</td><td>${s.warn}</td><td>${s.crit}</td><td>${s.unknown}</td></tr>`).join("")}</tbody></table></div>
@@ -1191,9 +2865,158 @@
           <tbody>${data.rows.map(r=>`<tr><td>${esc(r.site)} / ${esc(r.host)}</td><td>${r.health?health(r.health):esc(r.status)}</td><td>${esc(r.mode)}</td><td>${r.active}</td><td>${r.samples}</td><td>${r.ok_pct==null?"—":r.ok_pct+"%"}</td></tr>`).join("")}</tbody></table></div>
           <div class="row"><button id="reportPrev" ${page?"":"disabled"}>Sebelumnya</button><span>Halaman ${page+1}</span>
           <button id="reportNext" ${(page+1)*100>=data.total?"disabled":""}>Berikutnya</button>
-          <button class="green" id="exportCsv">Ekspor semua CSV</button></div>`);
+          <button id="exportPage">CSV halaman ini</button><button class="green" id="exportCsv">Ekspor semua CSV</button></div>`);
+        const picker = $("bookSite"), target = $("bookHost"), scope = $("bookScope");
+        picker.value = site || (data.sites.length === 1 ? data.sites[0].site : "");
+        const groupBox = $("groupBox"), groupChoices = $("groupChoices");
+        const choices = $("matrixChoices"), box = $("matrixBox");
+        let version = 0;
+        const find = $("findMetrics"), common = $("commonMetrics"), status = $("metricStatus");
+        const selectedHosts = () => Array.from(groupChoices.querySelectorAll("input:checked"),i=>i.value);
+        let lookup = 0;
+        function resetMetrics() {
+          lookup++;
+          common.replaceChildren();
+          $("groupMetric").value = "";
+          const count = selectedHosts().length;
+          find.disabled = count < 2 || count > 8;
+          status.textContent = find.disabled ? "Pilih 2–8 host untuk mencari layanan." : "";
+        }
+        groupChoices.onchange = resetMetrics;
+        find.onclick = async () => {
+          if (find.disabled) return;
+          const request = ++lookup;
+          const query = new URLSearchParams({site:picker.value,hosts:selectedHosts().join(",")});
+          find.disabled = true;
+          common.replaceChildren();
+          status.textContent = "Mencari layanan numerik…";
+          try {
+            const matches = await api("reports/metrics?" + query);
+            if (lookup !== request || !find.isConnected) return;
+            common.replaceChildren(...matches.map(m=>new Option(m.name+" ("+m.unit+")",m.name)));
+            status.textContent = matches.length ? matches.length+" layanan cocok. Pilih pada kolom grafik." :
+              "Tidak ada layanan bersama dengan satuan yang sama. Ekspor tanpa grafik tetap tersedia.";
+            if (matches.length) $("groupMetric").focus();
+          } catch(err) {
+            if (lookup === request) status.textContent = err.message;
+          } finally { if (lookup === request) find.disabled = false; }
+        };
+        async function listMetrics() {
+          const ticket = ++version;
+          const full = scope.value === "full";
+          groupBox.hidden = scope.value !== "group";
+          target.closest("label").hidden = !groupBox.hidden;
+          groupChoices.replaceChildren();
+          resetMetrics();
+          if (!groupBox.hidden) {
+            for (const row of data.rows.filter(r=>r.site===picker.value)) {
+              const input = document.createElement("input"), label = document.createElement("label");
+              input.type = "checkbox";
+              input.value = row.host;
+              label.append(input," " + row.host);
+              groupChoices.append(label);
+            }
+            if (!groupChoices.childElementCount) groupChoices.textContent = "Pilih site dengan host di halaman ini.";
+          }
+          box.hidden = !full && scope.value !== "rrd_matrix";
+          $("bookHostLabel").textContent = box.hidden ? "Host (opsional)" : "Host (wajib)";
+          target.placeholder = box.hidden ? "Semua host di site" : "Pilih satu host";
+          $("matrixLegend").textContent = (full ? "Grafik opsional · " : "") + "Pilih 2–8 layanan dengan satuan sama";
+          target.required = !box.hidden;
+          choices.replaceChildren();
+          if (box.hidden) return;
+          const row = data.rows.find(r=>r.site===picker.value && r.host===target.value.trim());
+          if (!row) { choices.textContent = "Pilih host dari halaman ini."; return; }
+          choices.textContent = "Memuat layanan…";
+          try {
+            const result = await api("hosts/" + row.id);
+            if (!box.isConnected || ticket !== version) return;
+            const metrics = result.services.filter(s=>s.decision==="active" && s.unit!=="state" && !s.name.includes("||"));
+            choices.replaceChildren();
+            for (const metric of metrics) {
+              const input = document.createElement("input"), label = document.createElement("label");
+              input.type = "checkbox";
+              input.value = metric.name;
+              input.dataset.unit = metric.unit;
+              label.append(input," " + metric.name + " (" + metric.unit + ")");
+              choices.append(label);
+            }
+            if (!metrics.length) choices.textContent = "Tidak ada layanan numerik aktif.";
+          } catch(err) { if (ticket === version) choices.textContent = err.message; }
+        }
+        target.oninput = () => { ++version; choices.replaceChildren(); };
+        target.onchange = listMetrics;
+        picker.onchange = () => {
+          target.value = "";
+          listMetrics();
+          $("bookChoices").replaceChildren(...data.rows.filter(r=>r.site===picker.value)
+            .map(r=>new Option(r.host,r.host)));
+        };
+        scope.onchange = () => {
+          $("hostError").textContent = "";
+          $("bookHint").textContent = scope.value === "group" ?
+            "Pilih 2–50 host dari satu site. Untuk grafik pilih 2–8 host dengan layanan numerik aktif bernama dan bersatuan sama. Maksimal 500 layanan dan 10.000 kejadian." :
+            scope.value === "full" ?
+            "Ringkasan, status, SLA host dan layanan, serta kejadian. Maksimal 500 layanan dan 10.000 kejadian. Biarkan pilihan grafik kosong untuk lima lembar." :
+            scope.value === "rrd_matrix" ?
+            "Rerata per 5 menit. Sel kosong menandakan tidak ada sampel." :
+            scope.value === "host_sla" ? "Maksimal 500 host. Hanya observasi host eksplisit, berlaku hingga 180 detik. DOWN dan UNREACHABLE mengurangi ketersediaan. Tanpa cakupan, persentase kosong." :
+            scope.value === "service_sla" ? "Maksimal 500 layanan aktif. Ketersediaan kosong bila cakupan nol." :
+            scope.value === "alerts" ?
+            "Semua kejadian termasuk discovery dan perubahan ACK. Catatan bebas tidak disertakan." :
+            "Layanan aktif pada host enabled. Status terakhir dipisahkan dari penanda STALE dan VANISHED.";
+          return listMetrics();
+        };
+        picker.onchange();
+        scope.onchange();
+        $("scopeBook").onsubmit = async e => {
+          e.preventDefault();
+          const button = $("downloadScope");
+          if (!picker.value || button.disabled) return;
+          const kind = scope.value;
+          const query = new URLSearchParams({site:picker.value,scope:kind==="group"?"full":kind});
+          if (kind === "group") {
+            const names = Array.from(groupChoices.querySelectorAll("input:checked"),i=>i.value);
+            const metric = $("groupMetric").value.trim();
+            if (names.length < 2 || names.length > (metric ? 8 : 50)) {
+              $("hostError").textContent = metric ? "Pilih 2–8 host untuk grafik." : "Pilih 2–50 host.";
+              return;
+            }
+            query.set("hosts",names.join(","));
+            if (metric) query.set("metric",metric);
+          } else if (target.value.trim()) query.set("host",target.value.trim());
+          const picked = Array.from(choices.querySelectorAll("input:checked"));
+          if (kind === "rrd_matrix" || (kind === "full" && picked.length)) {
+            if (picked.length < 2 || picked.length > 8 || new Set(picked.map(i=>i.dataset.unit)).size !== 1) {
+              $("hostError").textContent = "Pilih 2–8 layanan dengan satuan sama.";
+              return;
+            }
+            query.set("services",picked.map(i=>i.value).join("||"));
+          }
+          const controls = [button,picker,target,scope,box,groupBox];
+          controls.forEach(c=>c.disabled=true);
+          $("hostError").textContent = "";
+          try {
+            const blob = await api("reports/xlsx?" + query, null, true);
+            if (!button.isConnected || !$("modal").open) return;
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(blob);
+            link.download = "hwmonitoring-" + kind + ".xlsx";
+            link.click();
+            setTimeout(()=>URL.revokeObjectURL(link.href),10000);
+          } catch(err) {
+            if (button.isConnected) $("hostError").textContent =
+              kind === "group" && err.message === "API error 400" ? "Periksa pilihan host dan satuan layanan bersama." :
+              kind === "group" && err.message === "API error 404" ? "Host atau layanan numerik aktif tidak ditemukan di semua host pilihan." :
+              err.message === "API error 413" ? "Batas laporan terlampaui. Pilih satu host atau cakupan lain." :
+              err.message === "API error 404" ? "Tidak ada data untuk pilihan ini." : err.message;
+          } finally { controls.forEach(c=>c.disabled=false); }
+        };
         $("reportPrev").onclick=()=>reports(page-1,site);
         $("reportNext").onclick=()=>reports(page+1,site);
+        $("exportPage").onclick = () => saveCsv(data.rows.map(r => ({...r,generated:data.generated,page:page+1})),
+          ["generated","page","site","host","status","health","mode","active","pending","ignored","samples","ok_pct"],
+          "inventory-page-" + (page+1) + ".csv");
         $("exportCsv").onclick=async e=>{
           const button=e.currentTarget;
           button.disabled=true;
@@ -1223,7 +3046,7 @@
           ).join("") : "<p>Belum ada worker terdaftar.</p>"));
       } catch (e) { hostError(e); }
     }
-    async function cardbook(id, host) {
+    async function cardbook(id, host, back) {
       const path = "hosts/" + id + "/contacts";
       const roles = {pic:"PIC", it_ops:"IT Ops", supervisor:"Atasan"};
       const admin = document.body.dataset.role === "admin";
@@ -1232,7 +3055,8 @@
       try {
         const book = await api(path);
         if (!root.isConnected || !$("modal").open) return;
-        root.innerHTML = `<form autocomplete="off">
+        root.innerHTML = `<p>Revisi ${Number(book.revision)} · ${admin ? "Editor" : "Hanya baca"}</p>
+          <form autocomplete="off">
           ${Object.entries(roles).map(([key,label]) => `<fieldset ${admin ? "" : "disabled"}>
             <legend>${label}</legend>
             <label>Nama<input name="${key}_name" maxlength="120"></label>
@@ -1240,11 +3064,15 @@
             <label>Telegram chat ID<input name="${key}_telegram_chat_id" maxlength="20"></label>
             <label>WhatsApp<input name="${key}_whatsapp" type="tel" placeholder="+628…" maxlength="16"></label>
           </fieldset>`).join("")}
-          <small>Gunakan kode negara. Kosongkan kolom untuk menghapus kontak.</small>
+          ${admin ? "<small>Gunakan kode negara. Kosongkan kolom untuk menghapus kontak.</small>" : ""}
           ${admin ? '<button type="submit">Simpan kontak</button>' : ""}
-          <button type="button">Kembali</button></form>`;
+          <button type="button" id="backBook">Kembali</button>
+          <button type="button" hidden id="reloadBook">Muat ulang kontak</button></form>`;
         const form = root.querySelector("form");
-        form.querySelector('[type="button"]').onclick = () => discover(id);
+        $("backBook").onclick = back;
+        $("reloadBook").onclick = () => {
+          if (confirm("Buang isian lokal dan buka revisi terbaru?")) cardbook(id,host,back);
+        };
         const fields = ["name","email","whatsapp","telegram_chat_id"];
         for (const key of Object.keys(roles)) for (const field of fields)
           form.elements[key+"_"+field].value = book.contacts[key]?.[field] || "";
@@ -1264,31 +3092,129 @@
           save.disabled = true;
           try {
             await api(path, {revision:book.revision, contacts});
-            if (root.isConnected && $("modal").open) await discover(id);
+            if (root.isConnected && $("modal").open) await back();
           } catch (e) {
-            if (root.isConnected) $("hostError").textContent = e.message;
-            save.disabled = false;
+            if (!root.isConnected) return;
+            if (e.status === 409) {
+              $("hostError").textContent = "Kontak sudah diubah editor lain. Isian Anda belum disimpan.";
+              $("reloadBook").hidden = false;
+            } else {
+              $("hostError").textContent = e.status === 422 ? "Periksa format kontak dan kode negara." : e.message;
+              save.disabled = false;
+            }
           }
         };
       } catch (e) {
         root.textContent = e.message;
       }
     }
-    async function discover(id, edit = false) {
+    function assetTree(snapshot) {
+      if (!snapshot) return '<p class="muted">Belum ada laporan inventaris perangkat.</p>';
+      const d = snapshot.data;
+      const memory = d.memory_kib ? (d.memory_kib / 1048576).toFixed(2) + " GiB" : null;
+      const field = (key, value) => '<p><small>' + key + '</small><br>' + esc(value || "—") + '</p>';
+      return '<p>Inventaris diterima ' + new Date(snapshot.received_at).toLocaleString("id-ID") +
+        (snapshot.stale ? ' · <strong>STALE · lebih dari 48 jam</strong>' : "") + '</p>' +
+        '<details class="pad"><summary>Perangkat keras</summary>' +
+        field("Model", d.model) + field("CPU", d.cpu) + field("RAM", memory) + '</details>' +
+        '<details class="pad"><summary>Perangkat lunak</summary>' + field("Sistem operasi", d.os) +
+        (Array.isArray(d.packages) ?
+          '<input type="search" id="packageSearch" aria-label="Cari paket" placeholder="Nama atau versi paket">' +
+          '<p id="packagePage" aria-live="polite"></p><div id="packageList"></div>' +
+          '<button id="packagePrev">Sebelumnya</button> <button id="packageNext">Berikutnya</button>' :
+          '<p>Daftar paket tidak tersedia.</p>') + '</details>';
+    }
+    function bindPackages(items) {
+      const search = $("packageSearch");
+      if (!search) return;
+      let index = 0;
+      function render() {
+        const term = search.value.trim().toLowerCase();
+        const matches = items.filter(pair => pair.join(" ").toLowerCase().includes(term));
+        const end = Math.min(matches.length, index + 50);
+        $("packagePage").textContent = matches.length ?
+          (index + 1) + "–" + end + " dari " + matches.length + " paket" : "Tidak ada paket yang cocok";
+        $("packageList").innerHTML = matches.slice(index, end).map(([name,version]) =>
+          "<p><strong>" + esc(name) + "</strong> · " + esc(version) + "</p>").join("");
+        $("packagePrev").disabled = index === 0;
+        $("packageNext").disabled = end >= matches.length;
+      }
+      search.oninput = () => { index = 0; render(); };
+      $("packagePrev").onclick = () => { index -= 50; render(); };
+      $("packageNext").onclick = () => { index += 50; render(); };
+      render();
+    }
+    function inventoryTree(host, services, snapshot) {
+      const branches = [
+        ["Prosesor", /^(cpu|processor|info_cpu)/i],
+        ["Memori", /^(memory|ram|swap|health_ram|info_ram)/i],
+        ["Penyimpanan", /^(disk|storage|filesystem|health_storage)/i],
+        ["Sensor", /^(temperature|temp|fan|battery|health_battery)/i],
+        ["Jaringan", /^(ping|network|wifi|latency|info_network)/i],
+        ["Sistem dan aplikasi", /^(system|process|uptime|app[._-]|info_os|info_office|info_remote_support)/i],
+        ["Layanan lain", /.*/],
+      ].map(([name, pattern]) => ({name,pattern,items:[]}));
+      for (const service of services) {
+        const branch = branches.find(b => b.pattern.test(service.name));
+        branch.items.push(service);
+      }
+      const age = host.last_seen ? Date.now() - Date.parse(host.last_seen) : null;
+      const status = age == null ? "PENDING" : age > 180000 ? "STALE" : "ONLINE";
+      return '<details class="pad" id="inventoryTree"><summary>Inventaris · ' +
+        services.length + ' layanan · ' + status + '</summary>' +
+        assetTree(snapshot) + '<p class="muted">Layanan berikut dikelompokkan menurut nama metrik agen.</p>' +
+        branches.filter(b => b.items.length).map(b =>
+          '<details class="pad"><summary>' + b.name + ' · ' + b.items.length + '</summary>' +
+          b.items.map(item => '<p><strong>' + esc(item.name) + '</strong> · ' +
+            measurement(item) + ' · ' + esc(item.lifecycle) + '<br><small>' +
+            (item.seen ? new Date(item.seen).toLocaleString("id-ID") : "Belum ada laporan") +
+            '</small></p>').join("") + '</details>').join("") +
+        (services.length ? "" : "<p>Belum ada data layanan.</p>") + "</details>";
+    }
+    function discoveryDiff(before, after) {
+      if (!before) return "";
+      const old = new Map(before.map(s => [s.id,s]));
+      const changes = [];
+      const label = s => s.lifecycle + " · " + s.state + (s.misses === 1 ? " · 1 miss" : "");
+      for (const s of after) {
+        const prev = old.get(s.id);
+        old.delete(s.id);
+        if (!prev || label(prev) !== label(s))
+          changes.push(s.name + " · " + (prev ? label(prev) : "—") + " → " + label(s));
+      }
+      for (const s of old.values()) changes.push(s.name + " · tidak tercantum");
+      return '<details open id="scanDiff"><summary>Rescan · perubahan status (' + changes.length +
+        ')</summary>' + changes.map(x => "<div>" + esc(x) + "</div>").join("") + "</details>";
+    }
+    async function discover(id, edit = false, before = null, filter = "", search = "") {
       const path = "hosts/" + id;
       try {
-        const { host: h, services } = await api(path);
+        const { host: h, services, inventory, cmkagent } = await api(path);
+        const canDecide = document.body.dataset.role === "admin";
+        const pending = services.filter(s => s.decision === "new" && s.misses === 0);
         if (edit) return editHost(h);
         const active = h.status === "enabled";
         openHostDialog(`<small>Service discovery · ${esc(h.site)} · ${h.mode} · ${h.status}</small><h2>${esc(h.host)}</h2>
  ${["admin","operator"].includes(document.body.dataset.role) ? '<button id="bookOpen">Cardbook</button>' : ""}
  <p>Last report · ${h.last_seen ? new Date(h.last_seen).toLocaleString() : "Belum ada laporan"}</p>
- <div class="row"><button id="reloadHost">Refresh</button><button id="editHost">Edit host</button>${active && h.mode !== "push" ? '<button id="poll" class="green">Pull now</button>' : ""}</div>
- ${active ? '<details class="admin-only"><summary>Agent Bakery · Linux / Windows</summary><p>Unduh profil JSON tanpa token. Nama plugin dipisahkan koma.</p><form id="bake"><label>Interval push (detik)<input type="number" required min="5" max="120" id="bakeInterval" value="60"></label><label>Plugin lokal<input id="bakePlugins" placeholder="queue, orders"></label><button class="green">Unduh profil</button></form></details>' : ""}
+ ${discoveryDiff(before, services)}\n ${inventoryTree(h, services, inventory)}
+ <div class="row"><button id="reloadHost">Refresh</button><button id="editHost">Edit host</button><button id="configHistory" class="admin-only">Riwayat konfigurasi</button>${active && h.mode !== "push" ? '<button id="poll" class="green">Rescan</button>' : ""}</div>
+ ${active && canDecide && pending.length ?
+   '<button id="acceptAll" class="green">Accept All (' + pending.length + ')</button>' : ""}
+ ${cmkagent ? "<p>cmkagent-rust · Hanya local checks pilihan agen. Accept All mengaktifkan layanan baru yang terdeteksi. Layanan yang diabaikan tetap diabaikan.</p>" : ""}
+ ${active && !cmkagent ? '<details class="admin-only"><summary>Agent Bakery · Linux / Windows</summary><p>Unduh profil JSON tanpa token. Nama plugin dipisahkan koma.</p><form id="bake"><label>Interval push (detik)<input type="number" required min="5" max="120" id="bakeInterval" value="60"></label><label>Plugin lokal<input id="bakePlugins" placeholder="queue, orders"></label><button class="green">Unduh profil</button></form></details>' : ""}
  <p class="muted">${active ? "Service tambahan memerlukan persetujuan. Vanished berarti tidak muncul dalam dua laporan lengkap." : "Aktifkan host untuk mengelola service."}</p>
- <div class="scroll"><table><thead><tr><th>Service</th><th>Discovery</th><th>Last value</th><th>Action</th></tr></thead>
- <tbody id="inventory">${services.map((s, i) => `<tr><td>${esc(s.name)}</td><td>${s.lifecycle}</td><td>${measurement(s)}</td><td>${active && s.decision !== "active" && !s.misses ? '<button data-i="' + i + '" data-choice="active" class="chip active">Accept</button> ' : ""}${active && s.decision !== "ignored" ? '<button data-i="' + i + '" data-choice="ignored" class="chip">Ignore</button>' : ""}</td></tr>`).join("")}</tbody></table></div>${services.length ? "" : "<p>Menunggu laporan agen.</p>"}`);
-        if ($("bookOpen")) $("bookOpen").onclick = () => cardbook(id,h.host);
+ <div class="row" id="discoveryFilters" role="group" aria-label="Filter discovery">
+ ${[["","All"],["active","Monitored"],["new","New"],["ignored","Ignored"],["vanished","Vanished"]].map(([key,label]) =>
+   `<button type="button" data-life="${key}">${label} (${services.filter(s => !key || s.lifecycle === key).length})</button>`).join("")}
+ </div>
+ <div class="row"><label>Cari layanan <input type="search" id="discoveryQuery" placeholder="Nama layanan"></label>
+ <button type="button" id="clearDiscovery">Hapus filter</button><small id="discoveryCount" role="status"></small></div>
+ ${canDecide && active && pending.length ? '<small id="acceptScope"></small><details id="acceptReview"><summary>Daftar untuk Accept All</summary><ul></ul></details>' : ""}
+ <p id="discoveryEmpty" hidden>Tidak ada layanan yang cocok.</p>
+ <div class="scroll"><table><thead><tr><th>Service</th><th>Discovery</th><th>Last value</th><th>Status · waktu lokal</th><th>Action</th></tr></thead>
+ <tbody id="inventory">${services.map((s, i) => `<tr><td>${s.lifecycle === "active" ? `<button type="button" class="chip" data-history="${i}">${esc(s.name)}</button>` : esc(s.name)}</td><td>${esc(s.lifecycle)}</td><td>${measurement(s)}</td><td>${badge(s.state)} · ${s.seen ? esc(new Date(s.seen).toLocaleString()) : "—"}</td><td>${active && canDecide && s.decision !== "active" && !s.misses ? '<button data-i="' + i + '" data-choice="active" class="chip active">Accept</button> ' : ""}${active && canDecide && s.decision !== "ignored" ? '<button data-i="' + i + '" data-choice="ignored" class="chip">Ignore</button>' : ""}</td></tr>`).join("")}</tbody></table></div>${services.length ? "" : "<p>Menunggu laporan agen.</p>"}`);
+        if ($("bookOpen")) $("bookOpen").onclick = () => cardbook(id,h.site+" / "+h.host,() => discover(id,false,null,filter,search));
         if ($("bake")) $("bake").onsubmit = async e => {
           e.preventDefault();
           try {
@@ -1308,24 +3234,99 @@
             setTimeout(() => URL.revokeObjectURL(url), 10000);
           } catch (err) { hostError(err); }
         };
-        $("reloadHost").onclick = () => discover(id);
+        bindPackages(inventory?.data.packages);
+        $("reloadHost").onclick = () => discover(id, false, null, filter, search);
         $("editHost").onclick = () => editHost(h);
+        $("configHistory").onclick = async event => {
+          const trigger = event.currentTarget;
+          trigger.disabled = true;
+          try {
+            const revisions = await api(path + "/history");
+            if (!trigger.isConnected || !$("modal").open) return;
+            openHostDialog("<h2>Riwayat · " + esc(h.site) + " / " + esc(h.host) + "</h2>" +
+              "<p>Pemulihan membuat revisi baru. Data pengukuran, kontak dan keputusan discovery tetap.</p>" +
+              (revisions.map((r,i) => '<article class="pad"><strong>Revisi ' + Number(r.revision) +
+                '</strong> · ' + new Date(r.replaced_at).toLocaleString("id-ID") +
+                '<p>' + esc(r.alias || "—") + " · " + esc(r.mode) + " · " + esc(r.status) + '</p>' +
+                '<button data-restore="' + i + '">Tinjau pemulihan</button></article>').join("") ||
+                "<p>Belum ada revisi lama.</p>") + '<button id="backToHost">Kembali ke host</button>');
+            $("backToHost").onclick = () => discover(id);
+            for (const button of $("content").querySelectorAll("[data-restore]")) {
+              button.onclick = () => {
+                const r = revisions[Number(button.dataset.restore)];
+                editHost(h);
+                $("alias").value = r.alias;
+                $("mode").value = r.mode;
+                $("managedStatus").value = r.status;
+                $("hostForm").requestSubmit();
+              };
+            }
+          } catch (err) {
+            if (trigger.isConnected) { trigger.disabled = false; hostError(err); }
+          }
+        };
         const update = async (url, body, b) => {
           b.disabled = true;
           try {
             await api(url, body);
             await hosts();
-            if ($("modal").open && b.isConnected) await discover(id);
+            if ($("modal").open && b.isConnected) await discover(id, false, b.id === "poll" ? services : null, filter, search);
           } catch (e) {
             b.disabled = false;
             hostError(e);
           }
         };
+        if ($("acceptAll")) {
+          $("acceptAll").onclick = e => update(path + "/accept-all", {
+            revision: h.revision, ids: pending.map(s => s.id), seen: pending.map(s => s.seen),
+          }, e.currentTarget);
+        }
         if ($("poll"))
           $("poll").onclick = (e) => update(path + "/poll", {}, e.target);
-        $("inventory").onclick = (e) => {
+        const table = $("inventory");
+        const buttons = $("discoveryFilters").querySelectorAll("button");
+        const query = $("discoveryQuery");
+        query.value = search;
+        query.oninput = () => { search = query.value; applyFilter(filter); };
+        $("clearDiscovery").onclick = () => {
+          query.value = search = "";
+          applyFilter("");
+          query.focus();
+        };
+        function applyFilter(key) {
+          filter = key;
+          for (const b of buttons) {
+            b.setAttribute("aria-pressed", String(b.dataset.life === key));
+            b.classList.toggle("green", b.dataset.life === key);
+          }
+          let shown = 0, eligible = 0;
+          const review = $("acceptReview")?.querySelector("ul");
+          if (review) review.replaceChildren();
+          const term = search.trim().toLowerCase();
+          Array.from(table.rows).forEach((r,i) => {
+            const s = services[i];
+            r.hidden = (!!key && s.lifecycle !== key) || !s.name.toLowerCase().includes(term);
+            if (review && s.decision === "new" && s.misses === 0) {
+              const entry = document.createElement("li");
+              entry.textContent = s.name + (r.hidden ? " · di luar filter" : "");
+              review.append(entry);
+            }
+            if (r.hidden) return;
+            shown++;
+            if (s.decision === "new" && s.misses === 0) eligible++;
+          });
+          $("discoveryCount").textContent = shown + " dari " + services.length + " layanan";
+          $("discoveryEmpty").hidden = shown !== 0 || !services.length;
+          if ($("acceptScope")) $("acceptScope").textContent = "Accept All mencakup " + pending.length +
+            " layanan baru, termasuk " + (pending.length - eligible) + " di luar filter. Ignored dan Vanished tetap.";
+        }
+        for (const b of buttons) b.onclick = () => applyFilter(b.dataset.life);
+        applyFilter(filter);
+        table.onclick = (e) => {
           const b = e.target.closest("button");
           if (!b) return;
+          if (b.hasAttribute("data-history")) return detail(services[b.dataset.history].id,
+            () => discover(id, false, null, filter, search), false, table);
           const s = services[b.dataset.i];
           update(
             path + "/services/" + s.id,
@@ -1342,7 +3343,145 @@
         hostError(e);
       }
     }
+    let hostPageRows = [];
+    function pickedHosts() {
+      const ids = new Set(Array.from($("hostRows").querySelectorAll(".hostPick:checked"),
+        box => Number(box.closest("tr").dataset.i)));
+      return hostPageRows.filter(h => ids.has(h.id));
+    }
+    function syncGroup() {
+      const count = pickedHosts().length;
+      $("folderDraft").disabled = !count;
+      $("groupHost").disabled = !count;
+      $("groupHost").textContent = "Ubah status · " + count;
+    }
+    $("hostRows").onchange = syncGroup;
+    $("folderDraft").onclick = () => {
+      const selected = pickedHosts();
+      if (!selected.length || document.body.dataset.role !== "admin") return;
+      const site = selected[0].site;
+      if (selected.some(h => h.site !== site)) {
+        openHostDialog("<p>Pilih host dari satu site saja.</p>");
+        return;
+      }
+      const targets = selected.map(({id,revision}) => ({id,revision}));
+      openHostDialog(`<h2>Pratinjau folder · ${esc(site)}</h2>
+        <p>${targets.length} host dipilih. Simulasi ini tidak disimpan atau diterapkan.</p>
+        <form id="folderForm">
+          <label>Jalur folder <input id="folderPath" placeholder="Wilayah/Cabang" required maxlength="807"></label>
+          <p>Tulis pasangan nama=nilai, pisahkan dengan koma. Nilai pada tingkat lebih dalam menggantikan nilai induk.</p>
+          <div id="folderLayers"></div>
+          <button class="green" id="folderCheck">Periksa hasil</button>
+        </form><div id="folderResult" aria-live="polite"></div>`);
+      const form = $("folderForm"), fields = $("folderLayers"), output = $("folderResult");
+      const error = $("hostError"), path = $("folderPath");
+      let generation = 0;
+      const previous = new Map();
+      function renderPath() {
+        for (const row of fields.children) previous.set(row.dataset.key,
+          Array.from(row.querySelectorAll("input"), element => element.value));
+        fields.replaceChildren();
+        const parts = path.value.trim().split("/");
+        if (parts.length > 8 || parts.some(v => !/^[A-Za-z0-9_.-]{1,100}$/.test(v) || v === "." || v === "..")) {
+          error.textContent = "Masukkan 1–8 tingkat folder. Gunakan huruf, angka, titik, garis bawah atau tanda hubung.";
+          return;
+        }
+        let key = "";
+        for (const name of [...parts,""]) {
+          key = name ? key + "/" + name : "host";
+          const row = document.createElement("fieldset");
+          row.dataset.key = key;
+          row.dataset.name = name;
+          row.innerHTML = '<legend></legend><div class="row"><label>Tag <input maxlength="500" placeholder="jenis=server"></label>' +
+            '<label>Atribut <input maxlength="500" placeholder="zona=barat"></label></div>';
+          row.querySelector("legend").textContent = name ? key : "Nilai lokal untuk host terpilih";
+          row.querySelectorAll("input").forEach((input,i) => input.value = previous.get(key)?.[i] || "");
+          fields.append(row);
+        }
+      }
+      function pairs(raw) {
+        const result = Object.create(null);
+        if (!raw.trim()) return result;
+        for (const pair of raw.split(",")) {
+          const at = pair.indexOf("="), key = pair.slice(0,at).trim(), value = pair.slice(at+1).trim();
+          if (at < 1 || !/^[A-Za-z0-9_.-]{1,100}$/.test(key) || !value || key in result)
+            throw Error("Periksa pasangan nama=nilai dan hindari nama ganda.");
+          result[key] = value;
+        }
+        return result;
+      }
+      form.oninput = e => {
+        generation++;
+        output.replaceChildren();
+        error.textContent = "";
+        if (e.target === path) renderPath();
+      };
+      form.onsubmit = async e => {
+        e.preventDefault();
+        const ticket = ++generation;
+        error.textContent = "";
+        output.replaceChildren();
+        renderPath();
+        if (!fields.childElementCount) return;
+        try {
+          const folders = Array.from(fields.children, row => {
+            const [tags,attrs] = row.querySelectorAll("input");
+            return {name:row.dataset.name,tags:pairs(tags.value),attributes:pairs(attrs.value)};
+          });
+          const overrides = folders.pop();
+          const data = await api("folder-preview",{site,targets,folders,overrides});
+          if (generation !== ticket || !form.isConnected) return;
+          const rows = ["tags","attributes"].flatMap(kind =>
+            Object.entries(data.effective[kind]).map(([key,entry]) =>
+              "<tr><td>" + (kind==="tags"?"Tag":"Atribut") + "</td><td>" + esc(key) +
+              "</td><td>" + esc(entry.value) + "</td><td>" + esc(entry.source) + "</td></tr>"));
+          output.innerHTML = "<h3>" + esc(data.site + data.path) + "</h3><p>" +
+            data.hosts.map(h => esc(h.host) + " (r" + Number(h.revision) + ")").join(", ") + "</p>" +
+            (rows.length ? '<div class="scroll"><table><thead><tr><th>Jenis</th><th>Nama</th><th>Nilai</th><th>Sumber</th></tr></thead><tbody>' +
+            rows.join("") + "</tbody></table></div>" : "<p>Tanpa tag dan atribut.</p>");
+        } catch (ex) { if (ticket === generation) error.textContent = ex.message; }
+      };
+      path.focus();
+    };
+    $("groupHost").onclick = () => {
+      const selected = pickedHosts();
+      if (!selected.length) return;
+      openHostDialog('<h2>Perubahan status host</h2><label>Status tujuan ' +
+        '<select id="groupStatus"><option value="">Pilih status</option><option value="enabled">Enabled</option>' +
+        '<option value="paused">Paused</option><option value="archived">Archived</option></select></label>' +
+        '<p>Host dengan status yang sama dilewati. Konflik revisi membatalkan seluruh perubahan.</p>' +
+        '<div id="groupPreview"></div><button id="applyGroup" class="green" disabled>Terapkan</button>');
+      const select = $("groupStatus"), preview = $("groupPreview"), button = $("applyGroup");
+      const error = $("hostError");
+      let changes = [];
+      select.onchange = () => {
+        const status = select.value;
+        const targets = selected.filter(h => status && h.status !== status);
+        changes = targets.map(({id,site,host,alias,mode,revision}) =>
+          ({id,site,host,alias,mode,revision,status}));
+        preview.innerHTML = targets.map(h => "<p>" + esc(h.site) + " / " + esc(h.host) +
+          " · " + esc(h.status) + " → " + esc(status) + "</p>").join("") +
+          (targets.length && status !== "enabled" ? "<p>Pemantauan berhenti. Riwayat tetap tersimpan.</p>" : "");
+        button.textContent = "Terapkan · " + targets.length;
+        button.disabled = !targets.length;
+      };
+      button.onclick = async () => {
+        if (!changes.length || button.disabled) return;
+        select.disabled = button.disabled = true;
+        try {
+          const saved = await api("host-changes", changes);
+          if (preview.isConnected && $("modal").open) {
+            openHostDialog("<h2>Status diperbarui</h2><p>" + saved.length + " host berhasil diperbarui.</p>");
+          }
+          if (!$("hostView").hidden) await hosts();
+        } catch (err) {
+          error.textContent = err.message;
+          select.disabled = button.disabled = false;
+        }
+      };
+    };
     $("hostRows").onclick = (e) => {
+      if (e.target.closest(".hostPick")) return;
       const tr = e.target.closest("tr");
       if (tr) discover(tr.dataset.i, e.target.hasAttribute("data-edit"));
     };
@@ -1365,3 +3504,4 @@
     };
   </script>
 </html>
+

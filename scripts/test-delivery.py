@@ -2,6 +2,9 @@
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from http.client import HTTPConnection
 import json
+import io
+import zipfile
+import xml.etree.ElementTree as ET
 import os
 from pathlib import Path
 import secrets
@@ -63,6 +66,49 @@ def api(path, report=None):
         with_connection.close()
 
 
+def verify_xlsx(check, scheduled=False):
+    path = "scheduled" if scheduled else "xlsx"
+    if scheduled:
+        cases = [("days=1", 200), ("days=30", 404), ("seconds=300", 400), ("days=7", 400)]
+    else:
+        cases = [(f"days={day}", 200) for day in (1, 7, 30, 90, 180, 365, 730, 1460, 1825)]
+        cases += [(f"seconds={span}", 200) for span in (300, 900, 1800, 3600, 18000, 43200, 86400)]
+        cases += [("days=0", 400), ("seconds=1", 400), ("days=1&seconds=300", 400)]
+    for query, expected in cases:
+        daily = query in ("days=1", "seconds=86400")
+        conn = HTTPConnection("127.0.0.1", 18085, timeout=4)
+        try:
+            conn.request("GET", f"/api/checks/{check}/{path}?{query}",
+                         headers={"Authorization": "Bearer " + env["ADMIN_TOKEN"]})
+            res = conn.getresponse()
+            assert res.status == expected, res.status
+            if expected == 200:
+                assert "no-store" in res.getheader("Cache-Control", "")
+                assert res.getheader("Content-Disposition", "").startswith("attachment")
+                with zipfile.ZipFile(io.BytesIO(res.read())) as book:
+                    assert book.testzip() is None
+                    for name in book.namelist():
+                        if name.endswith((".xml", ".rels")):
+                            content = book.read(name)
+                            ET.fromstring(content)
+                            assert b"pic@example.invalid" not in content
+                            assert b"62811111111" not in content
+                    chart = ET.fromstring(book.read("xl/charts/chart1.xml"))
+                    assert len(chart.findall(".//{*}ser")) == 3
+                    manifest = ET.fromstring(book.read("xl/workbook.xml"))
+                    sheets = {node.attrib["name"]: node.attrib["sheetId"]
+                              for node in manifest.findall(".//{*}sheet")}
+                    assert "Data" in sheets and "Grafik" in sheets
+                    assert ("SLA 24 jam" in sheets) == daily
+                    graph = book.read(f"xl/worksheets/sheet{sheets['Grafik']}.xml")
+                    assert b"sample" in graph
+                    if daily:
+                        sla = book.read(f"xl/worksheets/sheet{sheets['SLA 24 jam']}.xml")
+                        assert len(ET.fromstring(sla).findall(".//{*}row")) == 25
+        finally:
+            conn.close()
+
+
 def wait(predicate):
     for _ in range(120):
         try:
@@ -120,6 +166,16 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Receiver
                         wait(lambda: api("delivery")["sent"] == 2)
                         assert api("delivery") == dict(channel="lab", sent=2, pending=0, failed=0)
                         sql(Path(__file__).with_name("test-policy.sql").read_text())
+                        sql(Path(__file__).with_name("test-retention.sql").read_text())
+                        check = sql("SELECT min(id) FROM checks WHERE host='sample'")
+                        verify_xlsx(check)
+                        sql(f"INSERT INTO report_schedule(check_id,days,daily_at) VALUES({int(check)},1,'08:00')")
+                        sql("UPDATE report_schedule SET due=now()")
+                        wait(lambda: sql("SELECT count(workbook) FROM report_schedule") == "1")
+                        verify_xlsx(check, scheduled=True)
+                        assert sql("SELECT due>now() AND failures=0 FROM report_schedule") == "t"
+                        sql("UPDATE report_schedule SET days=30")
+                        assert sql("SELECT count(workbook) FROM report_schedule") == "0"
                 finally:
                     proc.terminate()
         assert len(received) == 3 and received[0] == received[1]

@@ -248,3 +248,89 @@ CREATE OR REPLACE FUNCTION contact_message(job contact_queue) RETURNS text LANGU
      CASE WHEN count(*)>12 THEN ' | +' || (count(*)-12) || ' lainnya' ELSE '' END END
  FROM ranked
 $$;
+-- v2.5. Migrate each observation between tiers, preserving weighted statistics.
+CREATE TABLE IF NOT EXISTS sample_rollups(
+ check_id bigint NOT NULL REFERENCES checks,
+ unit text NOT NULL, state text NOT NULL,
+ resolution integer NOT NULL CHECK(resolution IN (300,3600,86400)),
+ bucket timestamptz NOT NULL,
+ observations bigint NOT NULL CHECK(observations>0),
+ total numeric NOT NULL, low double precision NOT NULL, high double precision NOT NULL,
+ PRIMARY KEY(check_id,resolution,bucket,unit,state));
+CREATE INDEX IF NOT EXISTS rollup_expiry ON sample_rollups(resolution,bucket);
+
+-- One bounded batch per source tier. DELETE RETURNING and the matching insert
+-- commit together. A failed batch leaves its input intact.
+CREATE OR REPLACE FUNCTION compact_samples() RETURNS void LANGUAGE plpgsql
+SET timezone='UTC' AS $$
+DECLARE
+ tier integer;
+ target integer;
+ cutoff timestamptz;
+BEGIN
+ WITH picked AS (
+   SELECT ctid FROM samples WHERE ts<now()-interval '24 hours'
+   LIMIT 25000 FOR UPDATE SKIP LOCKED
+ ), moved AS (
+   DELETE FROM samples s USING picked p WHERE s.ctid=p.ctid
+   RETURNING s.check_id,s.unit,coalesce(s.state,'UNRATED') AS state,s.ts,s.value
+ )
+ INSERT INTO sample_rollups AS r
+ SELECT check_id,unit,state,300,date_bin(interval '5 minutes',ts,timestamptz 'epoch'),
+        count(*),sum(value::numeric),min(value),max(value)
+ FROM moved GROUP BY 1,2,3,5
+ ON CONFLICT(check_id,resolution,bucket,unit,state) DO UPDATE SET
+ observations=r.observations+excluded.observations,total=r.total+excluded.total,
+ low=least(r.low,excluded.low),high=greatest(r.high,excluded.high);
+
+ FOREACH tier IN ARRAY ARRAY[300,3600] LOOP
+   target := CASE WHEN tier=300 THEN 3600 ELSE 86400 END;
+   cutoff := now() - CASE WHEN tier=300 THEN interval '30 days' ELSE interval '1 year' END;
+   WITH picked AS (
+     SELECT ctid FROM sample_rollups WHERE resolution=tier AND bucket<=cutoff-make_interval(secs=>tier)
+     ORDER BY bucket LIMIT 25000 FOR UPDATE SKIP LOCKED
+   ), moved AS (
+     DELETE FROM sample_rollups s USING picked p WHERE s.ctid=p.ctid RETURNING s.*
+   )
+   INSERT INTO sample_rollups AS r
+   SELECT check_id,unit,state,target,date_bin(make_interval(secs=>target),bucket,timestamptz 'epoch'),
+          sum(observations)::bigint,sum(total),min(low),max(high)
+   FROM moved GROUP BY 1,2,3,5
+   ON CONFLICT(check_id,resolution,bucket,unit,state) DO UPDATE SET
+   observations=r.observations+excluded.observations,total=r.total+excluded.total,
+   low=least(r.low,excluded.low),high=greatest(r.high,excluded.high);
+ END LOOP;
+
+ DELETE FROM sample_rollups WHERE ctid IN (
+   SELECT ctid FROM sample_rollups WHERE resolution=86400
+     AND bucket<=now()-interval '5 years'-interval '1 day'
+   ORDER BY bucket LIMIT 25000 FOR UPDATE SKIP LOCKED);
+END $$;
+
+-- v2.7. Keep one downloadable workbook per schedule. No automatic recipients.
+CREATE TABLE IF NOT EXISTS report_schedule(
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ check_id bigint NOT NULL REFERENCES checks ON DELETE CASCADE,
+ days integer NOT NULL CHECK(days IN (1,30,365,1825)),
+ zone text NOT NULL DEFAULT 'WIB' CHECK(zone IN ('WIB','WITA','WIT')),
+ daily_at time NOT NULL CHECK(daily_at<time '24:00'),
+ weekdays boolean NOT NULL DEFAULT false,
+ due timestamptz NOT NULL,
+ generation bigint NOT NULL DEFAULT 0,
+ failures integer NOT NULL DEFAULT 0,
+ generated_at timestamptz,
+ workbook bytea,
+ UNIQUE(check_id,days));
+CREATE INDEX IF NOT EXISTS report_due ON report_schedule(due,id);
+CREATE OR REPLACE FUNCTION reset_report() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ NEW.due := contact_slot(now(),NEW.zone,NEW.daily_at,NEW.weekdays);
+ NEW.generation := coalesce(OLD.generation,0)+1;
+ NEW.failures := 0;
+ NEW.generated_at := NULL;
+ NEW.workbook := NULL;
+ RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS reset_schedule ON report_schedule;
+CREATE TRIGGER reset_schedule BEFORE INSERT OR UPDATE OF check_id,days,zone,daily_at,weekdays
+ ON report_schedule FOR EACH ROW EXECUTE FUNCTION reset_report();

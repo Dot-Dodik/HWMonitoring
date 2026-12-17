@@ -3,6 +3,12 @@
 set -eu
 cat <<'SQL'
 BEGIN;
+CREATE TEMP TABLE service_maintenance(check_id bigint, starts timestamptz, ends timestamptz);
+INSERT INTO service_maintenance VALUES
+ (1,now()-interval '25 hours',now()-interval '23 hours 59 minutes'),
+ (1,now()-interval '580 seconds',now()-interval '400 seconds'),
+ (1,now()-interval '540 seconds',now()-interval '420 seconds'),
+ (2,now()-interval '1 hour',now()+interval '1 hour');
 CREATE TEMP TABLE checks(id bigint, unit text);
 CREATE TEMP TABLE samples(check_id bigint, ts timestamptz, state text, value float, unit text);
 CREATE TEMP TABLE events(id bigint, check_id bigint);
@@ -24,6 +30,8 @@ DO $$
 DECLARE s jsonb := pg_temp.detail(1)->'sla';
 BEGIN
  IF NOT (s @> '{"up_seconds":200,"down_seconds":180,"unknown_seconds":86020}')
+    OR NOT (s @> '{"maintenance_seconds":240,"maintenance_down_seconds":180,"outside_measured_seconds":140,"outside_availability_pct":100}')
+    OR NOT ((pg_temp.detail(2)->'sla') @> '{"maintenance_seconds":3600,"outside_availability_pct":null}')
     OR abs((s->>'availability_pct')::numeric - 52.631579)>0.00001
     OR (pg_temp.detail(2)->'sla') IS DISTINCT FROM
        ((pg_temp.detail(2)->'sla') || '{"coverage_pct":0,"availability_pct":null}'::jsonb)

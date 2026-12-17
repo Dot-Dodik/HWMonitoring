@@ -12,6 +12,7 @@ WITH accepted AS (
  FROM accepted CROSS JOIN unnest($3::text[],$4::float8[],$5::text[],$9::text[]) AS src(s,v,st,u)
  ON CONFLICT(site,host,service) DO UPDATE SET
  value=excluded.value,unit=excluded.unit,seen=now(),misses=0,
+ agent_output=NULL,agent_perfdata=NULL,
  (state,changed,ack)=(
    SELECT next_state,
      CASE WHEN checks.state<>next_state THEN now() ELSE checks.changed END,

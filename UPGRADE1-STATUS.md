@@ -1,0 +1,195 @@
+# Upgrade 1 · Catatan serah terima v3.0–v10.0
+
+Cabang [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) masih kandidat. Checkmk Ultimate menjadi acuan fitur. Target jangka panjang adalah 10.000 host pada satu server. Seluruh pengujian dilakukan di lab tanpa perubahan ke OMV produksi. Jangan menjalankan benchmark di sana.
+
+## Akses awal dan tampilan · 16 Desember 2026
+
+- [Panduan aktivasi](README.md#login-pertama-di-lab) dan [PRD](PRD.md). Akun lokal tetap `hwadmin`, migrasi 23. Kunci pemilik diperlukan untuk membuat kata sandi pertama. Token dan LDAP tetap jalur terpisah. ADMIN_TOKEN tidak otomatis dicabut. Belum ada reset kata sandi mandiri.
+- Login lokal membuka All Hosts. Tampilan mengikuti foto referensi melalui navigasi kiri, breadcrumb, tabel rapat dan sel berwarna. Last report menampilkan ONLINE, STALE atau PENDING sesuai kesegaran data. Kesetaraan visual penuh dengan halaman login dan seluruh menu belum diverifikasi.
+- [Build backend](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49717588388) lulus. [CI integrasi](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49718185504) untuk [41f10eb9f2](https://github.com/Dot-Dodik/HWMonitoring/commit/41f10eb9f249ff9ddf5f6cec3db5087815959789c73b21780992c51a44fe74ce) menambahkan pemeriksaan aktivasi, penolakan aktivasi ulang, logout, migrasi lama dan login setelah restore. Periksa hasil aktual pada run dan HEAD terbaru. Bukti yang dicari adalah `PASS hwadmin first-use` dan `PASS candidate recovery: eight table checksums`.
+- Batas lab tetap berlaku. Uji 24 jam, pemulihan seluruh mesin dan pemeriksaan visual langsung masih terbuka.
+
+## v8 · Rentang grafik dan Excel · 16 Desember 2026
+
+Paket cabang kandidat masih 3.0.0. v8–v10 adalah tahap roadmap. Lihat [PRD](PRD.md) untuk persyaratan, kontrak API dan kriteria penerimaan.
+
+- Pada [af29773144](https://github.com/Dot-Dodik/HWMonitoring/commit/af29773144f48c562e85764fce1459f0a44b4a4e0e1bba1a5a8962aebce3ecf5), [Rust and Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49715276600), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49715276644) dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49715276665) lulus. [Log uji](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49715276600/job/153145382104) mencakup pintasan ekspor kontekstual, 15 rentang grafik, validasi durasi dan workbook.
+- Pilih salah satu dari `seconds` atau `days` untuk grafik dan unduhan langsung. Empat belas rentang AddOn serta opsi lama 1.825 hari tersedia. Jadwal tetap 1, 30, 365 dan 1.825 hari.
+- Berikutnya validasi tujuh cakupan laporan dan loss/latency multi-target dengan fixture sintetis. [Benchmark singkat](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49715276600/job/153145381597) lulus. Uji kontinu 24 jam dan rollback lengkap masih terbuka.
+
+## Sebelum uji fisik · 16 Desember 2026
+
+**Status kandidat masih di lab.** Ketiga workflow GitHub Actions pada SHA yang sama harus lulus. Periksa langkah uji NOC, XLSX, eskalasi dan pemulihan di Rust and Compose. Keterbatasan yang masih terbuka ada di matriks di bawah. Angka 10.000 host dalam pengujian SQL dan putaran singkat tidak membuktikan kapasitas berkelanjutan.
+
+### v8 · NOC, eskalasi dan laporan
+
+- NOC merangkum seluruh host dengan layanan aktif dalam site pilihan, termasuk host di luar halaman dan pencarian. Kelas berasal dari token nama yang dipisah titik, garis bawah atau tanda hubung. Contohnya `router-01`, `srv01`, `PDA-03` dan `PC-02`. INFRA diprioritaskan bila dua pola cocok. Nama yang belum dikenali menjadi UNCLASSIFIED. Verifikasi klasifikasi sebelum menggunakan ringkasan.
+- Endpoint yang terlambat melapor tidak menaikkan hitungan kritis jaringan. Ketika layanan perangkat keras UNKNOWN dan datanya lebih tua dari 180 detik, NOC memakai sampel OK, WARN atau CRIT terakhir dalam 24 jam untuk Battery, Health_Battery, Health_Storage dan Storage_Health. Ini tidak menyimpulkan bahwa host mati. [Uji SQL](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49675206504/job/153009642231) dan [uji tampilan](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49675141217/job/153009419299) lulus.
+- Tema terang dan kontras tinggi saling bergantian. Detail layanan menyediakan XLSX harian dengan lembar SLA per jam. Ketersediaan kosong bila cakupan nol. Durasi dan cakupan berasal dari kueri SLA yang sama dengan dashboard, dihitung pada waktu permintaan ekspor.
+- Uji kebijakan PIC, IT Ops dan supervisor memakai alamat sintetis di transaksi yang dibatalkan. Tidak ada koneksi SMTP, Telegram atau WhatsApp dari skenario ini.
+
+### v9 · Uji ketahanan berkelanjutan
+
+Gunakan satu lab Linux x86_64 terisolasi, tanpa layanan produksi, sebagai pengguna biasa. Siapkan Git dengan riwayat lengkap cabang PR, toolchain Rust 1.88.0 dan dependensi Cargo lokal, Python 3.11+, PostgreSQL 16 beserta utilitas klien dan server di PATH. Siapkan ruang untuk 21,6 juta sampel, WAL, indeks dan dump. Hindari suspend, pembaruan otomatis dan dua benchmark bersamaan. Jangan memakai berkas konfigurasi atau cadangan produksi.
+
+Dari root checkout bersih, simpan bukti per percobaan di direktori baru. Perintah ini tidak menyalakan stack Compose atau mengirim data ke luar lab.
+
+```bash
+set -euo pipefail
+test "$(git branch --show-current)" = native-stabilization-v30
+test -z "$(git status --porcelain)"
+test "$(id -u)" -ne 0
+export PATH="/usr/lib/postgresql/16/bin:$PATH"
+export CARGO_TARGET_DIR="$PWD/target"
+for tool in initdb pg_ctl pg_dump pg_restore psql python3 cargo; do command -v "$tool"; done
+mkdir -p target
+proof=$(mktemp -d "$PWD/target/evidence.XXXXXXXX")
+echo "$proof"
+git rev-parse HEAD > "$proof/commit.txt"
+cargo +1.88.0 test --offline --locked --lib --bin agent --bin server
+cargo +1.88.0 build --offline --locked --release --bin server --bin agent
+sha256sum target/release/{server,agent} > "$proof/build.sha256"
+python3 tests/endurance-evidence.py
+python3 scripts/test-upgrade.py | tee "$proof/recovery.log"
+python3 scripts/benchmark.py | tee "$proof/benchmark.log"
+python3 scripts/endurance.py smoke > "$proof/smoke.jsonl"
+python3 scripts/endurance.py 24h > "$proof/endurance.jsonl"
+sha256sum -c "$proof/build.sha256"
+test "$(git rev-parse HEAD)" = "$(cat "$proof/commit.txt")"
+python3 scripts/verify-endurance.py "$proof/endurance.jsonl" target/release/server | tee "$proof/result.json"
+```
+
+Mulai 17 Desember 2026, jalankan penghasil dan pemeriksa bukti dari revisi yang sama. Setiap baris memakai run_id yang sama. Setiap putaran harus mencatat verified_samples sebesar nomor putaran × 30.000, hingga 21.600.000 pada penutupan. Penghasil memeriksa sampel setiap putaran sebelum mencatat hasil. Pemeriksaan dengan binary menolak bukti lama tanpa identitas sesi atau jumlah sampel. Log lama masih bisa dibaca tanpa binary untuk analisis historis. Jangan menambahkan kolom secara manual atau menyambung log. Identitas sesi membantu mendeteksi pencampuran log, tanpa menjamin keaslian isi.
+
+Acara akhir harus menunjukkan 720 putaran, 7.200.000 laporan dan sedikitnya 86.400 detik. Pastikan `binary_checked` bernilai true. Pemeriksa memeriksa hash binary server, kontinuitas waktu, latensi, sisa disk dan puncak RSS proses server. RSS tidak mencakup PostgreSQL atau sistem operasi. Mode 24h memakai tiga metrik per host dengan pengiriman bertahap, bukan 10.000 koneksi serentak. Jangan menyambung dua log. Jika percobaan gagal, simpan bukti, perbaiki penyebabnya dan ulangi dari awal.
+
+### v10 · Instalasi dan pemulihan kandidat
+
+`scripts/test-upgrade.py` menjalankan server dari build lokal dengan basis data sementara dan port loopback dinamis. Uji pemulihan membaca dump buatan lab ke database baru, membandingkan delapan tabel termasuk local_admin, menghapus sesi lama khusus di salinan sebelum startup, menguji login ulang, memeriksa penanda khusus salinan dan 1.515 layanan melalui API, lalu memastikan sumber tidak berubah. Cari `PASS candidate recovery`. Pemulihan dump versi lama diuji terpisah. Ini belum membuktikan pemulihan seluruh mesin, konfigurasi rahasia atau volume Compose.
+
+Hentikan evaluasi bila ada CI gagal, checksum berbeda, alarm keliru, laporan hilang, atau bukti ketahanan belum lengkap. Sebelum beralih ke uji fisik, tinjau ukuran basis data, latensi serta penggunaan memori terhadap kapasitas mesin tujuan. Mesin produksi dan agen aktif tetap di luar cakupan.
+
+## Progres v3.3–3.6
+
+[CI validasi v3.3–3.5](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49545966252) lulus untuk All Hosts, pencarian dan jumlah layanan per status, filter layanan per host, navigasi kembali dan grafik historis. Endpoint GET /api/checks/{id}/series?days=30 berbagi kueri agregasi dengan XLSX. Rentang yang tersedia 1, 30, 365 dan 1825 hari. Panel All Hosts menampilkan kesegaran laporan, bukan status ping.
+
+## Inventaris v3.6
+
+Skema 19 menambahkan tabel host_inventory setelah migrasi 18. Satu snapshot terbaru disimpan per ID host. Protokol metrik v1 dan v2 tetap. Validasi di lab menggunakan scripts/test-upgrade.py dengan PostgreSQL sementara, termasuk pergantian snapshot dan status kedaluwarsa.
+
+- Untuk pengujian di Ubuntu atau Debian/OMV, gunakan agen Linux native pada mesin lab dengan SITE, MONITOR_HOST, SERVER_ADDR dan AGENT_TOKEN yang sudah disetel. Aktifkan hanya bila diinginkan dengan `HW_INVENTORY=1 agent --once`. Secara default tidak ada pengiriman inventaris.
+- Agen push/hybrid mengirim setelah laporan metrik berhasil, lalu setiap 24 jam selama proses hidup. Kegagalan inventaris dicoba lagi setelah satu jam dan tidak menggagalkan laporan metrik. Periksa hasil inventaris di UI secara terpisah. Agen dalam kontainer hanya melihat lingkungan yang tersedia di kontainer.
+- POST /api/inventory menerima host push/hybrid yang aktif. Model, CPU, RAM dalam KiB, OS dan daftar pasangan nama/versi paket bersifat opsional. Sumber paket adalah status dpkg. Jika lebih dari 4.096 paket atau laporan melampaui 256 KiB, daftar paket dihilangkan. Data yang hilang berbeda dari daftar kosong. Paket mungkin sensitif, gunakan hanya pada jaringan lab tepercaya. Token agen masih dibagi dan belum mengikat identitas per perangkat.
+- Setup → Host dan discovery → Discovery → Inventaris. Waktu penerimaan inventaris memiliki indikator STALE setelah 48 jam, terpisah dari laporan metrik. Kelompok layanan tetap tersedia meski inventaris kosong. Daftar paket bisa dicari dan dibagi per 50 baris. Pengumpulan otomatis Windows, Android dan pull-only belum tersedia.
+
+## Tampilan tersimpan dan laporan v3.7
+
+Customize → Tampilan tersimpan menyimpan hingga 30 kombinasi site, status, pencarian dan mode Services/NOC pada browser yang sama. Nama akun LDAP atau peran token menentukan ruang penyimpanan lokal. Pengguna dengan peran token sama di profil browser yang sama berbagi filter. Tidak ada token yang disimpan. Hapus filter dari dialog bila memakai mesin bersama.
+
+CSV halaman memuat hanya baris hasil terakhir yang tampil, maksimal 50 baris. Laporan site dan ekspor seluruh inventaris tetap terpisah. Belum ada sinkronisasi lintas browser atau pembatasan site per pengguna. Uji hak akses Viewer, Operator dan Admin sebelum menambah cakupan laporan. Periksa CI terbaru sebelum melanjutkan.
+
+## Aksi massal v3.8
+
+Skema 20 menambahkan src/bulk.sql. Uji migrasi di lab setelah skema 19. Jangan menggabungkan cabang atau menerapkan perubahan ke produksi.
+
+- Operator atau Admin memilih maksimal 50 layanan pada halaman aktif, menentukan aksi dan alasan, meninjau daftar lalu mengonfirmasi. Pilihan tidak mencakup seluruh halaman hasil. Viewer tidak boleh melakukan aksi.
+- ACK melewati layanan OK atau yang sudah diakui. Downtime dimulai sekarang atau pada waktu lokal pilihan sampai setahun ke depan, selama 1 menit sampai 7 hari. Satu layanan hanya dapat memiliki satu jadwal aktif atau mendatang. Batalkan jadwal sebelum menggantinya.
+- Downtime menahan pembuatan notifikasi baru selama interval. Tidak ada pengiriman ulang otomatis saat interval berakhir. Antrean yang sudah ada, evaluasi status, histori dan SLA tetap berjalan. Jadwal tidak berlaku untuk seluruh host secara otomatis.
+- POST /api/bulk menerapkan perubahan dengan pemeriksaan versi per layanan. Setiap hasil menyebut ID layanan dan status tindakan. Kunci permintaan yang sama per pelaku dengan muatan identik mengembalikan hasil lama. Konflik isi ditolak. Gunakan tombol yang sama untuk mencoba kembali jika koneksi terputus.
+- Admin dapat membuka Setup → Riwayat aksi massal untuk melihat 100 aksi terakhir. Tabel bulk_actions menyimpan muatan dan hasil. Jangan menaruh informasi rahasia dalam alasan. Retensi audit dan kebijakan pembersihan kunci permintaan masih perlu ditentukan.
+
+## Optimasi v3.9
+
+Kueri dashboard hanya membawa kolom filter sebelum paginasi dan memuat detail untuk maksimal 50 baris. Uji regresi meliputi halaman kedua, site kosong, pencarian tanpa membedakan kapitalisasi, filter ACK dan data downtime. Periksa job isolated-benchmark untuk angka aktual. Perbandingan antar-runner hanya indikatif.
+
+Pengaturan MAX_PENDING_PUSH membatasi permintaan ingest dan replay yang sedang diproses per proses server (1–1.024, bawaan 64). DB_WRITERS tetap mengatur jumlah koneksi penulis. Jika semua slot sibuk, klien menerima HTTP 429 dan harus mengulang dengan jeda. Ini bukan antrean persisten. Tanpa buffer di sisi agen, laporan yang ditolak bisa hilang. Slot dipertahankan sampai operasi tulis selesai sekalipun koneksi HTTP terputus.
+
+Server memakai ulang prepared statement untuk dashboard dan NOC per koneksi. Hasil kueri tetap dibaca langsung sehingga perubahan status dan ACK terlihat pada permintaan berikutnya. Tidak ada klaim percepatan dari cache. Perlu uji A/B pada perangkat yang sama sebelum mengubah strategi kueri.
+
+## v4.0 · Validasi operator di lab
+
+Bukti pada 16 Desember 2026 WIB, commit [79ffaaf](https://github.com/Dot-Dodik/HWMonitoring/commit/79ffaafedbeedf92cbeef758b16a38c433ff96d67b70c0061889c2f7a304f5cf), [Rust and Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49609642416). Nomor tahap roadmap tidak mengubah versi paket atau menyatakan siap produksi.
+
+| Pengujian | Hasil pada runner tersebut |
+|---|---|
+| API Operator, 1.000 host dan 25.000 layanan | 20 halaman, 100 CRIT, grafik, ACK dan pemulihan menjadi 99 CRIT lulus. |
+| Dashboard bersamaan dengan 8 pengirim | 10 pembacaan, p95 108,95 ms. Sampel singkat, belum menjadi jaminan latensi. |
+| Penulisan terkunci selama 1,5 detik pada PostgreSQL sementara | 8 dari 16 permintaan diterima dan 8 menerima HTTP 429. Seluruh pengulangan eksplisit berhasil. Waktu sejak kunci dilepas sampai selesai 14,46 ms. Tambahan tepat 400 sampel. |
+| Sumber daya skenario API | Puncak memori proses server Rust 8.892 KiB, pertumbuhan database 20.529.152 byte. Angka tidak termasuk seluruh RAM mesin, WAL atau laju I/O. |
+| DOM dengan Compose sementara | 1.000 host dengan 3 layanan inti per host, 20 halaman unik, CRIT → grafik → kembali ke filter halaman 20. Waktu tunggu halaman maksimum 51,3 ms termasuk polling tes. Bukan pengukuran rendering perangkat fisik. |
+| Uji singkat terpisah | 3 putaran × 10.000 laporan dengan 16 klien. Satu kueri 200.000 layanan memerlukan 349 ms, lebih lambat dari satu pengamatan lama 228 ms. Tidak mengisolasi efek runner. |
+
+Untuk mereproduksi jalur API, gunakan lingkungan lab terisolasi dan jalankan scripts/benchmark.py setelah build server release. Uji DOM armada hanya aktif pada job Compose GitHub Actions dengan TEST_PULL=1. Belum ada bukti uji ketahanan 10.000 host selama 24 jam, pengukuran CPU dan I/O jangka panjang, maupun tinjauan visual oleh operator.
+
+## v5.0 · Setup dan agen
+
+16 Desember 2026. Admin dapat meninjau selisih konfigurasi sebelum menyimpan. Kembali mempertahankan draf dan Batalkan membuangnya. Draf masih ada di browser. Di daftar host, pilih maksimal 50 host lalu tinjau perubahan status. Server mengunci baris berdasarkan urutan ID dan memeriksa identitas serta revisi seluruh kelompok. Bila satu revisi sudah berubah, muat ulang daftar dan tinjau ulang kelompok. Tidak ada sebagian perubahan yang disimpan.
+
+Migrasi 21 menyimpan hingga 20 revisi sebelumnya per host. Buka riwayat di panel discovery, pilih revisi, periksa alias, mode dan status, lalu konfirmasi. Pemulihan membuat revisi baru. Riwayat ini tidak memulihkan metrik, kontak, keputusan discovery atau database yang hilang. Discovery menolak keputusan yang sama dan data yang sudah berubah.
+
+| Agen | Pengumpulan di kode Rust | Cakupan validasi |
+| --- | --- | --- |
+| Linux | CPU, memori, disk, uptime, inode, tekanan sumber daya dan unit systemd jika tersedia | Parser dan pemilihan unit, integrasi Compose di lab |
+| Windows | CPU, memori, drive sistem, uptime dan baterai jika tersedia | Perhitungan persentase dan pengambilan sampel native pada runner Windows |
+
+Kedua agen memakai jalur push, pull atau hybrid yang sama. Profil JSON versi 1 dari server berisi identitas, mode, interval, nama plugin dan revisi. Saat startup, `AGENT_PROFILE` menunjuk ke file JSON lokal. Modul `plugins::init` memeriksa semua konflik dengan SITE, MONITOR_HOST, AGENT_MODE, AGENT_PROTOCOL dan INTERVAL sebelum menerapkan nilai. Profil yang memilih plugin memerlukan `PLUGIN_DIR`. Tidak ada pengiriman atau pemasangan otomatis.
+
+`scripts/test-upgrade.py` menyimulasikan tiga kelompok pada loopback. Profil kelompok pertama diperiksa, konflik pada kelompok kedua menghentikan proses, dan konfigurasi awal kelompok pertama dipulihkan dengan pemeriksaan revisi. Kelompok ketiga harus tetap utuh. Tidak ada distribusi ke perangkat.
+
+Gunakan `agent --check-profile fixture node-4 2 < profile.json` di shell Linux atau cmd.exe Windows untuk memeriksa profil sintetis. Argumen terakhir adalah revisi yang diharapkan. Pemeriksaan membaca maksimum 4 KiB ditambah satu byte untuk mendeteksi kelebihan ukuran. Proses keluar sebelum inisialisasi plugin, pengumpulan metrik dan koneksi jaringan. Pemeriksaan tidak mengubah konfigurasi maupun memastikan plugin terpasang.
+
+[CI migrasi dan discovery](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49663516947) lulus pada 756fa0b66c. [Pengujian dashboard](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49663716119) lulus termasuk pemulihan dan pembatasan peran. [Simulasi profil](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49663939190/job/152969764050) berhasil menghentikan kelompok kedua dan memulihkan kelompok pertama. Periksa CI HEAD untuk batas 4096 byte dan perubahan startup agen.
+
+[Linux](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49668546448) dan [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49668546417) lulus uji startup profil lokal dalam proses anak terpisah untuk push, pull dan hybrid. Konflik interval dan direktori plugin yang belum ditetapkan ditolak sebelum konfigurasi diterapkan. Tidak ada agen produksi yang digunakan.
+
+## v6 · Penjadwal Rust
+
+16 Desember 2026. Worker mengambil maksimal 16 host per kueri PostgreSQL dan mengisi kembali slot saat tersisa 16 tugas atau kurang. Batas serentak tetap 32 per worker, termasuk semaphore yang dipakai polling manual. [Uji Rust](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49668891463) menahan satu host lambat dan memeriksa pengisian ulang beserta jumlah hasil sukses dan gagal. Jika kelompok terakhir tidak penuh, worker menyelesaikan tugas yang tersisa dahulu. Ukuran kelompok lebih kecil berpotensi meningkatkan jumlah kueri. Dampaknya terhadap throughput perlu diukur.
+
+Skenario SQL pada `scripts/test-upgrade.py` menyiapkan tabel sementara berisi 10.000 kandidat, lalu menguji dua pengambilan berurutan, masing-masing 16 host, dengan status dan mode berbeda. Kesalahan pembatas fungsi SQL pada uji awal diperbaiki di 8533081e49. Ini belum mengukur 10.000 host aktif, persaingan beberapa worker, atau ketahanan 24 jam.
+
+## v7 · Histori SLA
+
+Detail layanan menampilkan 24 interval satu jam terakhir dengan urutan terbaru dahulu dan waktu lokal browser. API menambahkan `sla.hours` berurutan dari yang terlama. Setiap interval mengikuti waktu permintaan. Durasi OK dan WARN, CRIT, serta waktu tanpa data ditampilkan terpisah. Perhitungan mengabaikan replay tanpa status dan memotong sampel setelah 180 detik. Cakupan nol menghasilkan ketersediaan null. Uji SQL memakai jam transaksi tetap untuk memeriksa pemotongan batas, gangguan lintas jam, jeda dan jumlah harian. Rentang SLA lebih panjang dari data mentah masih memerlukan desain retensi.
+
+## v8 · Integrasi AddOn
+
+NOC → Wallboard menyembunyikan navigasi dan mempertahankan site, filter, halaman, waktu pembaruan dan kontrol halaman. Keluar lewat tombol atau Esc ketika dialog tertutup. Pembaruan tetap mengikuti interval dashboard 15 detik. Mode ini hanya mengubah tampilan dan mempertahankan izin akun. Uji DOM mencakup 24 baris SLA serta fokus, refresh dan keluar dari Wallboard.
+
+Periksa tiga workflow di HEAD untuk hasil akhir. Lanjutkan perbandingan matriks AddOn dan kumpulkan bukti beban serta pemulihan. Kesetaraan penuh, benchmark v9 dan pemulihan v10 belum terbukti.
+
+## Navigasi v3.2
+
+Perubahan hanya di cabang pengembangan. Jangan merge, deploy atau mengakses Checkmk Raw produksi pada port 8081. Versi paket masih kandidat 3.0.0. Nomor v3.2 menandai tahap roadmap.
+
+| Menu | Perilaku yang harus diuji |
+|---|---|
+| Monitor | Semua layanan dan Masalah membersihkan filter teks sambil mempertahankan site. NOC, notifikasi dan laporan mengarah ke fungsi yang sudah ada. |
+| Setup | Host, discovery dan poll workers dapat dilihat sesuai izin. Tambah host dan audit hanya muncul untuk Admin. |
+| Customize | Ubah kontras dan panel ringkasan untuk sesi halaman ini. |
+| Search | Tekan tombol garis miring di luar kolom input. Pilih hasil menu atau cari layanan di site terpilih dan host lintas site. Enter menjalankan hasil pertama, Esc menutup dialog. |
+
+[Baseline v3.1](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49540918514) mencatat p95 API dashboard 4,70 ms untuk semua layanan dan 3,44 ms untuk masalah pada runner CI. Ketiga siklus menerima 10.000 laporan per siklus. Hasil ini tidak mengukur ketahanan 24 jam.
+
+## Langkah verifikasi
+
+1. Periksa workflow Rust and Compose pada commit terbaru. Pastikan job test dan isolated-benchmark lulus. Lihat langkah Exercise isolated clusters on loopback. Jangan memakai hasil commit lama sebagai bukti revisi baru.
+2. Pada runner dengan riwayat Git lengkap, PostgreSQL 16 di PATH dan Rust 1.88, gunakan `cargo +1.88.0 build --locked --release --bin server` lalu `python3 scripts/test-upgrade.py` sebagai pengguna tanpa hak root.
+3. Periksa hasil dua startup, ACK, histori, Cardbook, antrean dan XLSX. Pengujian memulihkan dump skema 15 ke database lain setelah dua startup v3.0. Uji ini belum membuktikan rollback seluruh aplikasi dengan image lama.
+4. Simpan keluaran p95 enam filter dari log CI. Fixture berisi 68 host sintetis, 1.515 layanan (1.339 OK, 68 WARN, 98 CRIT, 10 UNKNOWN). Ada 44 host dengan data lama. STALE bukan bukti DOWN. Setiap filter diuji 20 kali melalui HTTP lokal, satu permintaan per waktu. Ini uji regresi kecil, bukan benchmark kapasitas.
+5. Uji antarmuka melalui tests/dashboard.cjs dalam Compose sementara. Periksa juga secara visual pada lebar 390, 1024 dan 1440 piksel. Uji keyboard, ringkasan site, tombol kembali dari Hosts, kontras dan pemeliharaan filter. Panel memakai waktu pembaruan dashboard terakhir.
+6. Periksa hasil Chrome headless pada tiga lebar di log tests/dashboard.cjs. Uji ini memakai fixture lokal dan memeriksa posisi, fokus serta navigasi. Tinjauan visual manual, rollback image lama dan pencatatan CPU, RAM serta I/O masih perlu dituntaskan.
+
+## Matriks fungsi awal
+
+Acuan [README AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust) dan implementasi kandidat. Setiap baris mencantumkan bukti yang masih diperlukan untuk menyatakan kesetaraan.
+
+| Area | Tersedia di kandidat | Skenario yang masih harus dibuktikan |
+|---|---|---|
+| NOC | Kartu per host, pencarian, akses detail dan ACK | Bandingkan urutan, klasifikasi infrastruktur 24 jam dan endpoint, alarm baterai serta penyimpanan saat offline. |
+| Navigasi | Menu NOC, laporan, tema gelap dan kontras tinggi | Validasi wallboard dan tema terang pada layar besar, periksa pintasan ekspor dengan keyboard di layar fisik. |
+| Cardbook | Kontak per host, revisi dan hak akses | Uji konflik edit dan tindakan manual per PIC tanpa pengiriman eksternal. |
+| Eskalasi | Kebijakan, antrean, digest dan kanal email, WhatsApp, Telegram | Bandingkan jadwal WIB/WITA/WIT, akhir pekan, cooldown dan eskalasi per peran dengan penerima simulasi. |
+| Excel | XLSX per layanan, 15 rentang langsung dan empat rentang jadwal | Bandingkan tujuh cakupan, data offline, SLA, histori dan loss/latency multi-target. Periksa nilai, zona waktu dan grafik. |
+| Data historis | Sampel PostgreSQL dan agregat native | Uji impor contoh RRD terpisah bila dibutuhkan. Jangan membaca data produksi langsung. |
+| Ultimate | Ringkasan site dan pembatasan tindakan menurut peran | Validasi dashboard per peran, distribusi agen massal, integrasi metrik aplikasi dan laporan kepatuhan pada tahap berikutnya. |

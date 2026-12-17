@@ -40,11 +40,14 @@ fn encode(r: Report) -> Result<serde_json::Value> {
     }
 }
 fn send(addr: &str, key: &str, body: &str, stamp: Option<i64>, replay: bool) -> Result<()> {
+    let route = if replay { "replay" } else { "ingest" };
+    post(addr, key, body, stamp, route)
+}
+fn post(addr: &str, key: &str, body: &str, stamp: Option<i64>, route: &str) -> Result<()> {
     let mut extra = String::new();
     if let Some(ms) = stamp {
         extra = format!("X-HW-Sample-Ms: {ms}\r\n");
     }
-    let route = if replay { "replay" } else { "ingest" };
     use std::net::ToSocketAddrs;
     let mut stream = None;
     for dest in addr.to_socket_addrs()?.take(2) {
@@ -106,7 +109,97 @@ async fn serve_pull() -> Result<()> {
     axum::serve(tokio::net::TcpListener::bind(addr).await?, router).await?;
     Ok(())
 }
+#[cfg(target_os = "linux")]
+fn packages(status: &str) -> Option<Vec<(&str, &str)>> {
+    let mut items = Vec::new();
+    for record in status.split("\n\n") {
+        let field = |key: &str| record.lines().find_map(|line| line.strip_prefix(key));
+        if matches!(
+            field("Status: "),
+            Some("install ok installed" | "hold ok installed")
+        ) {
+            items.push((field("Package: ")?, field("Version: ")?));
+            if items.len() > 4096 {
+                return None;
+            }
+        }
+    }
+    Some(items)
+}
+
+#[cfg(target_os = "linux")]
+fn inventory(addr: &str, key: &str) -> Result<()> {
+    use std::fs::read_to_string;
+    let model = read_to_string("/sys/class/dmi/id/product_name").ok();
+    let cpu = read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let os = read_to_string("/etc/os-release").unwrap_or_default();
+    let mem = read_to_string("/proc/meminfo").unwrap_or_default();
+    let memory = mem
+        .lines()
+        .find_map(|s| s.strip_prefix("MemTotal:"))
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse::<i64>().ok());
+    let dpkg = read_to_string("/var/lib/dpkg/status").ok();
+    let mut data = serde_json::json!({
+        "site": env::var("SITE")?, "host": env::var("MONITOR_HOST")?,
+        "model": model.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        "cpu": cpu.lines().filter_map(|s| s.split_once(':'))
+            .find(|(k, _)| k.trim() == "model name").map(|(_, v)| v.trim()),
+        "memory_kib": memory,
+        "os": os.lines().find_map(|s| s.strip_prefix("PRETTY_NAME="))
+            .map(|s| s.trim_matches('"')),
+        "packages": dpkg.as_deref().and_then(packages)
+    });
+    let mut body = data.to_string();
+    if body.len() > 262144 {
+        data["packages"] = serde_json::Value::Null;
+        body = data.to_string();
+    }
+    post(addr, key, &body, None, "inventory")
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn inventory_keeps_installed_packages_only() {
+    let sample = "Package: a\nStatus: install ok installed\nVersion: 2\n\nPackage: b\nStatus: deinstall ok config-files";
+    assert_eq!(packages(sample), Some(vec![("a", "2")]));
+}
+
+fn check_profile(input: impl Read, site: &str, host: &str, revision: i64) -> Result<()> {
+    let bytes = plugins::limited(input)?;
+    let p: rustmon::bakery::Profile = serde_json::from_slice(&bytes)?;
+    if !p.valid() || p.site != site || p.host != host || p.revision != revision {
+        return Err("invalid profile or unexpected site, host or revision".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn offline_profile_validation() {
+    let data = br#"{"version":1,"site":"lab","host":"node","revision":2,
+        "interval":30,"mode":"push","plugins":["queue"]}"#;
+    assert!(check_profile(&data[..], "lab", "node", 2).is_ok());
+    assert!(check_profile(&data[..], "lab", "node", 3).is_err());
+    assert!(check_profile(&data[..], "lab", "other", 2).is_err());
+    assert!(check_profile(&data[..], "other", "node", 2).is_err());
+    let mut padded = data.to_vec();
+    padded.resize(4096, b' ');
+    assert!(check_profile(&padded[..], "lab", "node", 2).is_ok());
+    padded.push(b' ');
+    assert!(check_profile(&padded[..], "lab", "node", 2).is_err());
+}
+
 fn main() -> Result<()> {
+    if env::args().any(|arg| arg == "--check-profile") {
+        let args: Vec<_> = env::args().collect();
+        if args.len() != 5 || args[1] != "--check-profile" {
+            return Err("usage: agent --check-profile SITE HOST REVISION < profile.json".into());
+        }
+        let revision = args[4].parse()?;
+        check_profile(std::io::stdin().lock(), &args[2], &args[3], revision)?;
+        println!("profile valid");
+        return Ok(());
+    }
     plugins::init()?;
     platform::validate()?;
     if env::args().any(|arg| arg == "--print-report") {
@@ -153,6 +246,10 @@ fn push_loop(
     interval: u64,
     buffer: Option<buffer::Buffer>,
 ) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    let mut next = std::time::Instant::now();
+    #[cfg(target_os = "linux")]
+    let enabled = env::var("HW_INVENTORY").as_deref() == Ok("1");
     loop {
         let res = (|| -> Result<()> {
             let body = serde_json::to_string(&encode(collect()?)?)?;
@@ -166,6 +263,17 @@ fn push_loop(
             }
             q.drain(|stamp, data| send(&addr, &key, data, Some(stamp), true))
         })();
+        #[cfg(target_os = "linux")]
+        if res.is_ok() && enabled && std::time::Instant::now() >= next {
+            let delay = match inventory(&addr, &key) {
+                Ok(()) => 86400,
+                Err(_) => {
+                    eprintln!("inventory unavailable, retry in one hour");
+                    3600
+                }
+            };
+            next = std::time::Instant::now() + Duration::from_secs(delay);
+        }
         if env::args().any(|v| v == "--once") {
             return res;
         }

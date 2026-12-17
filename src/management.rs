@@ -6,6 +6,9 @@ use rustmon::valid_id;
 use std::collections::HashMap;
 use tokio::{net::TcpStream, time::timeout};
 
+const POLL_CAPACITY: usize = 32;
+const CLAIM_SIZE: usize = POLL_CAPACITY / 2;
+
 pub struct Pull {
     targets: HashMap<String, String>,
     token: String,
@@ -39,7 +42,8 @@ impl Pull {
                 );
                 continue;
             }
-            let (node, port) = addr.split_once(':').expect("expected address:port");
+            let socket = addr.strip_prefix("cmkagent:").unwrap_or(addr);
+            let (node, port) = socket.split_once(':').expect("expected address:port");
             assert!(
                 valid_id(site)
                     && valid_id(host)
@@ -52,7 +56,8 @@ impl Pull {
                 "duplicate pull target"
             );
         }
-        let token = if targets.values().all(|v: &String| v.starts_with("snmpv3:")) {
+        let native = |v: &String| v.starts_with("snmpv3:") || v.starts_with("cmkagent:");
+        let token = if targets.values().all(native) {
             String::new()
         } else {
             secret("PULL_TOKEN")
@@ -60,7 +65,7 @@ impl Pull {
         Self {
             targets,
             token,
-            slots: Arc::new(tokio::sync::Semaphore::new(32)),
+            slots: Arc::new(tokio::sync::Semaphore::new(POLL_CAPACITY)),
         }
     }
     pub fn verify_separation(&self, agent: &str, admin: &str) {
@@ -154,6 +159,9 @@ async fn collect(a: &App, site: &str, host: &str, revision: i64) -> Result<Code>
         .pull
         .target(site, host)
         .ok_or(Code::UNPROCESSABLE_ENTITY)?;
+    if let Some(endpoint) = addr.strip_prefix("cmkagent:") {
+        return cmkagent::collect(a, endpoint, site, host, revision).await;
+    }
     let report = timeout(Duration::from_secs(8), async {
         if let Some(endpoint) = addr.strip_prefix("snmpv3:") {
             snmp::snapshot(site, host, endpoint).await
@@ -169,6 +177,42 @@ async fn collect(a: &App, site: &str, host: &str, revision: i64) -> Result<Code>
     }
     store(a, report, Some(revision), None, false).await
 }
+// Refill a half-empty window without waiting for its slowest host.
+async fn drain_to(tasks: &mut tokio::task::JoinSet<bool>, remaining: usize) -> (i64, i64) {
+    let (mut good, mut bad) = (0, 0);
+    while tasks.len() > remaining {
+        if matches!(tasks.join_next().await, Some(Ok(true))) {
+            good += 1;
+        } else {
+            bad += 1;
+        }
+    }
+    (good, bad)
+}
+
+#[tokio::test]
+async fn slow_host_does_not_block_refill() {
+    let limit = format!("LIMIT {CLAIM_SIZE} FOR UPDATE SKIP LOCKED");
+    assert!(include_str!("claim.sql").contains(&limit));
+    let mut tasks = tokio::task::JoinSet::new();
+    let (release, held) = tokio::sync::oneshot::channel();
+    tasks.spawn(async move { held.await.is_ok() });
+    for _ in 1..POLL_CAPACITY {
+        tasks.spawn(async { true });
+    }
+    let refill = drain_to(&mut tasks, POLL_CAPACITY - CLAIM_SIZE);
+    let counts = timeout(Duration::from_secs(2), refill).await.unwrap();
+    assert_eq!(counts, (CLAIM_SIZE as i64, 0));
+    for _ in 0..CLAIM_SIZE {
+        tasks.spawn(async { false });
+    }
+    assert_eq!(tasks.len(), POLL_CAPACITY);
+    release.send(()).unwrap();
+    let counts = drain_to(&mut tasks, 0).await;
+    let successes = (POLL_CAPACITY - CLAIM_SIZE) as i64;
+    assert_eq!(counts, (successes, CLAIM_SIZE as i64));
+}
+
 pub async fn schedule(a: Arc<App>, name: String) {
     let targets: Vec<_> = a.pull.targets.keys().cloned().collect();
     let mut sites: Vec<_> = targets
@@ -177,6 +221,7 @@ pub async fn schedule(a: Arc<App>, name: String) {
         .collect();
     sites.sort_unstable();
     sites.dedup();
+    let mut tasks = tokio::task::JoinSet::new();
     let (mut good, mut bad) = (0i64, 0i64);
     loop {
         if let Err(e)=a.db.execute("INSERT INTO poll_workers(name,sites,heartbeat,succeeded,failed)
@@ -196,8 +241,7 @@ pub async fn schedule(a: Arc<App>, name: String) {
                 continue;
             }
         };
-        let full = rows.len() == 32;
-        let mut tasks = tokio::task::JoinSet::new();
+        let full = rows.len() == CLAIM_SIZE;
         for row in rows {
             let a = a.clone();
             tasks.spawn(async move {
@@ -211,13 +255,8 @@ pub async fn schedule(a: Arc<App>, name: String) {
                 true
             });
         }
-        while let Some(done) = tasks.join_next().await {
-            if matches!(done, Ok(true)) {
-                good += 1
-            } else {
-                bad += 1
-            }
-        }
+        let remaining = if full { POLL_CAPACITY - CLAIM_SIZE } else { 0 };
+        (good, bad) = drain_to(&mut tasks, remaining).await;
         if !full && good + bad == 0 {
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
@@ -229,7 +268,7 @@ pub async fn workers(State(a): Shared, Extension(user): Extension<User>) -> Resu
     Ok(Json(row.get(0)))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 pub struct Config {
     site: String,
     host: String,
@@ -239,12 +278,7 @@ pub struct Config {
     id: Option<i64>,
     revision: Option<i64>,
 }
-pub async fn save(
-    State(a): Shared,
-    Extension(user): Extension<User>,
-    Json(c): Json<Config>,
-) -> Result<Json<Value>> {
-    user.require(Role::Admin)?;
+fn validate_config(a: &App, c: &Config) -> Result<()> {
     if !valid_id(&c.site)
         || !valid_id(&c.host)
         || c.alias.len() > 200
@@ -253,9 +287,59 @@ pub async fn save(
     {
         return Err(Code::BAD_REQUEST);
     }
-    if c.mode != "push" && c.status == "enabled" && a.pull.target(&c.site, &c.host).is_none() {
+    let target = a.pull.target(&c.site, &c.host);
+    if c.mode == "hybrid" && target.is_some_and(|v| v.starts_with("cmkagent:")) {
         return Err(Code::UNPROCESSABLE_ENTITY);
     }
+    if c.mode != "push" && c.status == "enabled" && target.is_none() {
+        return Err(Code::UNPROCESSABLE_ENTITY);
+    }
+    Ok(())
+}
+
+pub async fn history(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>> {
+    user.require(Role::Admin)?;
+    let sql = "SELECT coalesce(jsonb_agg(h ORDER BY revision DESC),'[]')
+        FROM host_config_history h WHERE host_id=$1";
+    let row = a.db.query_one(sql, &[&id]).await.map_err(db_err)?;
+    Ok(Json(row.get(0)))
+}
+
+pub async fn apply_group(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Json(changes): Json<Vec<Config>>,
+) -> Result<Json<Value>> {
+    user.require(Role::Admin)?;
+    if !(1..=50).contains(&changes.len()) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let mut ids = std::collections::HashSet::new();
+    for c in &changes {
+        let id = c.id.ok_or(Code::BAD_REQUEST)?;
+        if id <= 0 || c.revision.unwrap_or_default() <= 0 || !ids.insert(id) {
+            return Err(Code::BAD_REQUEST);
+        }
+        validate_config(&a, c)?;
+    }
+    let payload = serde_json::to_value(changes).map_err(|_| Code::BAD_REQUEST)?;
+    let sql = "SELECT apply_host_configs($1)";
+    let row = a.db.query_one(sql, &[&payload]).await.map_err(db_err)?;
+    let updated: Option<Value> = row.get(0);
+    updated.map(Json).ok_or(Code::CONFLICT)
+}
+
+pub async fn save(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Json(c): Json<Config>,
+) -> Result<Json<Value>> {
+    user.require(Role::Admin)?;
+    validate_config(&a, &c)?;
     let row = if let Some(id) = c.id {
         a.db.query_opt(
             "UPDATE monitored_hosts SET alias=$3,mode=$4,status=$5,revision=revision+1
@@ -304,13 +388,14 @@ pub async fn contacts(
     State(a): Shared,
     Extension(user): Extension<User>,
     Path(id): Path<i64>,
-) -> Result<Json<Value>> {
+) -> Result<impl axum::response::IntoResponse> {
     user.require(Role::Operator)?;
     let sql = "SELECT jsonb_build_object('revision',coalesce(c.revision,0),
         'contacts',coalesce(c.contacts,'{}'::jsonb))
         FROM monitored_hosts h LEFT JOIN host_cardbook c ON c.host_id=h.id WHERE h.id=$1";
     let row = a.db.query_opt(sql, &[&id]).await.map_err(db_err)?;
-    Ok(Json(row.ok_or(Code::NOT_FOUND)?.get(0)))
+    let book: Value = row.ok_or(Code::NOT_FOUND)?.get(0);
+    Ok(([("cache-control", "private, no-store")], Json(book)))
 }
 
 #[derive(Deserialize)]
@@ -405,13 +490,18 @@ pub async fn inventory(
     Path(id): Path<i64>,
 ) -> Result<Json<Value>> {
     user.require(Role::Viewer)?;
-    Ok(Json(
+    let mut data: Value =
         a.db.query_opt(include_str!("inventory.sql"), &[&id])
             .await
             .map_err(db_err)?
             .ok_or(Code::NOT_FOUND)?
-            .get(0),
-    ))
+            .get(0);
+    let h = &data["host"];
+    if let (Some(site), Some(host)) = (h["site"].as_str(), h["host"].as_str()) {
+        let target = a.pull.target(site, host);
+        data["cmkagent"] = Value::Bool(target.is_some_and(|v| v.starts_with("cmkagent:")));
+    }
+    Ok(Json(data))
 }
 pub async fn poll(
     State(a): Shared,
@@ -441,7 +531,7 @@ pub async fn decide(
     Json(d): Json<Decision>,
 ) -> Result<Code> {
     user.require(Role::Admin)?;
-    if !matches!(d.decision.as_str(), "active" | "ignored") {
+    if d.previous == d.decision || !matches!(d.decision.as_str(), "active" | "ignored") {
         return Err(Code::BAD_REQUEST);
     }
     let n =

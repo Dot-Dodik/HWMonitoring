@@ -7,10 +7,15 @@ WITH page AS (
 SELECT coalesce(jsonb_agg(to_jsonb(p) || jsonb_build_object(
  'freshness',CASE WHEN p.last_seen IS NULL THEN 'pending'
   WHEN now()-p.last_seen>interval '180 seconds' THEN 'stale' ELSE 'online' END,
+ 'states',jsonb_build_object('OK',counts.ok,'WARN',counts.warn,'CRIT',counts.crit,'UNKNOWN',counts.unknowns),
  'active',counts.active,'pending',counts.pending,'vanished',counts.vanished)
  ORDER BY p.site,p.host),'[]')
 FROM page p CROSS JOIN LATERAL (
  SELECT count(*) FILTER(WHERE decision='active') AS active,
+ count(*) FILTER(WHERE decision='active' AND state='OK') AS ok,
+ count(*) FILTER(WHERE decision='active' AND state='WARN') AS warn,
+ count(*) FILTER(WHERE decision='active' AND state='CRIT') AS crit,
+ count(*) FILTER(WHERE decision='active' AND state='UNKNOWN') AS unknowns,
  count(*) FILTER(WHERE decision='new' AND misses<2) AS pending,
  count(*) FILTER(WHERE misses=2 AND decision<>'ignored') AS vanished
  FROM checks WHERE host=p.host AND site=p.site

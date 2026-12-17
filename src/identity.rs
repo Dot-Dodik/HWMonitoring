@@ -32,7 +32,9 @@ impl Directory {
                 _ => panic!("invalid directory role"),
             };
             assert!(
-                rustmon::valid_id(user) && users.insert(user.to_ascii_lowercase(), role).is_none(),
+                rustmon::valid_id(user)
+                    && !user.eq_ignore_ascii_case(LOCAL_ACCOUNT)
+                    && users.insert(user.to_ascii_lowercase(), role).is_none(),
                 "invalid or duplicate directory user"
             );
         }
@@ -107,12 +109,18 @@ async fn identify(a: &App, h: &HeaderMap) -> Result<User> {
     } else if Some(key) == a.viewer.as_deref() {
         Role::Viewer
     } else {
-        let directory = a.directory.as_ref().ok_or(Code::UNAUTHORIZED)?;
         if !key.starts_with("s.") || key.len() != 66 {
             return Err(Code::UNAUTHORIZED);
         }
         let row=a.db.query_opt("SELECT username FROM directory_sessions WHERE digest=sha256(convert_to($1,'UTF8')) AND expires>now()", &[&key]).await.map_err(db_err)?.ok_or(Code::UNAUTHORIZED)?;
         let name: String = row.get(0);
+        if name == LOCAL_ACCOUNT {
+            return Ok(User {
+                actor: LOCAL_ACCOUNT.to_owned(),
+                role: Role::Admin,
+            });
+        }
+        let directory = a.directory.as_ref().ok_or(Code::UNAUTHORIZED)?;
         let role = *directory.users.get(&name).ok_or(Code::FORBIDDEN)?;
         return Ok(User {
             actor: format!("ldap/{name}"),
@@ -140,6 +148,10 @@ pub async fn login(
     let role = tokio::time::timeout(Duration::from_secs(6), directory.bind(&name, &c.password))
         .await
         .map_err(|_| Code::GATEWAY_TIMEOUT)??;
+    session(&a, &name, role).await
+}
+
+async fn session(a: &App, name: &str, role: Role) -> Result<impl axum::response::IntoResponse> {
     let row=a.db.query_one("WITH material AS (SELECT 's.'||replace(gen_random_uuid()::text||gen_random_uuid()::text,'-','') AS token),
     saved AS (INSERT INTO directory_sessions(digest,username) SELECT sha256(convert_to(token,'UTF8')),$1 FROM material)
     SELECT token FROM material",&[&name]).await.map_err(db_err)?;
@@ -200,4 +212,107 @@ pub async fn audit(State(a): Shared, Extension(user): Extension<User>) -> Result
     user.require(Role::Admin)?;
     let row=a.db.query_one("SELECT coalesce(jsonb_agg(e ORDER BY id DESC),'[]') FROM (SELECT * FROM access_audit ORDER BY id DESC LIMIT 100)e",&[]).await.map_err(db_err)?;
     Ok(Json(row.get(0)))
+}
+
+/* The slash keeps this principal outside the directory UID namespace. */
+const LOCAL_ACCOUNT: &str = "local/hwadmin";
+static HASH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalLogin {
+    username: String,
+    password: String,
+    confirmation: Option<String>,
+}
+
+pub async fn local_status(State(a): Shared) -> Result<impl axum::response::IntoResponse> {
+    let setup: bool =
+        a.db.query_one("SELECT NOT EXISTS (SELECT FROM local_admin)", &[])
+            .await
+            .map_err(db_err)?
+            .get(0);
+    Ok((
+        [("cache-control", "no-store")],
+        Json(serde_json::json!({"setup":setup})),
+    ))
+}
+
+pub async fn local_login(
+    State(a): Shared,
+    h: HeaderMap,
+    Json(c): Json<LocalLogin>,
+) -> Result<impl axum::response::IntoResponse> {
+    use ring::pbkdf2;
+    use ring::rand::{SecureRandom, SystemRandom};
+    use std::num::NonZeroU32;
+
+    if c.username != "hwadmin" || c.password.len() > 1024 {
+        return Err(Code::UNAUTHORIZED);
+    }
+    let setup = c.confirmation.is_some();
+    if let Some(confirm) = c.confirmation {
+        if bearer(&h) != Some(a.admin.as_str()) {
+            return Err(Code::UNAUTHORIZED);
+        }
+        if confirm != c.password
+            || c.password.trim().chars().count() < 15
+            || c.password == a.admin
+            || c.password == a.agent
+        {
+            return Err(Code::BAD_REQUEST);
+        }
+    }
+    let permit = HASH_SLOTS
+        .try_acquire()
+        .map_err(|_| Code::TOO_MANY_REQUESTS)?;
+    let row =
+        a.db.query_opt("SELECT salt, verifier FROM local_admin", &[])
+            .await
+            .map_err(db_err)?;
+    let (salt, expected): (Vec<u8>, Option<Vec<u8>>) = match (setup, row) {
+        (true, None) => {
+            let mut salt = vec![0; 16];
+            SystemRandom::new()
+                .fill(&mut salt)
+                .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+            (salt, None)
+        }
+        (true, Some(_)) => return Err(Code::CONFLICT),
+        (false, None) => return Err(Code::UNAUTHORIZED),
+        (false, Some(row)) => (row.get(0), Some(row.get(1))),
+    };
+    let result: Result<_> = tokio::task::spawn_blocking(move || {
+        let algo = pbkdf2::PBKDF2_HMAC_SHA256;
+        let iterations = NonZeroU32::new(600_000).unwrap();
+        let password = c.password.as_bytes();
+        if let Some(expected) = expected {
+            pbkdf2::verify(algo, iterations, &salt, password, &expected)
+                .map_err(|_| Code::UNAUTHORIZED)?;
+            Ok(None)
+        } else {
+            let mut hash = [0u8; 32];
+            pbkdf2::derive(algo, iterations, &salt, password, &mut hash);
+            Ok(Some((salt, hash)))
+        }
+    })
+    .await
+    .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+    if result.is_err() {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    drop(permit);
+    if let Some((salt, hash)) = result? {
+        let inserted =
+            a.db.execute(
+                "INSERT INTO local_admin(salt, verifier) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+                &[&salt, &&hash[..]],
+            )
+            .await
+            .map_err(db_err)?;
+        if inserted != 1 {
+            return Err(Code::CONFLICT);
+        }
+    }
+    session(&a, LOCAL_ACCOUNT, Role::Admin).await
 }

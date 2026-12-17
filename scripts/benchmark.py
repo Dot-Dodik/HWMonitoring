@@ -1,4 +1,5 @@
 """Isolated HTTP push test. Never accepts external server or database addresses."""
+import hashlib
 import json
 import os
 import secrets
@@ -52,7 +53,269 @@ def cycle(port, token, number):
                                       for p in (50, 95, 99)})), flush=True)
 
 
-def run(folder, exercise=None, prepare=None, starts=1):
+def candidate_recovery(folder, env, sql, restart_cluster):
+    """Cold restore on an independent database in the disposable loopback cluster."""
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    queues = ("host_cardbook", "contact_queue", "webhook_queue")
+    preserved = (*queues, "contact_policy", "report_schedule")
+    report = {}
+
+    def manifest():
+        result = {}
+        for table in ("rustmon_migrations", "monitored_hosts", "host_config_history",
+                      "checks", "samples", "host_inventory", "events", "local_admin",
+                      "notifications", "directory_sessions", "host_observations", "rule_history", "dashboard_layouts", "service_maintenance",
+                      "access_audit", *preserved):
+            result[table] = sql(f"""SELECT count(*),md5(string_agg(payload, ',' ORDER BY payload))
+                FROM (SELECT to_jsonb(t)::text AS payload FROM public.{table} t) records""")
+        return result
+
+    def sequence_state():
+        # Row checksums cannot detect a missing setval during restore.
+        return sql("""SELECT sequencename,start_value,increment_by,min_value,max_value,
+                       cycle,cache_size,coalesce(last_value::text,'unused')
+                       FROM pg_sequences WHERE schemaname='public' ORDER BY sequencename""")
+
+    # This account exists only in the disposable cluster. Never log credentials.
+    password = secrets.token_hex(32)
+
+    def account(port, agent, admin, query, server):
+        setup = env["PGDATABASE"] == "postgres"
+        body = {"username": "hwadmin", "password": password}
+        headers = {"Content-Type": "application/json"}
+        if setup:
+            body["confirmation"] = password
+            headers["Authorization"] = "Bearer " + admin
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("POST", "/api/local-admin", json.dumps(body), headers)
+            res = conn.getresponse()
+            if res.status != 200 or json.load(res)["role"] != "admin":
+                raise RuntimeError("local account setup or recovery failed")
+
+        if setup:
+            target = sql("SELECT id,rule_revision FROM checks WHERE site='fixture' AND unit='%' ORDER BY id LIMIT 1")
+            check, revision = target.split("|")
+            rule = dict(unit="%", warn=80, crit=95, revision=int(revision))
+            with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+                conn.request("POST", f"/api/checks/{check}/rule", json.dumps(rule), headers)
+                assert conn.getresponse().status == 204
+            assert sql("SELECT count(*) FROM rule_history") != "0"
+            # Exercise the release scheduler now. The next slot stays well
+            # beyond the restore, independent of the CI runner's local time.
+            sql(f"""BEGIN;
+                INSERT INTO contact_policy(person,zone,daily_at,weekdays,delay_minutes)
+                VALUES('supervisor','WIT','08:15',true,15);
+                INSERT INTO report_schedule(check_id,days,zone,daily_at,weekdays)
+                VALUES({check},1,'WITA',((now() AT TIME ZONE 'Asia/Makassar')+interval '6 hours')::time,true);
+                UPDATE report_schedule SET due=now()-interval '1 second' WHERE check_id={check};
+                COMMIT;""")
+            report["path"] = f"/api/checks/{check}/scheduled?days=1"
+            deadline = time.monotonic() + 20
+            while sql("SELECT count(*) FROM report_schedule WHERE workbook IS NOT NULL AND failures=0") != "1":
+                if time.monotonic() >= deadline or server.poll() is not None:
+                    raise RuntimeError("lab schedule did not generate the workbook")
+                time.sleep(.25)
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("GET", report["path"], headers={"Authorization": "Bearer " + admin})
+            response = conn.getresponse()
+            data = response.read()
+            if response.status != 200:
+                raise RuntimeError(f"scheduled workbook HTTP {response.status}")
+            with ZipFile(BytesIO(data)) as book:
+                if book.testzip() is not None or not book.read("xl/worksheets/sheet1.xml"):
+                    raise RuntimeError("invalid scheduled workbook")
+            digest = hashlib.sha256(data).hexdigest()
+            if setup:
+                report["sha256"] = digest
+            elif digest != report["sha256"]:
+                raise RuntimeError("restored workbook differs from generated report")
+        layout = dict(site="fixture", revision=0, order=[2, 0, 1, 3], wide=[2], reader="token/operator")
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            headers["Authorization"] = "Bearer " + admin
+            if setup:
+                conn.request("POST", "/api/layouts", json.dumps(layout), headers)
+                res = conn.getresponse()
+                assert res.status == 200 and json.load(res)["revision"] == 1
+            else:
+                conn.request("GET", "/api/layouts?site=fixture", headers=headers)
+                meta, = json.load(conn.getresponse())
+                assert meta["mine"] and meta["reader"] == layout["reader"] and meta["layout"] is None
+                conn.request("GET", f"/api/layouts?site=fixture&id={meta['id']}", headers=headers)
+                restored, = json.load(conn.getresponse())
+                assert restored["layout"] == {"order": layout["order"], "wide": layout["wide"]}
+
+    launch(env, sql, account)
+    sql("""INSERT INTO host_observations(host_id,revision,state,actor)
+           SELECT id,revision,'UP','restore-lab' FROM monitored_hosts ORDER BY id LIMIT 1""")
+    if sql("SELECT count(*) FROM host_observations WHERE actor='restore-lab'") != "1":
+        raise RuntimeError("missing observation for restore test")
+    # Seed both terminal and delayed jobs while the synthetic server is stopped.
+    # No dispatcher, destination URL or external delivery credentials in launch().
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host) VALUES ('queuelab','synthetic');
+        INSERT INTO checks(site,host,service,value,state)
+            VALUES ('queuelab','synthetic','CPU',1,'OK');
+        INSERT INTO notifications(check_id,state)
+            SELECT c.id,s FROM checks c CROSS JOIN (VALUES ('CRIT'),('OK')) AS states(s)
+            WHERE site='queuelab';
+        INSERT INTO host_cardbook(host_id,revision,contacts)
+            SELECT id,1,'{}' FROM monitored_hosts WHERE site='queuelab';
+        INSERT INTO contact_queue(notification,host_id,revision,channel,person,attempts,due,delivered)
+            SELECT n.id,h.id,1,'email','pic',2,
+                CASE WHEN n.state='OK' THEN now()+interval '1 day' END,
+                CASE WHEN n.state='CRIT' THEN now() END
+            FROM notifications n JOIN checks c ON c.id=n.check_id
+            JOIN monitored_hosts h USING(site,host) WHERE h.site='queuelab';
+        INSERT INTO webhook_queue(notification,channel,attempts,due,delivered)
+            SELECT q.notification,'synthetic',q.attempts,q.due,q.delivered
+            FROM contact_queue q JOIN monitored_hosts h ON q.host_id=h.id WHERE h.site='queuelab';
+        COMMIT;""")
+    for table in queues[1:]:
+        counts = sql(f"""SELECT count(due),count(delivered) FROM {table} q
+            JOIN notifications n ON n.id=q.notification JOIN checks c ON c.id=n.check_id
+            WHERE c.site='queuelab'""")
+        if counts != "1|1":
+            raise RuntimeError("incomplete queue fixture")
+    started = time.monotonic()
+    if sql("SELECT count(*) FROM access_audit") == "0":
+        raise RuntimeError("missing audit evidence before backup")
+    original = manifest()
+    sequences = sequence_state()
+    if not sequences or 'rule_activation_seq|' not in sequences:
+        raise RuntimeError('missing source sequence metadata')
+    backup = folder / "candidate.dump"
+    sp.run(["pg_dump", "-Fc", "-f", backup], env=env, check=True)
+    def checksum(path):
+        with path.open("rb") as stream:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+            return digest.hexdigest()
+
+    fingerprint = checksum(backup)
+
+    def verify_archive(path):
+        if checksum(path) != fingerprint:
+            raise ValueError("backup changed before restore")
+
+    # Use a truncated copy for a negative control. Never modify the source dump.
+    truncated = folder / "truncated.dump"
+    with backup.open("rb") as source, truncated.open("wb") as target:
+        target.write(source.read(backup.stat().st_size // 2))
+    try:
+        verify_archive(truncated)
+    except ValueError:
+        pass
+    else:
+        raise RuntimeError("corrupt archive passed checksum verification")
+
+    # Independently test pg_restore rollback in an empty, disposable database.
+    sql("CREATE DATABASE damaged_lab TEMPLATE template0")
+    failed = sp.run(["pg_restore", "--exit-on-error", "--single-transaction",
+                     "-d", "damaged_lab", truncated], env=env, stderr=sp.PIPE, timeout=60)
+    if failed.returncode != 1 or b"pg_restore: error:" not in failed.stderr:
+        raise RuntimeError("expected a controlled pg_restore failure on the truncated copy")
+    env["PGDATABASE"] = "damaged_lab"
+    try:
+        if sql("SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace") != "0":
+            raise RuntimeError("partial relations survived failed restore")
+    finally:
+        env["PGDATABASE"] = "postgres"
+    print("PASS truncated dump rejected by SHA-256 and isolated restore left no public relations")
+    sql("CREATE DATABASE candidate_restore TEMPLATE template0")
+    verify_archive(backup)
+    restore_start = time.monotonic()
+    sp.run(["pg_restore", "--exit-on-error", "--single-transaction",
+            "-d", "candidate_restore", backup], env=env, check=True)
+    env["PGDATABASE"] = "candidate_restore"
+    try:
+        if manifest() != original:
+            raise RuntimeError("candidate restore differs from source")
+        if sequence_state() != sequences:
+            raise RuntimeError("restored sequence values or settings differ from source")
+        print(f"PASS restored PostgreSQL sequence state: {len(sequences.splitlines())} sequences")
+        # Invalidate the snapshot's interactive sessions before starting the copy.
+        if sql("SELECT count(*) FROM directory_sessions") == "0":
+            raise RuntimeError("expected a pre-backup session")
+        sql("DELETE FROM directory_sessions")
+        if sql("SELECT count(*) FROM directory_sessions") != "0":
+            raise RuntimeError("restored sessions were not cleared")
+        # Only the restored copy receives this probe, so an accidental reconnect
+        # to the original database cannot pass the HTTP test.
+        sql("""INSERT INTO monitored_hosts(site,host) VALUES ('restorelab','marker');
+            INSERT INTO checks(site,host,service,value,state,seen)
+            VALUES ('restorelab','marker','CPU',5,'OK',now());""")
+
+        readiness = {}
+
+        def probe(port, agent, admin, query, server):
+            account(port, agent, admin, query, server)
+            for site, count in (("restorelab", 1), ("fixture", 1515)):
+                with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+                    conn.request("GET", "/api/dashboard?site=" + site,
+                                 headers={"Authorization": "Bearer " + admin})
+                    res = conn.getresponse()
+                    if res.status != 200 or json.load(res)["matches"] != count:
+                        raise RuntimeError("restored HTTP inventory mismatch")
+
+            readiness["read"] = time.monotonic() - restore_start
+            body = json.dumps(dict(site="restorelab", host="write-probe", cpu=17, memory=28, disk=39))
+            with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+                conn.request("POST", "/api/ingest", body, {"Content-Type": "application/json",
+                                                          "Authorization": "Bearer " + agent})
+                assert conn.getresponse().status == 204
+            verify_values(port, admin)
+            readiness["write_visible"] = time.monotonic() - restore_start
+
+        def verify_values(port, admin):
+            with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+                conn.request("GET", "/api/dashboard?site=restorelab&q=write-probe",
+                             headers={"Authorization": "Bearer " + admin})
+                res = conn.getresponse()
+                assert res.status == 200
+                values = {row["service"]: row["value"] for row in json.load(res)["rows"]}
+                assert values == {"CPU": 17, "Memory": 28, "Filesystem /": 39}
+
+        def cold_read(port, agent, admin, query, server):
+            account(port, agent, admin, query, server)
+            verify_values(port, admin)
+
+        launch(env, sql, probe)
+        persisted = sql("""SELECT count(*),count(DISTINCT c.id)
+            FROM checks c JOIN samples s ON c.id=s.check_id
+            WHERE c.site='restorelab' AND c.host='write-probe'""")
+        assert persisted == "3|3", persisted
+        recovered = time.monotonic() - restore_start
+        before_restart = manifest()
+        restored_sequences = sequence_state()
+        startup = sql("SELECT pg_postmaster_start_time()")
+        restart_start = time.monotonic()
+        restart_cluster()
+        if sql("SELECT pg_postmaster_start_time()") == startup:
+            raise RuntimeError("temporary PostgreSQL did not restart")
+        if manifest() != before_restart or sequence_state() != restored_sequences:
+            raise RuntimeError("restored data changed during PostgreSQL restart")
+        launch(env, sql, cold_read)
+        restart_seconds = time.monotonic() - restart_start
+        print(f"PASS lab PostgreSQL restart, {len(before_restart)} tables, sequence state, login, XLSX and HTTP values "
+              f"without re-ingest, restart_probe_seconds={restart_seconds:.3f}")
+        after = manifest()
+        if any(after[table] != original[table] for table in preserved):
+            raise RuntimeError("restored queue, policy or schedule changed after isolated restart")
+    finally:
+        env["PGDATABASE"] = "postgres"
+    if manifest() != original or sequence_state() != sequences:
+        raise RuntimeError("original lab database changed during recovery")
+    print(f"PASS candidate recovery: {len(original)} table checksums, sha256={fingerprint}, hwadmin login, cleared sessions, isolated marker, original preserved, queues unchanged, scheduled XLSX verified, "
+          f"read_seconds={readiness['read']:.3f}, write_visible_seconds={readiness['write_visible']:.3f}, "
+          f"persisted_samples=3, restore_probe_seconds={recovered:.2f}, "
+          f"seconds={time.monotonic()-started:.2f}", flush=True)
+
+
+def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None, restore_candidate=False,
+        local_agent_port=None, relay_ports=None):
     env = dict(PATH=os.environ["PATH"], LC_ALL="C", PGUSER="postgres", PGHOST=LOCAL,
                PGDATABASE="postgres", PGPORT=str(free_port()), PGPASSWORD=secrets.token_hex(24))
     password = folder / "pw"
@@ -71,21 +334,55 @@ def run(folder, exercise=None, prepare=None, starts=1):
 
         if prepare:
             prepare(sql)
+        if verify_restore:
+            backup = folder / "baseline.dump"
+            sp.run(["pg_dump", "-Fc", "-f", backup], env=env, check=True)
         result = None
         for _ in range(starts):
-            result = launch(env, sql, exercise)
+            result = launch(env, sql, exercise, local_agent_port, relay_ports)
+        if restore_candidate:
+            def restart_cluster():
+                # Only run() owns this initdb directory. Reuse the loopback-only options.
+                sp.run(ctl + ["-m", "fast", "-l", folder / "log", "restart"], env=env, check=True)
+
+            candidate_recovery(folder, env, sql, restart_cluster)
+        if verify_restore:
+            # The migrated DB stays intact. Only the disposable cluster is reachable.
+            sql("CREATE DATABASE restored TEMPLATE template0")
+            sp.run(["pg_restore", "--exit-on-error", "--single-transaction",
+                    "-d", "restored", backup], env=env, check=True)
+            env["PGDATABASE"] = "restored"
+            verify_restore(sql)
         return result
     finally:
         sp.run(ctl + ["-m", "fast", "stop"], env=env, check=True)
 
 
-def launch(env, sql, exercise):
+def launch(env, sql, exercise, local_agent_port=None, relay_ports=None):
+    relays = {}
+    if relay_ports is not None:
+        http, smtp = relay_ports
+        if not all(type(p) is int and 0 < p < 65536 for p in (http, smtp)):
+            raise ValueError("expected local simulator ports")
+        relays = dict(WHATSAPP_URL=f"http://{LOCAL}:{http}/wa",
+                      TELEGRAM_URL=f"http://{LOCAL}:{http}/tg",
+                      SMTP_URL=f"smtp://{LOCAL}:{smtp}", SMTP_FROM="lab@example.invalid")
+    targets = ""
+    if local_agent_port is not None:
+        assert type(local_agent_port) is int and 0 < local_agent_port < 65536
+        targets = f"fixture/PC-99=cmkagent:{LOCAL}:{local_agent_port}"
     port = free_port()
     admin, agent = secrets.token_hex(24), secrets.token_hex(24)
-    url = f"postgresql://postgres:{env['PGPASSWORD']}@{LOCAL}:{env['PGPORT']}/postgres"
+    operator = secrets.token_hex(24)
+    slots = "8" if exercise is operator_lab else "64"
+    database = env["PGDATABASE"]
+    if database not in ("postgres", "candidate_restore"):
+        raise RuntimeError("unexpected lab database")
+    url = f"postgresql://postgres:{env['PGPASSWORD']}@{LOCAL}:{env['PGPORT']}/{database}"
     with sp.Popen([SERVER], env=dict(DATABASE_URL=url, ADMIN_TOKEN=admin, AGENT_TOKEN=agent,
-                                     BIND_ADDR=f"{LOCAL}:{port}", POLL_ROLE="central"),
-                  stdout=sp.DEVNULL, stderr=sp.DEVNULL) as server:
+                                     OPERATOR_TOKEN=operator, MAX_PENDING_PUSH=slots, PULL_TARGETS=targets,
+                                     BIND_ADDR=f"{LOCAL}:{port}", POLL_ROLE="central", **relays),
+                  stdout=sp.DEVNULL, stderr=sp.PIPE if exercise is storage_lab else sp.DEVNULL) as server:
         try:
             for _ in range(150):
                 if server.poll() is not None:
@@ -100,6 +397,8 @@ def launch(env, sql, exercise):
                 time.sleep(.1)
             else:
                 raise RuntimeError("server startup timeout")
+            if exercise is operator_lab:
+                return operator_lab(port, agent, operator, sql, server, env)
             if exercise is not None:
                 return exercise(port, agent, admin, sql, server)
             cycle(port, agent, 0)
@@ -131,6 +430,19 @@ def launch(env, sql, exercise):
                     if res.status != 200 or json.load(res)[key] != expected:
                         raise RuntimeError(path)
                     print(path, expected, round(time.perf_counter()-start, 3), "seconds")
+            sql(Path(__file__).with_name("test-native-load.sql").read_text())
+            checks = sql("SELECT id FROM checks WHERE service='CPU' ORDER BY id LIMIT 16")
+            started = time.perf_counter()
+            for check in checks.splitlines():
+                with closing(HTTPConnection(LOCAL, port, timeout=30)) as conn:
+                    conn.request("GET", f"/api/checks/{check}/xlsx?days=30",
+                                 headers={"Authorization": "Bearer " + admin})
+                    response = conn.getresponse()
+                    if response.status != 200 or not response.read().startswith(b"PK"):
+                        raise RuntimeError("native XLSX benchmark")
+            if len(checks.splitlines()) != 16:
+                raise RuntimeError("missing CPU series")
+            print("PASS 16 sequential workbooks in", round(time.perf_counter()-started, 3), "seconds")
         finally:
             server.terminate()
             try:
@@ -139,6 +451,351 @@ def launch(env, sql, exercise):
                 server.kill()
 
 
+def mixed_load(port, agent, admin, sql, server):
+    """Grow a fresh loopback fleet. Each of 20 waves has one API visibility probe."""
+    from io import BytesIO
+    from math import ceil
+    from threading import Barrier
+    from xml.etree import ElementTree
+    from zipfile import ZipFile
+
+    def request(path, body=None):
+        key = agent if body is not None else admin
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        with closing(HTTPConnection(LOCAL, port, timeout=60)) as conn:
+            conn.request("POST" if body else "GET", "/api/" + path, body, headers)
+            response = conn.getresponse()
+            raw = response.read()
+            if response.status != (204 if body else 200):
+                raise RuntimeError(f"{path}: HTTP {response.status}")
+            return raw
+
+    def name(i):
+        return f"lab-{i:05d}"
+
+    def send(i, cpu):
+        payload = json.dumps(dict(site="load", host=name(i), cpu=cpu, memory=33, disk=40,
+                                  services={f"queue{k}": k for k in range(27 if skew and i >= 5000 else 7)}))
+        begin = time.perf_counter()
+        request("ingest", payload)
+        return begin, 1000 * (time.perf_counter() - begin)
+
+    def writer(offset, first, stop, value, gate):
+        gate.wait()
+        return [send(i, value)[1] for i in range(first + offset, stop, 8)]
+
+    def view(count, gate):
+        gate.wait()
+        begin = time.perf_counter()
+        result = json.loads(request("dashboard?site=load"))
+        elapsed = 1000 * (time.perf_counter() - begin)
+        assert (result["hosts"], result["matches"], len(result["rows"])) == (count, service_count, 50)
+        return elapsed
+
+    def workbook(gate):
+        gate.wait()
+        hosts = ",".join(name(i) for i in range(20))
+        begin = time.perf_counter()
+        data = request("reports/xlsx?scope=full&site=load&hosts=" + hosts)
+        elapsed = 1000 * (time.perf_counter() - begin)
+        with ZipFile(BytesIO(data)) as book:
+            assert book.testzip() is None
+            root = ElementTree.fromstring(book.read("xl/worksheets/sheet2.xml"))
+            rows = root.findall(".//{*}row")[1:]
+            assert len(rows) == 200
+            assert {r.findall(".//{*}t")[1].text for r in rows} == {name(i) for i in range(20)}
+        return elapsed
+
+    def stats(values):
+        ordered = sorted(values)
+        return dict(n=len(values), p95_ms=round(ordered[ceil(len(values)*.95)-1], 3),
+                    max_ms=round(ordered[-1], 3))
+
+    previous = 0
+    with ThreadPoolExecutor(10) as pool:
+        for count, cpu, skew in ((1000, 31, False), (5000, 32, False),
+                                 (10000, 33, False), (10000, 34, True)):
+            service_count = count * (20 if skew else 10)
+            # In the final stage only the upper half grows from 10 to 30 services.
+            list(pool.map(lambda i: send(i, 20), range(5000 if skew else previous, count)))
+            sql("UPDATE checks SET decision='active' WHERE decision='new'; ANALYZE checks")
+            before = int(sql("SELECT count(*) FROM samples"))
+            sql("""CREATE TABLE wave_baseline AS SELECT c.id,count(s.check_id) AS points
+                FROM checks c LEFT JOIN samples s ON c.id=s.check_id GROUP BY c.id""")
+            assert int(sql("SELECT count(*) FROM wave_baseline")) == service_count
+            width = count // 20
+            ingest, visible, search, dashboard, books = [], [], [], [], []
+            for first in range(0, count, width):
+                gate = Barrier(11, timeout=30)
+                tasks = [pool.submit(writer, n, first+1, first+width, cpu, gate) for n in range(8)]
+                overview = pool.submit(view, count, gate)
+                report = pool.submit(workbook, gate)
+                gate.wait()
+                started, latency = send(first, cpu)
+                ingest.append(latency)
+                begin = time.perf_counter()
+                result = json.loads(request("dashboard?site=load&q=" + name(first) + "%20CPU"))
+                end = time.perf_counter()
+                row, = result["rows"]
+                assert result["matches"] == 1 and row["host"] == name(first)
+                assert row["service"] == "CPU" and row["value"] == cpu
+                visible.append(1000 * (end - started))
+                search.append(1000 * (end - begin))
+                dashboard.append(overview.result())
+                books.append(report.result())
+                for task in tasks:
+                    ingest.extend(task.result())
+            assert len(ingest) == count and server.poll() is None
+            assert int(sql("SELECT count(*) FROM samples")) - before == service_count
+            # Every active service in the measured wave must gain exactly one sample.
+            mismatch = sql("""SELECT count(*) FROM (
+                SELECT b.id FROM wave_baseline b LEFT JOIN samples s ON b.id=s.check_id
+                GROUP BY b.id,b.points HAVING count(s.check_id) <> b.points+1
+                ) bad""")
+            assert mismatch == "0", mismatch
+            sql("DROP TABLE wave_baseline")
+            print(json.dumps(dict(profile="concurrent", hosts=count, services=service_count,
+                                  services_per_host=[10, 30] if skew else [10],
+                                  ingest=stats(ingest), probe_to_dashboard=stats(visible),
+                                  exact_search=stats(search), dashboard=stats(dashboard),
+                                  xlsx=stats(books))), flush=True)
+            previous = count
+
+
+def stamped_push(port, agent, host, stamp, cpu, replay=False, expected=204):
+    payload = dict(site="fault", host=host, cpu=cpu, memory=33, disk=45)
+    headers = {"Authorization": "Bearer " + agent, "Content-Type": "application/json",
+               "x-hw-sample-ms": str(stamp)}
+    with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+        conn.request("POST", "/api/replay" if replay else "/api/ingest", json.dumps(payload), headers)
+        response = conn.getresponse()
+        body = response.read()
+        if response.status != expected or b"private-fixture" in body:
+            raise RuntimeError(f"unexpected lab response HTTP {response.status}")
+
+
+def live_state(sql):
+    return sql("""SELECT jsonb_build_array(
+        (SELECT jsonb_agg(to_jsonb(h) ORDER BY id) FROM monitored_hosts h),
+        (SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM checks c),
+        (SELECT count(*) FROM events), (SELECT count(*) FROM notifications),
+        (SELECT count(*) FROM contact_queue), (SELECT count(*) FROM webhook_queue))""")
+
+
+def storage_lab(port, agent, admin, sql, server):
+    """Inject disk_full at sample insertion only in a separate disposable cluster."""
+    import select
+    now = int(time.time() * 1000)
+    stamped_push(port, agent, "storage", now-10000, 20)
+    sql("UPDATE checks SET ack='fixture' WHERE service='CPU'")
+    before = live_state(sql)
+    sql("""CREATE FUNCTION reject_lab_sample() RETURNS trigger LANGUAGE plpgsql AS $fault$
+           BEGIN
+             RAISE EXCEPTION USING ERRCODE='53100', MESSAGE='private-fixture';
+           END; $fault$;
+           CREATE TRIGGER lab_write_fault AFTER INSERT ON samples
+             FOR EACH ROW EXECUTE FUNCTION reject_lab_sample();""")
+    try:
+        stamped_push(port, agent, "storage", now, 99, expected=503)
+        assert live_state(sql) == before and sql("SELECT count(*) FROM samples") == "3"
+        stamped_push(port, agent, "storage", now-20000, 15, replay=True, expected=503)
+        assert live_state(sql) == before and sql("SELECT count(*) FROM samples") == "3"
+        assert select.select([server.stderr], [], [], 3)[0]
+        log = os.read(server.stderr.fileno(), 65536)
+        assert b"SQLSTATE 53100" in log and b"private-fixture" not in log
+    finally:
+        sql("DROP TRIGGER lab_write_fault ON samples; DROP FUNCTION reject_lab_sample()")
+    stamped_push(port, agent, "storage", now, 99)
+    assert sql("SELECT value FROM checks WHERE service='CPU'") == "99"
+    recovered = live_state(sql)
+    for _ in range(2):
+        stamped_push(port, agent, "storage", now-20000, 15, replay=True)
+    assert live_state(sql) == recovered
+    assert sql("""SELECT count(*),count(DISTINCT (check_id,sample_ms)),count(state)
+                  FROM samples""") == "9|9|6"
+    assert server.poll() is None
+    print("PASS simulated SQLSTATE 53100, redacted logs, atomic ingest and replay recovery")
+
+
+def disconnect_lab(port, agent, admin, sql, server):
+    """Discard the response after committing a synthetic report, then replay history."""
+    stamp = int(time.time()*1000)-5000
+    headers = {"Authorization": "Bearer " + agent, "Content-Type": "application/json",
+               "x-hw-sample-ms": str(stamp)}
+    body = dict(site="fault", host="disconnect", cpu=25, memory=33, disk=45)
+    with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+        conn.request("POST", "/api/ingest", json.dumps(body), headers)
+        deadline = time.monotonic()+10
+        while sql("SELECT count(*) FROM samples") != "3":
+            if time.monotonic() >= deadline:
+                raise RuntimeError("initial commit not visible")
+            time.sleep(.05)
+        # Close without reading any HTTP status. The synthetic client has no acknowledgement.
+    stamped_push(port, agent, "disconnect", stamp+1000, 35)
+    current = live_state(sql)
+    stamped_push(port, agent, "disconnect", stamp, 25, replay=True)
+    assert live_state(sql) == current
+    assert sql("SELECT count(*),count(DISTINCT (check_id,sample_ms)) FROM samples") == "6|6"
+    assert sql("SELECT value FROM checks WHERE service='CPU'") == "35"
+    print("PASS discarded HTTP response, replay deduplication and preservation of newer state")
+
+
+def operator_lab(port, agent, operator, sql, server, env):
+    """Independent 1k fleet. The server and DB are both created by run() on loopback."""
+    import math
+    from concurrent.futures import wait
+    from contextlib import contextmanager
+
+    def request(path, key=operator, body=None, expected=(200,), binary=False):
+        with closing(HTTPConnection(LOCAL, port, timeout=20)) as conn:
+            conn.request("POST" if body is not None else "GET", "/api/" + path,
+                         json.dumps(body) if body is not None else None,
+                         {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+            response = conn.getresponse()
+            raw = response.read()
+            if response.status not in expected:
+                raise RuntimeError(f"{path}: HTTP {response.status}")
+            if binary:
+                return raw
+            return json.loads(raw) if raw and response.status == 200 else response.status
+
+    def push(n, cpu=30, allow_busy=False):
+        payload = dict(host=f"host-{n:04d}", site="fleet", cpu=cpu, memory=45, disk=20,
+                       services={f"lab.{k}": k for k in range(22)})
+        return request("ingest", agent, payload, (204, 429) if allow_busy else (204,))
+
+    def samples():
+        return int(sql("SELECT count(*) FROM samples"))
+
+    def memory():
+        fields = Path(f"/proc/{server.pid}/status").read_text().splitlines()
+        return int(next(line for line in fields if line.startswith("VmHWM:")).split()[1])
+
+    def db_size():
+        return int(sql("SELECT pg_database_size(current_database())"))
+
+    @contextmanager
+    def pause_writes():
+        # Lock only this disposable database. Reading the dashboard must remain possible.
+        with sp.Popen(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1"], env=env, text=True,
+                      stdin=sp.PIPE, stdout=sp.PIPE) as lock:
+            try:
+                lock.stdin.write("BEGIN; SET LOCAL idle_in_transaction_session_timeout='15s';"
+                                 "LOCK TABLE checks IN SHARE MODE; SELECT 1;\n")
+                lock.stdin.flush()
+                assert lock.stdout.readline().strip() == "1"
+                yield
+            finally:
+                lock.stdin.close()
+                lock.wait(timeout=5)  # EOF rolls back the lock transaction.
+
+    start_bytes = db_size()
+    with ThreadPoolExecutor(8) as pool, ThreadPoolExecutor(1) as reader:
+        assert list(pool.map(push, range(1000))) == [204] * 1000
+        sql("UPDATE checks SET decision='active' WHERE decision='new'")
+        sql("ANALYZE checks")
+        assert samples() == 3000
+        # Release the dashboard, a full 500-service report and eight writers together.
+        from threading import Barrier
+        start = Barrier(10, timeout=10)
+
+        def workbook():
+            from io import BytesIO
+            from xml.etree import ElementTree
+            from zipfile import ZipFile
+            start.wait()
+            begin = time.perf_counter()
+            raw = request(report, binary=True)
+            elapsed = 1000 * (time.perf_counter() - begin)
+            with ZipFile(BytesIO(raw)) as book:
+                assert book.testzip() is None
+                for index, count in ((2, 500), (3, 20), (4, 500)):
+                    sheet = ElementTree.fromstring(book.read(f"xl/worksheets/sheet{index}.xml"))
+                    rows = sheet.findall(".//{*}row")[1:]
+                    assert len(rows) == count
+                    assert {row.findall(".//{*}t")[1].text for row in rows} == set(selected)
+            print(f"PASS concurrent workbook services=500 ms={elapsed:.2f} bytes={len(raw)}", flush=True)
+
+        selected = [f"host-{n:04d}" for n in range(20)]
+        report = "reports/xlsx?scope=full&site=fleet&hosts=" + ",".join(selected)
+        assert request(report + ",host-0020", expected=(413,)) == 413
+        download = reader.submit(workbook)
+
+        def load(offset):
+            start.wait()
+            for n in range(offset, 1000, 8):
+                push(n, 99 if n % 10 == 0 else 30)
+
+        workers = [pool.submit(load, n) for n in range(8)]
+        start.wait()
+        timings = []
+        while any(not task.done() for task in workers):
+            begin = time.perf_counter()
+            view = request("dashboard?site=fleet")
+            timings.append(1000 * (time.perf_counter() - begin))
+            assert (view["hosts"], view["services"], len(view["rows"])) == (1000, 25000, 50)
+        for task in workers:
+            task.result()
+        download.result()
+        assert timings and samples() == 28000
+        p95 = sorted(timings)[math.ceil(.95 * len(timings)) - 1]
+        print(f"PASS concurrent dashboard reads={len(timings)} p95_ms={p95:.2f}", flush=True)
+
+    # Walk every host page as Operator, then follow one incident to its graph and ACK.
+    fleet = set()
+    for page in range(20):
+        rows = request(f"hosts?site=fleet&status=enabled&page={page}")
+        assert len(rows) == (51 if page < 19 else 50)
+        for row in rows[:50]:
+            assert sum(row["states"].values()) == row["active"] == 25
+            fleet.add(row["host"])
+    assert len(fleet) == 1000
+    host, = request("hosts?site=fleet&q=host-0000")
+    assert host["states"]["CRIT"] == 1
+    services = request(f"hosts/{host['id']}")["services"]
+    cpu, = [s for s in services if s["name"] == "CPU"]
+    path = f"checks/{cpu['id']}"
+    assert request("dashboard?site=fleet&status=CRIT")["matches"] == 100
+    assert request("dashboard?site=fleet&status=CRIT&noc=true")["matches"] == 100
+    detail = request(path)
+    assert detail["check"]["state"] == "CRIT" and detail["history"][-1]["value"] == 99
+    assert request(path + "/series?days=1")["points"][-1]["high"] == 99
+    request(path + "/ack", operator, dict(note="lab", changed=detail["check"]["changed"]), (204,))
+    assert request("dashboard?site=fleet&status=ACK")["matches"] == 1
+    push(0)
+    assert request("dashboard?site=fleet&status=ACK")["matches"] == 0
+    assert request("dashboard?site=fleet&status=CRIT&noc=true")["matches"] == 99
+    print("PASS operator 1000 hosts / 25000 services, NOC, history, ACK and recovery", flush=True)
+
+    # Force overload with 16 requests and eight slots. Retry only explicit refusals.
+    before = samples()
+    with ThreadPoolExecutor(16) as pool:
+        with pause_writes():
+            pending = {pool.submit(push, n, 35, True): n for n in range(16)}
+            completed, waiting = wait(pending, timeout=1.5)
+            assert len(completed) == len(waiting) == 8
+            assert all(f.result() == 429 for f in completed)
+            assert request("dashboard?site=fleet")["hosts"] == 1000
+            released = time.perf_counter()
+        assert all(f.result() == 204 for f in waiting)
+        retries = [pool.submit(push, pending[f], 35) for f in completed]
+        assert all(f.result() == 204 for f in retries)
+        recovery_ms = (time.perf_counter() - released) * 1000
+    assert samples() - before == 16 * 25
+    assert sql("SELECT count(*) FROM checks WHERE host<'host-0016' AND service='CPU' "
+               "AND value=35") == "16"
+    print(f"PASS pressure 8 accepted + 8 retried, recovery_ms={recovery_ms:.2f} "
+          f"server_peak_kib={memory()} db_growth_bytes={db_size()-start_bytes}", flush=True)
+
+
 if __name__ == "__main__":
+    for scenario in (storage_lab, disconnect_lab):
+        with tempfile.TemporaryDirectory() as directory:
+            run(Path(directory), scenario)
+    with tempfile.TemporaryDirectory() as directory:
+        run(Path(directory), operator_lab)
+    with tempfile.TemporaryDirectory() as directory:
+        run(Path(directory), mixed_load)
     with tempfile.TemporaryDirectory() as directory:
         run(Path(directory))
+

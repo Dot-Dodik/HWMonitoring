@@ -1,4 +1,265 @@
-# HWMonitoring · RustMon 2.4.0
+# HWMonitoring · RustMon 3.0.0
+
+Panduan upgrade, kompatibilitas dan batasan kandidat rilis ada di
+[RELEASE.md](RELEASE.md). Untuk pemeriksaan akses serta uji beban
+integrasi native lihat [NATIVE-REVIEW.md](NATIVE-REVIEW.md).
+
+## Login pertama di lab
+
+Setelah instalasi, gunakan HTTPS atau akses lokal melalui tunnel SSH seperti pada panduan di bawah. Halaman login menyembunyikan formulir pada HTTP langsung ke IP LAN. Jangan menyalin kunci ke chat, URL atau tangkapan layar.
+
+1. Pada database baru atau hasil upgrade yang belum memiliki akun lokal, halaman menampilkan **Aktivasi administrator**. Username tetap `hwadmin`. Tidak ada kata sandi bawaan.
+2. Pemilik instalasi mengisi **Kunci aktivasi** dengan nilai `ADMIN_TOKEN` dari `.env` milik stack lab bersangkutan. Jangan memakai token agen.
+3. Buat kata sandi unik minimal 15 karakter, maksimal 1.024 byte UTF-8. Ulangi dan pilih **Buat kata sandi dan masuk**. Jika dua orang mengaktifkan bersamaan, hanya satu pendaftaran yang diterima.
+4. Periksa label **ADMIN · hwadmin** dan **All Hosts**. Pilih angka status untuk melihat layanan atau buka Monitor untuk beralih tampilan. Kolom Last report menunjukkan kesegaran laporan, bukan hasil ping.
+5. Pilih **Keluar**. Saat kembali, cukup isi kata sandi akun `hwadmin`. Sesi lokal berlaku 30 menit. Jika sesi kedaluwarsa, muat ulang halaman lalu masuk kembali.
+
+Aktivasi tersimpan di PostgreSQL melalui migrasi 23 dan tetap berlaku setelah restart dengan volume yang sama. Jika aktivasi muncul lagi tanpa diduga, periksa proyek Compose dan volume yang terpasang sebelum melanjutkan. Jangan menghapus volume untuk mereset kata sandi. Belum tersedia reset kata sandi lokal mandiri.
+
+Formulir token dan LDAP terpisah untuk kompatibilitas. **ADMIN_TOKEN tetap memiliki hak admin** setelah aktivasi dan tidak habis pakai. Lindungi berkas `.env`, batasi akses ke endpoint login dan simpan cadangan database secara aman. Pengaturan LDAP opsional tidak membuat akun lokal.
+
+## Agen pilihan sendiri · cmkagent-rust
+
+Kandidat PR #34 dapat membaca [Dot-Dodik/cmkagent-rust](https://github.com/Dot-Dodik/cmkagent-rust) secara langsung melalui TCP mode plain. Konektor ini membaca keluaran agen. Tidak ada installer agen yang dijalankan, penggantian agen lama, atau sambungan ke server Checkmk. Migrasi 22 menambahkan kolom ringkasan dan perfdata pada tabel checks.
+
+### Syarat lab
+
+Gunakan jaringan lab terisolasi yang dipercaya dan agen tiruan dengan data sintetis. TCP plain tidak mengenkripsi atau mengautentikasi isi. Agen yang terdaftar mTLS ke Checkmk Raw tidak kompatibel dengan pembaca ini. Pertahankan registrasi dan pengaturan mTLS. HTTP push cadangan dan sinkronisasi ke Checkmk Raw tidak termasuk dalam konektor ini.
+
+Daftarkan target sekali pada konfigurasi server lab. Contoh untuk simulator bernama `agent-lab` yang melaporkan `Hostname: PC-99` di jaringan lab yang sama dengan server:
+
+```dotenv
+PULL_TARGETS=lab/PC-99=cmkagent:agent-lab:6556
+```
+
+Untuk beberapa host, pisahkan entri dengan koma dan pertahankan entri yang ada. Di mode worker terpisah, daftarkan pula pemetaan yang sama pada `WORKER_TARGETS` milik worker tujuan. Server memerlukan pemetaan untuk Rescan manual. Alamat tujuan tidak diambil dari isian browser. Pembaca ini tidak mengirim token RustMon. Untuk target HTTP RustMon yang dicampur dalam daftar, tetap siapkan PULL_TOKEN.
+
+### Add host → Rescan → Accept All
+
+1. Masuk sebagai admin. Buka **Hosts → Add host**. Isikan site `lab`, host `PC-99`, mode **Pull**, status **Enabled**. Nama host harus cocok dengan pemetaan dan identitas yang dilaporkan agen.
+2. Pilih **Tinjau perubahan → Terapkan perubahan**. Pada Service discovery, klik **Rescan**. Refresh hanya membaca hasil terakhir. Pemindaian otomatis juga memakai pembaca yang sama.
+3. Tinjau nama dan jumlah layanan baru. Pilih **Accept All (N)** untuk mengaktifkannya sekaligus. Tombol hanya muncul bila ada layanan baru yang terdeteksi. Jika ada konflik, muat ulang dan tinjau kembali. Layanan aktif atau yang sengaja diabaikan tidak ikut diubah.
+4. Buka **Monitor → All Hosts** dan layanan host untuk melihat status, ringkasan, serta perfdata. Grafik mulai terisi dari laporan setelah persetujuan. Layanan yang hilang dua kali dari laporan lengkap ditandai vanished.
+
+Nama dan status 0–3 diambil dari `<<<local:sep(0)>>>` dan `<<<local:cached(epoch,ttl):sep(0)>>>`. Section mentah seperti uptime dan kernel tidak membuat layanan tambahan. Data cache kedaluwarsa menjadi UNKNOWN. Angka pertama dari perfdata dengan satuan yang didukung dipakai untuk grafik. Jika tidak ada angka yang sesuai, grafik mencatat kode status. Ringkasan dibatasi 2.048 karakter. Jangan memasukkan informasi rahasia dalam keluaran agen karena pengguna yang dapat melihat layanan juga dapat membaca ringkasannya.
+
+Batas per respons adalah 2 MiB, 512 layanan dan 8 detik. Respons kosong, nama ganda, identitas berbeda dan baris akhir terpotong ditolak. Kegagalan pembacaan tidak dihitung sebagai hilangnya semua layanan. Identitas hostname diperiksa tanpa membedakan huruf besar dan kecil. Mode Hybrid tidak didukung untuk target ini.
+
+**Bukti di lab** — `scripts/test-upgrade.py` menjalankan simulator TCP sementara pada loopback bersama PostgreSQL sementara. Skenario menguji penambahan host, pembacaan layanan pilihan, penolakan konflik, persetujuan massal, keluaran layanan, identitas salah dan pemindaian ulang tanpa perangkat nyata.
+
+## Jalankan dengan Docker Compose
+
+Pilih satu mesin sebagai server HWMonitoring. Ubuntu Server dan OpenMediaVault
+(OMV) sama-sama bisa menjalankan stack. Jika ingin memantau keduanya dalam satu
+dashboard, pasang stack pada salah satu mesin dan jalankan agen Linux pada
+masing-masing mesin. PostgreSQL dan Rust untuk server sudah termasuk dalam
+proses build Docker.
+
+### 1. Siapkan Docker di Ubuntu Server atau OpenMediaVault
+
+**Ubuntu Server.** Jika Docker belum terpasang, ikuti [panduan Docker Engine
+untuk Ubuntu](https://docs.docker.com/engine/install/ubuntu/#install-using-the-apt-repository)
+untuk menambahkan repositori APT Docker dan memasang Engine, Buildx, serta
+plugin Compose. Pasang juga alat yang dipakai panduan ini.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y git openssl curl
+sudo systemctl enable --now docker
+```
+
+**OpenMediaVault.** Jika Docker belum terpasang, ikuti panduan OMV-Extras
+sesuai versi NAS, [OMV 7](https://wiki.omv-extras.org/doku.php?id=omv7:docker_in_omv)
+atau [OMV 8](https://wiki.omv-extras.org/doku.php?id=omv8:docker_in_omv).
+Setelah OMV-Extras tersedia, aktifkan **System → OMV-Extras → Docker Repo**
+lalu pasang plugin **openmediavault-compose** dari **System → Plugins**.
+Periksa **Services → Compose → Settings** untuk lokasi penyimpanan Docker.
+Jika Docker sudah berisi container lain, gunakan lokasi penyimpanan yang
+sedang aktif. Jalankan perintah berikut dari sesi SSH ke OMV.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y git openssl curl
+```
+
+Pada kedua platform, verifikasi Engine, Buildx dan Compose v2.
+
+```sh
+sudo docker info --format '{{.ServerVersion}}'
+sudo docker buildx version
+sudo docker compose version
+```
+
+Contoh memakai `sudo`. Jika pengguna sudah punya akses Docker atau memakai
+sesi root, jalankan perintah `docker` langsung. Di OMV, kelola instalasi
+HWMonitoring dari terminal SSH dan direktori proyek karena stack dibuat
+lewat CLI.
+
+### 2. Ambil kode dan siapkan konfigurasi
+
+Untuk versi dari cabang utama, jalankan langkah berikut sebagai pengguna
+yang akan mengelola stack. Simpan proyek di direktori privat. Jika memakai
+disk data OMV, pilih direktori lokal yang dapat ditulis pengguna tersebut
+dan tidak diekspor lewat SMB atau NFS.
+
+```sh
+mkdir -p ~/apps
+cd ~/apps
+git clone https://github.com/Dot-Dodik/HWMonitoring.git
+cd HWMonitoring
+sh scripts/init.sh
+```
+
+Selama kandidat v3.0 masih di [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34),
+gunakan `git switch --track origin/native-stabilization-v30` setelah clone
+jika ingin menguji kandidat itu. Untuk instalasi yang sudah berisi data,
+ikuti prosedur upgrade di [RELEASE.md](RELEASE.md).
+
+`scripts/init.sh` membuat file `.env` berisi token dan kata sandi acak.
+Jika file sudah ada, skrip mempertahankan isinya. Edit `PORT=8080` di `.env`
+bila port itu sudah dipakai di server, misalnya menjadi `PORT=18080`.
+Jangan salin `.env` ke share NAS atau repo. Setelah PostgreSQL dibuat,
+mengganti `DB_PASSWORD` di `.env` saja tidak mengubah kata sandi di database.
+
+### 3. Build, jalankan, dan cek dashboard
+
+Dari direktori proyek, jalankan perintah berikut. Build pertama mengunduh
+image PostgreSQL, toolchain Rust, dan dependensi build.
+
+```sh
+sudo docker compose config --quiet
+sudo docker compose build server
+sudo docker compose up -d --wait
+sudo docker compose ps
+curl -fsS http://127.0.0.1:8080/healthz
+```
+
+Sesuaikan alamat `curl` jika mengubah `PORT`. Compose menjalankan `db`,
+`server` dan `collector`. PostgreSQL memakai named volume `pgdata` dan
+tidak memublikasikan port ke host.
+
+Dari laptop, buat tunnel SSH ke Ubuntu atau OMV yang menjalankan stack.
+Ganti `namauser@alamat-server` dengan akun SSH dan alamat server.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080 namauser@alamat-server
+```
+
+Angka pertama (`18080`) adalah port di laptop dan angka terakhir (`8080`)
+adalah nilai `PORT` di server. Biarkan terminal SSH terbuka. Buka
+[dashboard lewat tunnel](http://127.0.0.1:18080), lalu ikuti [login pertama](#login-pertama-di-lab). Bila browser berada di mesin server,
+buka [dashboard lokal](http://127.0.0.1:8080) tanpa tunnel. Pertahankan
+binding loopback Compose agar akses dari jaringan lewat tunnel terenkripsi.
+
+Tunggu sekitar 15 detik hingga host `local/collector` muncul. Buka detail
+layanan CPU atau Memory untuk memastikan nilai, waktu **Last seen**, dan
+grafik mulai terisi. Jika host belum muncul, periksa `sudo docker compose
+logs --tail=100 db server collector` dan pastikan layanan `db` serta `server`
+berstatus sehat.
+
+### 4. Pantau Ubuntu dan OMV dari satu dashboard
+
+Collector bawaan membaca lingkungan container. Untuk memantau CPU, RAM,
+dan filesystem root setiap mesin, ikuti [pemasangan agen Linux di luar
+container](#agen-linux-di-luar-container). Untuk menjalankan agen saat
+boot, gunakan [langkah systemd pada bagian Agen Linux
+v0.3.1](#agen-linux-v031). Pada agen OMV, metrik `Filesystem /` mengukur
+root filesystem. Disk data NAS pada mount lain memerlukan metrik tambahan.
+
+Gunakan `AGENT_TOKEN` dari server yang sama dan identitas berbeda untuk
+kedua agen. Siapkan direktori konfigurasi privat dengan `sudo install -d -m 0700 /etc/hwmonitoring`.
+Buat `agent.env` milik root dengan izin `0600`. Contoh berikut untuk OMV.
+
+```dotenv
+SITE=rumah
+MONITOR_HOST=omv-01
+AGENT_MODE=push
+SERVER_ADDR=127.0.0.1:18081
+AGENT_TOKEN=isi_dengan_token_agen
+INTERVAL=60
+```
+
+Pada mesin yang menjalankan stack, gunakan `SERVER_ADDR=127.0.0.1:8080`
+atau port yang dipilih di `.env`. Pada mesin kedua, buat tunnel dari mesin
+agen ke server monitoring. Contoh untuk konfigurasi OMV di atas:
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18081:127.0.0.1:8080 namauser@alamat-server
+```
+
+Untuk pemakaian terus-menerus, jalankan tunnel melalui layanan yang
+dikelola sistem atau gunakan koneksi privat terenkripsi yang bisa
+menjangkau server. Pastikan tunnel aktif saat menguji agen. Gunakan
+`MONITOR_HOST=ubuntu-01` pada agen Ubuntu dan `omv-01` pada agen OMV.
+Periksa kedua host di menu **Hosts**. Agen push mendaftarkan host
+secara otomatis saat laporan pertamanya diterima.
+
+### 5. Cadangkan dan lakukan pemeliharaan
+
+Simpan dump PostgreSQL dan `.env` di penyimpanan privat. Dari direktori
+proyek, buat backup database dan periksa bahwa arsip bisa dibaca:
+
+```sh
+mkdir -p -m 700 ~/backup-hwmonitoring
+umask 077
+sudo docker compose exec -T db pg_dump -U rustmon -Fc rustmon > ~/backup-hwmonitoring/rustmon.dump
+sudo docker compose exec -T db pg_restore -l < ~/backup-hwmonitoring/rustmon.dump > /dev/null
+```
+
+Pilih nama file berbeda untuk setiap backup yang ingin disimpan. Uji
+pemulihan ke database terpisah sebelum upgrade. Lihat [Operasi](#operasi)
+untuk log dan penghentian stack, serta [RELEASE.md](RELEASE.md) untuk
+urutan upgrade dan pemulihan instalasi yang sudah berjalan.
+
+## Ekspor Excel per layanan
+
+Buka detail layanan, pilih rentang dan tekan **Unduh XLSX**. Viewer,
+Operator dan Admin dapat menggunakan `GET /api/checks/{id}/xlsx?days=30`
+dengan token dashboard. Rentang 1, 30, 365 dan 1825 hari memakai interval
+5 menit, 1 jam, 1 hari dan 1 hari. Setiap interval diberi label waktu
+mulai UTC. Interval pertama dan terakhir bisa parsial. Agregat yang
+dimulai sebelum batas rentang tidak dihitung.
+
+Lembar Data memuat rata-rata tertimbang, minimum, maksimum, jumlah
+pengukuran dan jumlah sampel CRIT dalam satuan layanan saat ini.
+Interval kosong di antara pengukuran tetap kosong. Lembar Grafik
+menampilkan tiga seri Excel asli. Tanpa pengukuran API mengembalikan
+404. Maksimal dua ekspor bersamaan per replika, selebihnya mendapat 429.
+
+Generator OOXML diadaptasi dari `crates/cmk-exporter/src/xlsx.rs`
+milik Dot-Dodik/AddOn-cmk-Rust (bff7573, MIT, lihat LICENSE-cmk-exporter).
+Sumbernya sampel dan agregat PostgreSQL dalam satu query.
+
+### Laporan terjadwal
+
+Migrasi 18 membuat tabel kosong. Administrator PostgreSQL dapat menjadwalkan
+satu laporan per pasangan layanan dan rentang. Contoh untuk CPU pada hari
+kerja pukul 08.00 WIB dengan riwayat 30 hari.
+
+```sql
+INSERT INTO report_schedule(check_id,days,zone,daily_at,weekdays)
+SELECT id,30,'WIB','08:00',true FROM checks
+WHERE site='lab' AND host='sample' AND service='CPU'
+ON CONFLICT(check_id,days) DO UPDATE SET zone=excluded.zone,
+ daily_at=excluded.daily_at,weekdays=excluded.weekdays;
+```
+
+Gunakan WIB, WITA atau WIT. Perubahan jadwal menghapus hasil lama dan
+menjadwalkan ulang. Hapus baris untuk berhenti dan menghapus file.
+Server menyimpan satu XLSX sukses terakhir per jadwal di PostgreSQL.
+Pilih rentang yang sama di detail layanan lalu tekan **Hasil terjadwal**
+atau gunakan `GET /api/checks/{id}/scheduled?days=30`. Hak akses sama
+dengan ekspor langsung. Tidak ada pengiriman keluar.
+
+Setiap klaim memiliki nomor generasi sekali pakai. Hasil kedaluwarsa
+atau berulang tidak dapat menimpa laporan baru. Uji dengan dua replika
+tersedia di scripts/test-ha.sh.
+
+Pekerja mengklaim satu jadwal selama dua menit. Jadwal yang terlewat
+dijalankan sekali dengan rentang relatif terhadap waktu pembuatan.
+Jika gagal, hasil sukses terakhir dipertahankan. Pekerja mencoba kembali
+dua kali dengan jeda lima menit lalu kembali ke jadwal harian. Periksa
+`generated_at`, `due` dan `failures` di tabel untuk melihat status.
 
 ## Cardbook
 
@@ -73,24 +334,6 @@ Klik NOC lagi untuk kembali ke daftar layanan.
 
 Monitoring untuk lab privat dengan agen Linux, Windows dan Android. Gunakan direktori yang berisi compose.yaml sebagai root proyek. Implementasi independen ini belum setara Checkmk Enterprise.
 
-## Jalankan dengan Docker Compose
-
-Gunakan Linux, macOS atau WSL dengan Docker, Compose v2 yang mendukung --wait, sh dan OpenSSL. Build pertama mengunduh image dan dependensi Rust. Dari folder berisi compose.yaml jalankan berikut ini.
-
-```sh
-sh scripts/init.sh
-docker compose config --quiet
-docker compose build server
-docker compose up -d --wait
-docker compose ps
-```
-
-Buka [dashboard lokal](http://127.0.0.1:8080). Ambil nilai ADMIN_TOKEN dari file .env lokal dan masukkan ke form login. Tunggu sekitar 15 detik untuk laporan pertama. Klik satu service untuk melihat grafik dan event. Untuk masalah WARN, CRIT atau UNKNOWN, tulis catatan lalu klik Acknowledge. ACK hilang otomatis ketika status berubah. Refresh browser untuk keluar.
-
-File .env dibuat dengan nilai acak. Skrip tidak menimpa konfigurasi lama. Jangan unggah .env, salinan backup atau token ke GitHub. Jika DB sudah diinisialisasi, mengganti DB_PASSWORD di .env saja tidak mengganti password dalam volume PostgreSQL.
-
-Port dashboard hanya terikat di loopback host Docker. Pada server remote gunakan tunnel privat ke port lokal tersebut. Ganti PORT di .env jika 8080 sudah terpakai. Jangan membuka endpoint HTTP ini ke internet. Login menggunakan bearer token operator tunggal di memori halaman. Agen memakai token bersama yang berbeda, tanpa identitas per host. Gunakan hanya di lingkungan tepercaya.
-
 ## Apa yang berjalan
 
 | Layanan | Tugas |
@@ -103,7 +346,19 @@ Collector membaca CPU selama satu detik dari /proc/stat, memori dari MemAvailabl
 
 CPU, memori dan disk memakai ambang bawaan 80% WARN dan 95% CRIT. Mesin menerapkan perubahan langsung. Jika tidak ada laporan selama 180 detik, pemeriksaan berkala setiap 15 detik menandai status UNKNOWN. Nilai yang ditampilkan tetap observasi terakhir. ACTIVE menandakan laporan masih baru dan tidak memastikan semua service OK. Identitas unik terdiri dari site, host dan service. Gunakan nama host berbeda per site. Filter pencarian dan status hanya mengubah tabel. Statistik atas mengikuti site yang dipilih.
 
-Retensi sampel 24 jam dan riwayat event 30 hari, dibersihkan per jam. Grafik menampilkan maksimal 120 sampel dengan jarak horizontal seragam per observasi. Tabel menampilkan 50 service per halaman. Ringkasan site belum melakukan replikasi antarserver.
+Sampel mentah tersedia selama 24 jam. Setelah itu pekerja pemeliharaan
+memindahkan data ke tabel PostgreSQL `sample_rollups` secara bertahap.
+Usia dihitung sejak pengukuran. Resolusi 5 menit berlaku hingga 30 hari,
+1 jam hingga 1 tahun dan 1 hari hingga 5 tahun. Batas interval mengikuti UTC.
+Hanya interval yang seluruhnya melewati ambang yang dipindah atau dihapus.
+Setiap 15 detik pekerja menangani hingga 25.000 baris per tingkat, sehingga
+retensi bisa lebih panjang saat ada penumpukan. Pemindahan bersifat atomik.
+Riwayat yang sudah dihapus versi lama tidak dapat dipulihkan.
+
+Hitung rata-rata dengan `sum(total)/sum(observations)` per layanan dan
+satuan. Kolom `low` dan `high` menyimpan ekstrem. Status lama tanpa
+penilaian menggunakan `UNRATED`. Laporan 24 jam tetap memakai data mentah.
+Riwayat event disimpan 30 hari dan dibersihkan per jam. Grafik menampilkan maksimal 120 sampel dengan jarak horizontal seragam per observasi. Tabel menampilkan 50 service per halaman. Ringkasan site belum melakukan replikasi antarserver.
 
 ## Host Management dan Service Discovery
 
@@ -671,7 +926,7 @@ host, token, sertifikat privat atau kunci bersama paket.
 ### Linux
 
 Di direktori unduhan jalankan `sha256sum -c *.deb.sha256`, kemudian
-`sudo apt install ./hwmonitoring-agent-2.4.0-linux-amd64.deb`.
+`sudo apt install ./hwmonitoring-agent-3.0.0-linux-amd64.deb`.
 Paket menempatkan biner di /usr/bin dan tidak menyalakan layanan otomatis.
 Siapkan /etc/hwmonitoring/agent.env secara privat sesuai bagian agen Linux.
 Jika pernah memasang unit secara manual, periksa lokasi executable di unit

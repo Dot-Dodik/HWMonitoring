@@ -36,8 +36,19 @@ export DATABASE_URL=postgresql://postgres@127.0.0.1:55648/postgres BIND_ADDR=127
 export POLL_ROLE=central PULL_TARGETS=lab/device=snmpv3:127.0.0.1:21161 SNMP_CONFIG_ROOT="$dir/conf"
 target/debug/server >"$dir/api.log" 2>&1 &
 api=$!
-sleep 1
-kill -0 "$api"
+# The server may still be migrating its private database on a busy runner.
+# Only probe readiness. Do not retry the state-changing test requests.
+attempt=0
+until curl --noproxy '*' -fs --max-time 1 http://127.0.0.1:18086/healthz >/dev/null; do
+  kill -0 "$api" "$db" "$device"
+  attempt=$((attempt + 1))
+  if [ "$attempt" -ge 50 ]; then
+    echo "Disposable server did not become ready" >&2
+    exit 1
+  fi
+  sleep 0.2
+done
+kill -0 "$api" "$db" "$device"
 python3 - <<'PY'
 import json,os,http.client
 def call(path,data=None,expected=200):

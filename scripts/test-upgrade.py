@@ -1,14 +1,22 @@
 """Start the release server twice against supported disposable databases."""
 import json
+import io
+import zipfile
+from xml.etree import ElementTree
 import tempfile
 from pathlib import Path
 from contextlib import closing
 from http.client import HTTPConnection
 import subprocess as sp
+import socketserver
+import threading
+import time
 
 from benchmark import run, LOCAL
 
 BASELINES = (
+    ("v2.4.0", "41a5ac6e10fd0abfbd6bc5ee5d6bd0444aa0cfe75bb0058e1b53052d1f466a1d", 16),
+    ("v2.3.0", "1c4660d544b114964c07e3bef1a1b55e445c87293d01e341b8a45accda8ae4ce", 15),
     ("v1.0.0", "9a8b276c60d2448a520697a2e4bcf55540e15d9af4468f3d7aa89c029af68598", 9),
     ("v1.8.0", "a80d0e0e020cef0aae1be8d44215cf51072ddfd5504f87fae3055444020a4228", 13),
 )
@@ -23,6 +31,56 @@ def seed(sql, commit, revision):
         VALUES ('lab','legacy','CPU',95,'CRIT','investigating',70,90,'%');
         INSERT INTO samples(check_id,value,state) SELECT id,value,state FROM checks;
         COMMIT;""")
+    if revision == 16:
+        sql("""INSERT INTO contact_policy(person,zone,daily_at,weekdays,delay_minutes,cooldown_minutes)
+            VALUES ('pic','WITA','08:30',true,0,0),
+                   ('supervisor','WIT',NULL,false,45,0),
+                   ('it_ops','WIB',NULL,false,0,15)""")
+    if revision == 15:
+        # A real v2.3 queue row has neither digest metadata nor a policy.
+        sql("""BEGIN;
+            INSERT INTO host_cardbook(host_id,revision,contacts)
+            VALUES(1,7,'{"pic":{"email":"legacy@example.invalid"}}');
+            INSERT INTO contact_queue(notification,host_id,revision,channel,person,attempts,due)
+            SELECT id,1,7,'email','pic',2,now()+interval '1 day'
+            FROM notifications WHERE check_id=1 ORDER BY id LIMIT 1;
+            COMMIT;""")
+
+
+def verify_restore(sql):
+    result = sql("""SELECT (SELECT max(revision) FROM rustmon_migrations),
+        h.alias,c.ack,c.rule_warn,c.rule_crit,s.value,b.revision,
+        b.contacts->'pic'->>'email',q.attempts,
+        (SELECT count(*) FROM monitored_hosts)
+        FROM monitored_hosts h JOIN checks c USING(site,host)
+        JOIN samples s ON s.check_id=c.id
+        JOIN host_cardbook b ON b.host_id=h.id
+        JOIN contact_queue q ON q.host_id=h.id AND q.revision=b.revision
+        WHERE c.service='CPU' AND h.host='legacy'""")
+    if result != "15|Before upgrade|investigating|70|90|95|7|legacy@example.invalid|2|1":
+        raise RuntimeError("restored v2.3 snapshot differs from seed")
+    print("PASS v2.3 database restore after two starts")
+
+
+def verify_export(data):
+    with zipfile.ZipFile(io.BytesIO(data)) as book:
+        if book.testzip() is not None:
+            raise RuntimeError("invalid export CRC")
+        cells = []
+        for name in book.namelist():
+            if name.startswith("xl/worksheets/sheet") and name.endswith(".xml"):
+                cells.extend(ElementTree.fromstring(book.read(name)).itertext())
+        content = " ".join(cells)
+        if "SLA 24 jam" not in book.read("xl/workbook.xml").decode():
+            raise RuntimeError("missing daily SLA worksheet")
+        hourly = [ElementTree.fromstring(book.read(name)) for name in book.namelist()
+                  if name.startswith("xl/worksheets/sheet") and name.endswith(".xml")
+                  and b"Tanpa data (detik)" in book.read(name)]
+        if len(hourly) != 1 or len(hourly[0].findall(".//{*}row")) != 25:
+            raise RuntimeError("expected hourly header plus 24 rows")
+        print("PASS daily XLSX with 24 SLA rows")
+        if "legacy" not in content or "CPU" not in content or "legacy@example.invalid" in content:
+            raise RuntimeError("unexpected service or contact in migrated export")
 
 
 def verify(port, token, admin, sql, server, revision):
@@ -35,6 +93,8 @@ def verify(port, token, admin, sql, server, revision):
             if res.status != (204 if payload else 200):
                 raise RuntimeError(f"{path} returned {res.status}")
             if not payload:
+                if "/xlsx?" in path:
+                    return res.read()
                 return json.load(res)
 
     item = request("checks/1", admin)
@@ -44,10 +104,35 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},16)") != "2":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27)") != "11":
         raise RuntimeError("missing migrations")
-    if sql("SELECT count(*) FROM host_cardbook") != "0":
+    if request("local-admin", admin) != {"setup": True}:
+        raise RuntimeError("expected uninitialized local admin after legacy upgrade")
+    if revision == 15:
+        verify_export(request("checks/1/xlsx?days=1", admin))
+        saved = sql("""SELECT b.revision,b.contacts->'pic'->>'email',q.attempts,
+            q.digest_at IS NULL AND q.items IS NULL AND NOT q.escalation,
+            contact_message(q) FROM contact_queue q JOIN host_cardbook b USING(host_id)
+            WHERE q.revision=b.revision AND q.due>now()""")
+        if saved != "7|legacy@example.invalid|2|t|CRIT lab legacy CPU":
+            raise RuntimeError("legacy contact delivery changed")
+    elif sql("SELECT count(*) FROM host_cardbook") != "0":
         raise RuntimeError("unexpected contacts")
+    expected_policies = 3 if revision == 16 else 0
+    if sql("SELECT count(*) FROM report_schedule") != "0" or (
+            sql("SELECT count(*) FROM contact_policy") != str(expected_policies)):
+        raise RuntimeError("upgrade changed scheduling")
+    if revision == 16:
+        preserved = sql("""SELECT count(*) FROM contact_policy WHERE
+            (person='pic' AND zone='WITA' AND daily_at=time '08:30' AND weekdays
+             AND delay_minutes=0 AND cooldown_minutes=0) OR
+            (person='supervisor' AND zone='WIT' AND daily_at IS NULL AND NOT weekdays
+             AND delay_minutes=45 AND cooldown_minutes=0) OR
+            (person='it_ops' AND zone='WIB' AND daily_at IS NULL AND NOT weekdays
+             AND delay_minutes=0 AND cooldown_minutes=15)""")
+        if preserved != "3":
+            raise RuntimeError("v2.4 Cardbook policies changed")
+        print("PASS v2.4 digest schedule, escalation and cooldown")
     if sql("SELECT count(*) FROM webhook_queue") != "0":
         raise RuntimeError("unexpected notification")
     if len(item["history"]) == 1:
@@ -61,12 +146,1091 @@ def verify(port, token, admin, sql, server, revision):
     print("PASS legacy data, ACK, rule, alias and v1/v2 ingestion")
 
 
+def inventory_check(port, token, admin, sql):
+    def call(body=None, key=token, status=204):
+        path = "/api/inventory" if body else "/api/hosts/" + host_id
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("POST" if body else "GET", path, json.dumps(body) if body else None,
+                         {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+            res = conn.getresponse()
+            assert res.status == status, (path, status, res.status)
+            if status == 200:
+                return json.load(res)["inventory"]
+
+    host_id = sql("SELECT id FROM monitored_hosts WHERE site='fixture' AND host='node-1'")
+    assert call(None, admin, 200) is None
+    packages = [[f"sample-{n}", "1.0"] for n in range(1200)]
+    report = dict(site="fixture", host="node-1", cpu="Lab CPU", memory_kib=8388608,
+                  os="Linux", packages=packages)
+    call(report, "invalid", 401)
+    call(dict(report, site="other"), status=404)
+    call(dict(report, memory_kib=-1), status=422)
+    call(dict(report, packages=[["pkg", ""]]), status=422)
+    call(report)
+    inv = call(None, admin, 200)
+    assert not inv["stale"] and inv["data"]["packages"] == packages
+    sql("UPDATE host_inventory SET received_at=now()-interval '49 hours'")
+    assert call(None, admin, 200)["stale"]
+    call(dict(report, packages=[], model="Lab workstation"))
+    updated = call(None, admin, 200)
+    assert updated["data"]["packages"] == [] and not updated["stale"]
+    assert updated["data"]["model"] == "Lab workstation"
+    assert sql("SELECT count(*) FROM host_inventory") == "1"
+    assert sql("SELECT count(*) FROM checks") == "1515"
+    print("PASS inventory validation, isolation, replacement and freshness")
+
+
+def bulk_check(port, admin, sql):
+    def call(payload=None, status=200):
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("POST" if payload else "GET", "/api/bulk",
+                         json.dumps(payload) if payload else None,
+                         {"Authorization": "Bearer " + admin, "Content-Type": "application/json"})
+            response = conn.getresponse()
+            assert response.status == status, (response.status, response.read())
+            if status == 200:
+                return json.load(response)
+
+    def target(service):
+        return json.loads(sql("SELECT json_build_object('id',id,'changed',changed,"
+                              "'revision',downtime_revision) FROM checks "
+                              f"WHERE service='service-{service}'"))
+
+    ok, warn = target(1), target(1340)
+    req = dict(action="ack", start=0, minutes=0, note="lab",
+               targets=[ok, warn], request_id="a"*32)
+    call(dict(req, targets=[warn, warn]), 400)
+    call(dict(req, targets=[]), 400)
+    call(dict(req, targets=[warn]*51), 400)
+    result = call(req)
+    assert {r["id"]: r["result"] for r in result} == {ok["id"]: "ok", warn["id"]: "applied"}
+    assert call(req) == result and len(call()) == 1
+    call(dict(req, note="conflict"), 409)
+    assert call(dict(req, targets=[warn], request_id="b"*32))[0]["result"] == "acknowledged"
+
+    maintenance = dict(req, action="downtime", minutes=60, targets=[ok], request_id="c"*32)
+    call(dict(maintenance, minutes=0), 400)
+    call(dict(maintenance, minutes=10081), 400)
+    assert call(maintenance)[0]["result"] == "applied"
+    assert call(maintenance)[0]["result"] == "applied"
+    assert target(1)["revision"] == 1
+    assert call(dict(maintenance, request_id="d"*32, targets=[target(1)]))[0]["result"] == "overlap"
+    check_id = ok["id"]
+    count = f"SELECT count(*) FROM notifications WHERE check_id={check_id}"
+    before = sql(count)
+    sql(f"UPDATE checks SET state='CRIT',changed=now() WHERE id={check_id}")
+    assert sql(count) == before
+    assert sql(f"SELECT count(*) FROM events WHERE state='CRIT' AND check_id={check_id}") != "0"
+    assert call(dict(req, targets=[ok], request_id="e"*32))[0]["result"] == "stale"
+    cancel = dict(req, action="cancel", targets=[target(1)], request_id="f"*32)
+    assert call(cancel)[0]["result"] == "applied"
+    assert call(dict(cancel, request_id="1"*32))[0]["result"] == "stale"
+    sql(f"UPDATE checks SET state='OK',changed=now() WHERE id={check_id}")
+    assert int(sql(count)) == int(before) + 1
+    future = int(sql("SELECT extract(epoch FROM now())::bigint + 3600"))
+    scheduled = dict(maintenance, targets=[target(1)], start=future, request_id="2"*32)
+    assert call(scheduled)[0]["result"] == "applied"
+    sql(f"UPDATE checks SET state='WARN',changed=now() WHERE id={check_id}")
+    assert int(sql(count)) == int(before) + 2
+    sql(f"UPDATE checks SET downtime_start=1,downtime_end=2 WHERE id={check_id}")
+    sql(f"UPDATE checks SET state='OK',changed=now() WHERE id={check_id}")
+    assert int(sql(count)) == int(before) + 3
+    assert call()[0]["action"] == "downtime"
+    print("PASS bulk actions, idempotency, audit, stale targets and downtime boundaries")
+
+
+def setup_check(port, admin, sql):
+    def call(path, body=None, code=200):
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("GET" if body is None else "POST", "/api/" + path,
+                         None if body is None else json.dumps(body),
+                         {"Authorization": "Bearer " + admin, "Content-Type": "application/json"})
+            response = conn.getresponse()
+            if code is None and response.status == 409:
+                return None
+            assert response.status == (code or 200), (path, response.status, response.read())
+            if response.status == 200:
+                return json.load(response)
+
+    # No dispatcher or contact URLs in this disposable cluster.
+    path = "hosts/" + sql("SELECT id FROM monitored_hosts WHERE site='fixture' AND host='node-1'") + "/contacts"
+    first, second = call(path), call(path)
+    assert first == second == dict(revision=0, contacts={})
+    first["contacts"] = {"pic": {"name": "Synthetic", "email": "one@example.invalid"}}
+    call(path, first, 204)
+    call(path, second, 409)
+    newer = call(path)
+    assert newer == dict(revision=1, contacts=first["contacts"])
+    call(path, dict(revision=1, contacts={"pic": {"email": "invalid"}}), 422)
+    assert call(path) == newer
+    call(path, dict(revision=1, contacts={}), 204)
+    call(path, newer, 409)
+    assert call(path) == dict(revision=2, contacts={})
+    print("PASS Cardbook competing edits, invalid address, clear and stale revision")
+
+    # Insert the owner's copy last, so ID ordering alone would hide it.
+    sql("""INSERT INTO dashboard_layouts(owner,site,reader,layout)
+        SELECT 'ldap/fixture-'||n,'pages',
+               CASE WHEN n<=105 THEN 'token/admin' ELSE NULL END,'{}'::jsonb
+        FROM generate_series(1,110) AS n;""")
+    layout = dict(site="pages", revision=0, reader="token/viewer", order=[0,1,2,3], wide=[])
+    saved = call("layouts", layout)
+    path = "layouts?site=pages"
+    first = call(path)
+    assert len(first) == 100 and first[0]["mine"] and first[0]["id"] == saved["id"]
+    cursor = str(first[-1]["id"])
+    second = call(path + "&after=" + cursor)
+    assert len(second) == 6 and len({r["id"] for r in first + second}) == 106
+    assert all(r["layout"] is None and not r["mine"] for r in second)
+    call(path + "&after=0", code=400)
+    call(path + "&after=" + cursor + "&id=" + str(saved["id"]), code=400)
+    layout.update(id=saved["id"], revision=saved["revision"], reader=None)
+    call("layouts", layout)
+    assert call(path)[0]["reader"] is None
+    print("PASS paged layout ACL, owner priority, private rows and revocation")
+
+    def config(index):
+        return dict(site="fixture", host=f"node-{index}", alias="", status="paused",
+                    id=int(sql(f"SELECT id FROM monitored_hosts WHERE host='node-{index}'")),
+                    mode="push", revision=1)
+
+    a, b = config(2), config(3)
+    endpoint = "host-changes"
+    host = "hosts/" + str(a["id"])
+    before = call(host)
+    call(endpoint, [], 400)
+    call(endpoint, [a, a], 400)
+    call(endpoint, [a, dict(b, site="other")], 409)
+    call(endpoint, [a, dict(b, revision=2)], 409)
+    call(endpoint, [a, dict(b, mode="pull", status="enabled")], 422)
+    assert call(host)["host"]["status"] == "enabled"
+    assert call(host + "/history") == []
+    assert len(call(endpoint, [a, b])) == 2
+    call(endpoint, [a, b], 409)
+    history = call(host + "/history")
+    assert len(history) == 1 and history[0]["status"] == "enabled"
+    assert call(host)["host"]["status"] == "paused"
+    restored = [dict(item, status="enabled", revision=2) for item in (a, b)]
+    assert len(call(endpoint, restored)) == 2
+    assert call(host)["services"] == before["services"]
+    for revision in range(3, 25):
+        call("hosts", dict(restored[0], revision=revision, alias=f"rev-{revision}"))
+    revisions = call(host + "/history")
+    assert [row["revision"] for row in revisions] == list(range(24, 4, -1))
+    check = before["services"][0]
+    service = host + "/services/" + str(check["id"])
+    decision = dict(previous="active", decision="ignored", seen=check["seen"], misses=0)
+    call(service, dict(decision, decision="active"), 400)
+    call(service, decision, 204)
+    call(service, decision, 409)
+    call(service, dict(decision, previous="ignored", decision="active"), 204)
+    # Lab only. Simulate a competing administrator before the second batch.
+    batches = [[dict(config(i), alias="pilot", status="enabled") for i in (n, n+1)]
+               for n in (4, 6, 8)]
+    call("hosts", dict(batches[1][1], alias="concurrent"))
+    undo = []
+    recipe = dict(revision=2, interval=30, plugins=["queue"])
+    for batch in batches:
+        applied = call(endpoint, batch, code=None)
+        if applied is None:
+            break
+        assert sorted(row["id"] for row in applied) == sorted(item["id"] for item in batch)
+        for item in batch:
+            path = "hosts/" + str(item["id"])
+            old = call(path + "/history")[0]
+            undo.append(dict(item, alias=old["alias"], mode=old["mode"],
+                             status=old["status"], revision=old["revision"] + 1))
+            call(path + "/profile", dict(recipe, plugins=["queue", "queue"]), 400)
+            assert call(path + "/profile", recipe) == dict(
+                recipe, version=1, site="fixture", host=item["host"], mode="push")
+    assert len(undo) == 2
+    assert len(call(endpoint, undo)) == 2
+    for item in undo:
+        path = "hosts/" + str(item["id"])
+        call(path + "/profile", recipe, 409)
+        current = call(path)["host"]
+        assert current["revision"] == 3
+        assert all(current[key] == item[key] for key in ("alias", "mode", "status"))
+    assert call("hosts/" + str(batches[1][1]["id"]))["host"]["alias"] == "concurrent"
+    for item in [batches[1][0], *batches[2]]:
+        assert call("hosts/" + str(item["id"]) + "/history") == []
+    print("PASS profile batches stop on conflict and restore pilot settings")
+    print("PASS grouped activation, stale rollback, 20 revisions and discovery conflicts")
+
+
+def poll_window_check(sql):
+    """Exercise real claim SQL in a transaction invisible to other sessions."""
+    claim = (Path(__file__).resolve().parents[1] / "src/claim.sql").read_text()
+    result = sql("""
+        BEGIN;
+        CREATE TEMP TABLE monitored_hosts
+            (LIKE public.monitored_hosts INCLUDING ALL) ON COMMIT DROP;
+        INSERT INTO monitored_hosts(site,host,mode,status,last_seen,next_poll)
+        SELECT 'window', 'node-'||n,
+            CASE WHEN n=1 THEN 'push' WHEN n IN (2,7) THEN 'hybrid' ELSE 'pull' END,
+            CASE WHEN n=3 THEN 'paused' WHEN n=4 THEN 'archived' ELSE 'enabled' END,
+            CASE WHEN n=2 THEN now() ELSE now()-interval '3 minutes' END,
+            CASE WHEN n=5 THEN now()+interval '1 hour' ELSE now()-interval '1 minute' END
+        FROM generate_series(1,10000) n ORDER BY n;
+        CREATE FUNCTION pg_temp.targets() RETURNS text[] LANGUAGE SQL AS $targets$
+            SELECT array_agg('window/node-'||n) FROM generate_series(1,10000) n WHERE n<>6
+        $targets$;
+        PREPARE take_hosts(text[]) AS """ + claim + """;
+        EXECUTE take_hosts(pg_temp.targets());
+        EXECUTE take_hosts(pg_temp.targets());
+        SELECT count(*) FROM monitored_hosts WHERE next_poll=now()+interval '60 seconds';
+        ROLLBACK;
+    """).splitlines()
+    assert result[-1] == "32", result[-1:]
+    for batch, start in enumerate((7, 23)):
+        expected = {f"window|node-{i}|1" for i in range(start, start+16)}
+        assert set(result[16*batch:16*(batch+1)]) == expected, result
+    print("PASS 10000 synthetic candidates, two disjoint poll windows and hybrid eligibility")
+
+
+def workbook_sla_check(port, admin, sql):
+    # Fixed, expired spans keep totals stable across two independent HTTP reads.
+    from math import isclose
+    # Bulk-action tests already scheduled and cancelled maintenance on the first check.
+    check = int(sql("""SELECT min(c.id) FROM checks c WHERE c.site='fixture'
+        AND c.downtime_revision=0
+        AND NOT EXISTS (SELECT 1 FROM service_maintenance m WHERE m.check_id=c.id)
+        AND NOT EXISTS (SELECT 1 FROM samples s WHERE s.check_id=c.id)"""))
+    def get(suffix, status=200):
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("GET", f"/api/checks/{check}{suffix}",
+                         headers={"Authorization": "Bearer " + admin})
+            res = conn.getresponse()
+            assert res.status == status, (suffix, res.status)
+            return res.read()
+
+    def verify(empty):
+        sla = json.loads(get(""))["sla"]
+        with zipfile.ZipFile(io.BytesIO(get("/xlsx?days=1"))) as book:
+            assert book.testzip() is None
+            manifest = ElementTree.fromstring(book.read("xl/workbook.xml"))
+            ids = {node.attrib["name"]: node.attrib["sheetId"]
+                   for node in manifest.findall(".//{*}sheet")}
+            assert ("Grafik" in ids) == (not empty)
+            def numbers(name):
+                sheet = ElementTree.fromstring(book.read(f"xl/worksheets/sheet{ids[name]}.xml"))
+                return {c.attrib["r"]: float(c.findtext("{*}v")) for c in sheet.findall(".//{*}c")
+                        if c.find("{*}v") is not None and c.get("t") != "s"}
+            summary = numbers("Ringkasan SLA")
+            hours = numbers("SLA 24 jam")
+            for i, code in enumerate(("WIB", "WITA", "WIT"), 21):
+                period = sla["office_hours"][code]
+                for col, field in zip("BCDEFGH", ("window_seconds", "up_seconds", "down_seconds",
+                                                 "unknown_state_seconds", "gap_seconds",
+                                                 "maintenance_seconds", "measured_seconds")):
+                    # The API and XLSX windows end at different instants.
+                    assert isclose(summary[f"{col}{i}"], period[field], abs_tol=5)
+                assert (f"I{i}" in summary) == (summary[f"H{i}"] > 0)
+                if summary[f"H{i}"] > 0:
+                    assert isclose(summary[f"I{i}"], 100 * summary[f"C{i}"] / summary[f"H{i}"])
+                assert isclose(sum(summary[f"{col}{i}"] for col in "CDEF"), summary[f"B{i}"])
+            assert summary["B5"] == 86400
+            for col, row, field in [("B", 6, "up_seconds"), ("C", 7, "down_seconds"),
+                                    ("G", 8, "unknown_state_seconds"), ("H", 9, "gap_seconds"),
+                                    ("J", 15, "maintenance_seconds"), ("K", 16, "maintenance_down_seconds"),
+                                    ("L", 17, "outside_measured_seconds")]:
+                total = sum(hours[f"{col}{i}"] for i in range(2, 26))
+                assert isclose(total, summary[f"B{row}"]) and isclose(total, sla[field])
+            for i in range(2, 26):
+                measured = hours[f"I{i}"]
+                assert isclose(measured, hours[f"B{i}"] + hours[f"C{i}"])
+                assert isclose(hours[f"D{i}"], hours[f"G{i}"] + hours[f"H{i}"])
+                assert isclose(measured + hours[f"D{i}"], 3600)
+                assert (f"F{i}" in hours) == (measured > 0)
+                assert (f"M{i}" in hours) == (hours[f"L{i}"] > 0)
+                assert 0 <= hours[f"K{i}"] <= hours[f"J{i}"] <= 3600
+            assert isclose(summary["B11"], sla["coverage_pct"])
+            if empty:
+                assert summary["B10"] == 0 and "B12" not in summary
+                assert "B18" not in summary and sla["outside_availability_pct"] is None
+                assert sla["availability_pct"] is None and summary["B9"] == 86400
+            else:
+                assert summary["B10"] == 360 and summary["B8"] == 180
+                assert summary["B12"] == sla["availability_pct"] == 50
+                assert (summary["B15"], summary["B16"], summary["B17"]) == (340, 180, 180)
+                assert summary["B18"] == sla["outside_availability_pct"] == 100
+
+    # Cancel both a future slot and an active slot on the same transaction clock.
+    cancelled = sql(f"""BEGIN;
+        UPDATE checks SET downtime_start=floor(extract(epoch FROM now()))::bigint+60,
+            downtime_end=floor(extract(epoch FROM now()))::bigint+180,
+            downtime_revision=downtime_revision+1 WHERE id={check};
+        UPDATE checks SET downtime_start=0,downtime_end=0,downtime_revision=downtime_revision+1
+            WHERE id={check};
+        UPDATE checks SET downtime_start=floor(extract(epoch FROM now()))::bigint-60,
+            downtime_end=floor(extract(epoch FROM now()))::bigint+180,
+            downtime_revision=downtime_revision+1 WHERE id={check};
+        UPDATE checks SET downtime_start=0,downtime_end=0,downtime_revision=downtime_revision+1
+            WHERE id={check};
+        SELECT count(*) FILTER (WHERE ends=starts),count(*) FILTER (WHERE ends=now() AND starts<ends)
+          FROM service_maintenance WHERE check_id={check};
+        ROLLBACK;""")
+    assert cancelled == "1|1", cancelled
+    verify(True)
+    get("/xlsx?days=7", 404)
+    sql(f"""INSERT INTO samples(check_id,ts,value,state,unit)
+        SELECT c.id,now()-age*interval '1 second',1,t.state,c.unit FROM checks c
+        CROSS JOIN (VALUES (7200,'OK'),(5400,'CRIT'),(3600,'UNKNOWN')) AS t(age,state)
+        WHERE c.id={check}""")
+    sql(f"""INSERT INTO service_maintenance(check_id,revision,starts,ends)
+        SELECT {check},rev,now()-a*interval '1 second',now()-b*interval '1 second'
+        FROM (VALUES (9001,5460,5280),(9002,5340,5220),(9003,3650,3550)) t(rev,a,b)""")
+    verify(False)
+    print("PASS maintenance union, cross-hour allocation, unadjusted and adjusted SLA")
+    print("PASS daily XLSX and API reconciliation, UNKNOWN, gaps and zero coverage")
+
+
+def hourly_check(sql):
+    # Keep the query and all samples on a single transaction clock.
+    query = (Path(__file__).resolve().parents[1] / "src/detail.sql").read_text()
+    check = int(sql("SELECT min(id) FROM checks WHERE site='fixture'"))
+    result = sql(f"""
+        BEGIN;
+        CREATE TEMP TABLE samples (LIKE public.samples INCLUDING DEFAULTS) ON COMMIT DROP;
+        INSERT INTO samples(check_id,ts,value,state)
+        SELECT {check},now()-age*interval '1 second',0,state FROM (VALUES
+            (86460,'WARN'), (3660,'CRIT'), (3650,'CRIT'), (3630,NULL), (3540,'OK'),
+            (3510,'UNKNOWN'), (90,'WARN')) AS times(age,state);
+        PREPARE history(bigint) AS """ + query + f""";
+        EXECUTE history({check});
+        TRUNCATE samples;
+        EXECUTE history({check});
+        INSERT INTO samples(check_id,ts,value,state)
+        SELECT {check},now()-i*interval '1 second',0,
+               CASE WHEN i%2=0 THEN 'OK' ELSE 'WARN' END
+        FROM generate_series(1,300) AS g(i);
+        EXECUTE history({check});
+        ROLLBACK;
+    """)
+    measured, empty, busy = [json.loads(line)["sla"] for line in result.splitlines()]
+    assert [(i["state"], i["seconds"]) for i in measured["timeline"]] == [
+        ("WARN", 120), ("GAP", 82620), ("CRIT", 120), ("OK", 30),
+        ("UNKNOWN", 180), ("GAP", 3240), ("WARN", 90)]
+    assert not measured["timeline_truncated"] and not empty["timeline_truncated"]
+    assert [(i["state"], i["seconds"]) for i in empty["timeline"]] == [("GAP", 86400)]
+    assert busy["timeline_truncated"] and len(busy["timeline"]) == 256
+    assert busy["up_seconds"] == 300 and busy["gap_seconds"] == 86100
+    for report in (measured, empty, busy):
+        spans = report["timeline"]
+        assert spans[-1]["end"] == report["end"]
+        assert all(a["end"] == b["start"] for a, b in zip(spans, spans[1:]))
+        assert sum(i["seconds"] for i in spans) == (256 if report is busy else 86400)
+    print("PASS chronological SLA intervals, gaps, merged states and bounded history")
+    def calendar_at(clock):
+        fixed = query.replace("now()", f"timestamptz '{clock}'")
+        rows = sql(f"""BEGIN;
+            SET LOCAL TIME ZONE 'America/New_York';
+            CREATE TEMP TABLE samples (LIKE public.samples INCLUDING DEFAULTS) ON COMMIT DROP;
+            CREATE TEMP TABLE service_maintenance(check_id bigint, starts timestamptz, ends timestamptz);
+            INSERT INTO samples(check_id,ts,value,state) VALUES
+              ({check},'2026-12-21 00:59:30+00',1,'WARN'),
+              ({check},'2026-12-21 08:59:00+00',1,'CRIT');
+            INSERT INTO service_maintenance VALUES
+              ({check},'2026-12-21 08:59:30+00','2026-12-21 09:00:30+00');
+            PREPARE office(bigint) AS {fixed};
+            EXECUTE office({check});
+            ROLLBACK;""")
+        return json.loads(rows)["sla"]["office_hours"]
+
+    monday = calendar_at("2026-12-21 09:02:00+00")
+    for zone, duration, up, down, maint in [
+        ("WIB", 28920, 150, 180, 60), ("WITA", 32400, 180, 60, 30), ("WIT", 32400, 180, 0, 0)
+    ]:
+        entry = monday[zone]
+        assert (entry["window_seconds"], entry["up_seconds"], entry["down_seconds"],
+                entry["maintenance_seconds"]) == (duration, up, down, maint), entry
+        assert entry["gap_seconds"] == duration - up - down
+    sunday = calendar_at("2026-12-20 09:02:00+00")
+    assert all(p["window_seconds"] == 0 and p["availability_pct"] is None for p in sunday.values())
+    tuesday = calendar_at("2026-12-22 05:00:00+00")
+    assert all(p["window_seconds"] == 32400 for p in tuesday.values())
+    print("PASS service calendars WIB WITA WIT, weekend, maintenance and two local dates")
+    hours = measured["hours"]
+    assert len(hours) == 24 and hours[0]["up_seconds"] == 120
+    assert hours[-2]["down_seconds"] == hours[-1]["down_seconds"] == 60
+    assert hours[-1]["up_seconds"] == 120
+    for field in ("up_seconds", "down_seconds", "unknown_seconds", "unknown_state_seconds", "gap_seconds"):
+        assert sum(item[field] for item in hours) == measured[field]
+    assert measured["up_seconds"] == 240 and measured["down_seconds"] == 120
+    assert measured["unknown_state_seconds"] == 180 and measured["gap_seconds"] == 85860
+    assert hours[-1]["unknown_state_seconds"] == 180
+    assert empty["unknown_state_seconds"] == 0 and empty["gap_seconds"] == 86400
+    for hour in hours + empty["hours"]:
+        assert hour["unknown_seconds"] == hour["gap_seconds"] + hour["unknown_state_seconds"]
+        assert hour["up_seconds"] + hour["down_seconds"] + hour["unknown_seconds"] == 3600
+    assert empty["availability_pct"] is None and empty["unknown_seconds"] == 86400
+    assert len(empty["hours"]) == 24
+    assert all(item["availability_pct"] is None and item["coverage_pct"] == 0
+               for item in empty["hours"])
+    print("PASS hourly SLA boundaries, gaps, replay, empty coverage and daily totals")
+
+
+def scoped_workbooks(port, admin, sql):
+    def download(query, status=200):
+        with closing(HTTPConnection(LOCAL, port, timeout=12)) as conn:
+            conn.request("GET", "/api/reports/xlsx?" + query,
+                         headers={"Authorization": "Bearer " + admin})
+            response = conn.getresponse()
+            assert response.status == status, (query, response.status)
+            data = response.read()
+            if status != 200:
+                return
+            assert "no-store" in response.getheader("Cache-Control")
+        with zipfile.ZipFile(io.BytesIO(data)) as book:
+            assert book.testzip() is None
+            sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+            assert not sheet.findall(".//{*}f")
+            return [[o.text for o in row.findall(".//{*}t")]
+                    for row in sheet.findall(".//{*}row")][1:]
+
+    live = "scope=live_services&site=fixture"
+    history = "scope=alerts&site=fixture&host=node-1"
+    rows = download(live)
+    assert len(rows) == 1515 and all(r[0] == "fixture" for r in rows)
+    assert any(r[-1] == "STALE" for r in rows)
+    subset = download(live + "&host=node-1")
+    assert len(subset) == 23 and all(r[1] == "node-1" for r in subset)
+    download("scope=service_sla&site=fixture", 413)
+    download(live + "&host=absent", 404)
+    download("scope=full&site=fixture", 400)
+    download("scope=alerts", 400)
+    download(live + "&page=1", 400)
+    check = int(sql("SELECT min(id) FROM checks WHERE site='fixture' AND host='node-1'"))
+    sql(f"""INSERT INTO events(check_id,ts,state,note) VALUES
+        ({check},now()-interval '25 hours','CRIT','old fixture'),
+        ({check},now(),'WARN','private fixture')""")
+    events = download(history)
+    assert len(events) == 24 and all(r[1] == "node-1" for r in events)
+    assert events[0][-1] == "Other" and "private fixture" not in str(events)
+    sql(f"""INSERT INTO events(check_id,state,note)
+        SELECT {check},'WARN','overflow fixture' FROM generate_series(1,10001)""")
+    download(history, 413)
+    download("scope=full&site=fixture&host=node-1", 413)
+    sql(f"DELETE FROM events WHERE check_id={check} AND note LIKE '% fixture'")
+    print("PASS scoped service and event XLSX, UTC window, note exclusion, host filter and overflow")
+
+
+def period_comparison(port, admin, sql):
+    from datetime import datetime
+
+    check = int(sql("""INSERT INTO monitored_hosts(site,host) VALUES ('period','node');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        VALUES ('period','node','Load',0,'OK','%') RETURNING id"""))
+
+    def compare(query="seconds=300", status=200, key=admin):
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("GET", f"/api/checks/{check}/comparison?" + query,
+                         headers={"Authorization": "Bearer " + key} if key else {})
+            res = conn.getresponse()
+            assert res.status == status, (status, res.status)
+            if status == 200:
+                return json.load(res)
+
+    compare(status=401, key=None)
+    compare("seconds=300&days=1", 400)
+    compare("seconds=301", 400)
+    empty = compare("days=1825")
+    for label in ("previous", "current"):
+        assert len(empty[label]) == 1825
+        assert all(p["samples"] == 0 and p["value"] is None for p in empty[label])
+    sql(f"""BEGIN;
+        INSERT INTO samples(check_id,ts,value,state,unit)
+        SELECT {check},now()-age*interval '1 second',v,'OK',u FROM (VALUES
+           (630,88,'%'),(570,0,'%'),(330,30,'%'),(270,10,'%'),(90,70,'%'),
+           (80,900,'ms'),(-90,999,'%')) AS x(age,v,u);
+        INSERT INTO sample_rollups(check_id,bucket,resolution,observations,total,low,high,unit,state)
+        VALUES ({check},now()-interval '265 seconds',300,3,90,20,40,'%','OK');
+        COMMIT;""")
+    data = compare()
+    assert (data["unit"], data["span"], data["seconds"]) == ("%", 300, 60)
+    previous, current = data["previous"], data["current"]
+    assert [p["value"] for p in previous] == [0, None, None, None, 30]
+    assert [p["value"] for p in current] == [25, None, None, 70, None]
+    assert (current[0]["low"], current[0]["high"], current[0]["samples"]) == (10, 40, 4)
+    times = [datetime.fromisoformat(p["ts"].replace("Z", "+00:00")) for p in previous + current]
+    assert all((b-a).total_seconds() == 60 for a, b in zip(times, times[1:]))
+    print("PASS adjacent graph windows, gaps, zero, unit filter, weighted rollups and bounds")
+
+
+def comparison_workbooks(port, admin, sql):
+    from urllib.parse import urlencode
+
+    def fetch(scope, names=None, code=200, host="probe", hosts=None, metric=None):
+        query = dict(site="compare", scope=scope)
+        if hosts is not None:
+            query["hosts"] = ",".join(hosts)
+        if metric is not None:
+            query["metric"] = metric
+        if host:
+            query["host"] = host
+        if names:
+            query["services"] = "||".join(names)
+        with closing(HTTPConnection(LOCAL, port, timeout=12)) as conn:
+            conn.request("GET", "/api/reports/xlsx?" + urlencode(query),
+                         headers={"Authorization": "Bearer " + admin})
+            res = conn.getresponse()
+            assert res.status == code, (scope, names, res.status)
+            if code == 200:
+                return zipfile.ZipFile(io.BytesIO(res.read()))
+
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host) VALUES ('compare','probe');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        SELECT 'compare','probe',name,0,'OK',unit FROM (VALUES
+          ('Loss A','%'),('Loss B','%'),('Delay','ms')) AS s(name,unit);
+        INSERT INTO samples(check_id,ts,value,state,unit)
+        SELECT c.id,now()-age*interval '1 sec',v,s,c.unit
+        FROM checks c CROSS JOIN (VALUES
+          (7100,10,'OK'),(7050,20,'CRIT'),(5400,40,'UNKNOWN')) AS d(age,v,s)
+        WHERE site='compare' AND service='Loss A';
+        INSERT INTO service_maintenance(check_id,revision,starts,ends)
+        SELECT id,rev,now()-a*interval '1 second',now()-b*interval '1 second'
+        FROM checks CROSS JOIN (VALUES (1,7050,6950),(2,7000,6870)) AS d(rev,a,b)
+        WHERE site='compare' AND service='Loss A';
+        COMMIT;""")
+    with fetch("service_sla") as book:
+        sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        records = sheet.findall(".//{*}row")[1:]
+        assert len(records) == 3
+        for row in records:
+            values = {c.attrib["r"][0]: float(c.findtext("{*}v")) for c in row.findall("{*}c")
+                      if c.find("{*}v") is not None}
+            if row.findall(".//{*}t")[2].text == "Loss A":
+                assert values["E"] == 50 and values["F"] == values["G"] == 180
+                assert abs(values["J"] - 5000 / 230) < 1e-6
+                assert [values[col] for col in "KLMN"] == [180, 180, 50, 100]
+            else:
+                assert values["H"] == 86400 and "J" not in values
+                assert values["K"] == values["L"] == values["M"] == 0 and "N" not in values
+    names = ["Loss B", "Loss A"]
+    with fetch("rrd_matrix", names) as book:
+        assert book.testzip() is None
+        sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        assert len(sheet.findall(".//{*}row")) == 289
+        assert [n.text for n in sheet.findall(".//{*}row")[0].findall(".//{*}t")][1:] == names
+        numbers = [(c.attrib["r"][0], float(c.findtext("{*}v"))) for c in sheet.findall(".//{*}c")
+                   if c.find("{*}v") is not None]
+        assert numbers == [("C", 15), ("C", 40)], numbers
+        chart = ElementTree.fromstring(book.read("xl/charts/chart1.xml"))
+        assert len(chart.findall(".//{*}ser")) == 2
+        assert chart.find(".//{*}dispBlanksAs").get("val") == "gap"
+    # A full report uses one transaction timestamp across all sheets.
+    for series in (None, names):
+        with fetch("full", series) as book:
+            assert book.testzip() is None
+            manifest = ElementTree.fromstring(book.read("xl/workbook.xml"))
+            titles = [node.get("name") for node in manifest.findall(".//{*}sheet")]
+            expected = ["Ringkasan", "Status layanan", "SLA host 24 jam",
+                        "SLA layanan 24 jam", "Kejadian 24 jam"]
+            assert titles == expected + (["Matriks", "Grafik"] if series else []), titles
+
+            def sheet_rows(index):
+                root = ElementTree.fromstring(book.read(f"xl/worksheets/sheet{index}.xml"))
+                assert not root.findall(".//{*}f")
+                return root.findall(".//{*}row")
+
+            summary = sheet_rows(1)
+            end = summary[2].findall(".//{*}t")[1].text
+            assert summary[0].findall(".//{*}t")[1].text == "compare"
+            assert summary[1].findall(".//{*}t")[1].text == "probe"
+            assert len(sheet_rows(2)) == len(sheet_rows(4)) == 4
+            assert int(summary[4].findtext(".//{*}v")) == len(sheet_rows(2)) - 1
+            assert int(summary[5].findtext(".//{*}v")) == len(sheet_rows(5)) - 1
+            assert sheet_rows(3)[1].findall(".//{*}t")[2].text == end
+            assert all(row.findall(".//{*}t")[3].text == end for row in sheet_rows(4)[1:])
+            assert int(summary[6].findtext(".//{*}v")) == len(series or [])
+            if series:
+                assert len(sheet_rows(6)) == 289
+                chart = ElementTree.fromstring(book.read("xl/charts/chart1.xml"))
+                refs = [n.text for n in chart.findall(".//{*}f")]
+                assert any("Matriks" in ref and "$C$289" in ref for ref in refs), refs
+            else:
+                assert "xl/charts/chart1.xml" not in book.namelist()
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host) VALUES
+            ('compare','peer'),('compare','outside'),('other-lab','peer');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        VALUES ('compare','peer','Loss A',73,'OK','%'),
+               ('compare','peer','Delay',1,'OK','%'),
+               ('compare','outside','Loss A',85,'OK','%'),
+               ('other-lab','peer','Loss A',92,'OK','%');
+        INSERT INTO samples(check_id,ts,value,state,unit)
+        SELECT id,now()-interval '20 minutes',value,state,unit FROM checks
+        WHERE site IN ('compare','other-lab') AND host IN ('peer','outside') AND service='Loss A';
+        COMMIT;""")
+    def common(hosts, code=200, with_auth=True):
+        params = urlencode(dict(site="compare", hosts=",".join(hosts)))
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("GET", "/api/reports/metrics?" + params,
+                         headers={"Authorization": "Bearer " + admin} if with_auth else {})
+            response = conn.getresponse()
+            assert response.status == code, (response.status, response.read())
+            if code == 200:
+                return json.load(response)
+
+    group = ["peer", "probe"]
+    assert common(group) == [{"name": "Loss A", "unit": "%"}]
+    assert common(["peer", "missing"]) == []
+    common(group, 401, False)
+    common(["peer", "peer"], 400)
+    common([f"peer{i}" for i in range(9)], 400)
+    print("PASS one shared metric, mixed units omitted, missing host, role and group bounds")
+    for metric in (None, "Loss A"):
+        with fetch("full", host=None, hosts=group, metric=metric) as book:
+            assert book.testzip() is None
+            assert int(sheet_rows(1)[8].findtext(".//{*}v")) == 2
+            for row in sheet_rows(4)[1:]:
+                _, host_name, service = [n.text for n in row.findall(".//{*}t")[:3]]
+                expected = 180 if (host_name, service) == ("probe", "Loss A") else 0
+                cells = {c.attrib["r"][0]: float(c.findtext("{*}v")) for c in row.findall("{*}c")
+                         if c.find("{*}v") is not None}
+                assert cells["K"] == cells["L"] == expected
+                if expected:
+                    assert cells["M"] == 50 and cells["N"] == 100
+            print("PASS maintenance SLA isolated across multi-host workbook rows")
+            for index, count in [(2, 5), (3, 2), (4, 5)]:
+                rows = sheet_rows(index)[1:]
+                assert len(rows) == count
+                assert {tuple(n.text for n in r.findall(".//{*}t")[:2]) for r in rows} == {
+                    ("compare", "peer"), ("compare", "probe")}
+            if metric:
+                matrix = sheet_rows(6)
+                assert [n.text for n in matrix[0].findall(".//{*}t")][1:] == [
+                    "peer / Loss A", "probe / Loss A"]
+                numbers = [(c.attrib["r"][0], float(c.findtext("{*}v")))
+                           for row in matrix for c in row.findall("{*}c") if c.find("{*}v") is not None]
+                assert numbers == [("C", 15), ("C", 40), ("B", 73)], numbers
+                assert "xl/charts/chart1.xml" in book.namelist()
+            else:
+                assert "xl/worksheets/sheet6.xml" not in book.namelist()
+    for invalid in [["probe"], ["probe", "probe"], ["probe", ""], [f"h{i}" for i in range(51)]]:
+        fetch("full", host=None, hosts=invalid, code=400)
+    fetch("full", host=None, hosts=[f"h{i}" for i in range(9)], metric="Loss A", code=400)
+    fetch("full", host=None, hosts=["probe", "missing"], code=404)
+    fetch("full", host=None, hosts=group, metric="Loss B", code=404)
+    fetch("full", host=None, hosts=group, metric="Delay", code=400)
+    fetch("full", hosts=group, code=400)
+    fetch("full", names, host=None, hosts=group, code=400)
+    fetch("alerts", host=None, hosts=group, code=400)
+    fetch("full", metric="Loss A", code=400)
+    print("PASS multi-host workbook isolation, ordered series, limits and unit mismatch")
+    fetch("full", names, 400, host=None)
+    fetch("full", names, 404, host="missing")
+    fetch("full", ["Loss A", "Delay"], 400)
+    fetch("full", ["Loss A", "missing"], 404)
+    print("PASS full XLSX snapshot, counts, aligned cutoffs, optional matrix and chart references")
+    fetch("rrd_matrix", names, 400, host=None)
+    fetch("rrd_matrix", ["Loss A", "Loss A"], 400)
+    fetch("rrd_matrix", ["Loss A", "Delay"], 400)
+    fetch("rrd_matrix", ["Loss A", "missing"], 404)
+    fetch("service_sla", names, 400)
+    print("PASS service SLA, sparse matrix, target order, mean, chart, missing and mixed units")
+
+
+def host_history_check(port, admin, sql):
+    sql("""INSERT INTO monitored_hosts(site,host,last_seen) VALUES
+        ('history','empty',now()),('history','probe',NULL),('history','record',NULL)""")
+    host = int(sql("SELECT id FROM monitored_hosts WHERE site='history' AND host='record'"))
+    sql("""INSERT INTO host_observations(host_id,revision,state,actor,observed_at)
+        SELECT h.id,h.revision,s,'fixture',now()-age*interval '1 second'
+        FROM monitored_hosts h CROSS JOIN (VALUES
+          (7200,'UP'),(7080,'DOWN'),(7020,'UNREACHABLE'),(6960,'UNKNOWN'),(6000,'UP')
+        ) AS fixture(age,s) WHERE h.site='history' AND h.host='probe'""")
+
+    def request(method, path, body=None, expected=200):
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request(method, "/api/" + path, json.dumps(body) if body else None,
+                         {"Authorization": "Bearer " + admin, "Content-Type": "application/json"})
+            res = conn.getresponse()
+            data = res.read()
+            assert res.status == expected, (path, res.status)
+            return data
+
+    endpoint = f"hosts/{host}/observations"
+    request("POST", endpoint, dict(state="STALE", revision=1), 400)
+    request("POST", endpoint, dict(state="UP", revision=2), 409)
+    request("POST", endpoint, dict(state="UP", revision=1), 204)
+    sql(f"UPDATE monitored_hosts SET status='paused' WHERE id={host}")
+    request("POST", endpoint, dict(state="DOWN", revision=1), 409)
+    assert sql(f"SELECT string_agg(state,',' ORDER BY id) FROM host_observations WHERE host_id={host}") == "UP,UNKNOWN"
+    path = "reports/xlsx?scope=host_sla&site=history"
+    request("GET", path + "&host=absent", expected=404)
+    with zipfile.ZipFile(io.BytesIO(request("GET", path))) as book:
+        assert book.testzip() is None
+        sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        rows = sheet.findall(".//{*}row")[1:]
+        assert len(rows) == 3
+        result = {}
+        for row in rows:
+            name = row.findall(".//{*}t")[1].text
+            result[name] = {c.attrib["r"][0]: float(c.findtext("{*}v"))
+                            for c in row.findall("{*}c") if c.find("{*}v") is not None}
+        assert result["empty"]["G"] == 86400 and "I" not in result["empty"]
+        observed = result["probe"]
+        assert [observed[k] for k in "DEFG"] == [300, 60, 60, 85980]
+        assert abs(observed["H"] - 420 * 100 / 86400) < 1e-6
+        assert abs(observed["I"] - 300 * 100 / 420) < 1e-6
+    print("PASS host SLA observations, pause, stale revision, no heartbeat inference and XLSX durations")
+
+
+def dashboard_baseline(port, token, admin, sql, server):
+    """Synthetic distribution only. Stale data does not imply a host is down."""
+    from time import perf_counter
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host)
+        SELECT 'fixture','node-'||n FROM generate_series(1,68) AS n;
+        INSERT INTO checks(site,host,service,value,state,seen)
+        SELECT 'fixture','node-'||h,'service-'||n,n,
+          CASE WHEN n<=1339 THEN 'OK' WHEN n<=1407 THEN 'WARN'
+               WHEN n<=1505 THEN 'CRIT' ELSE 'UNKNOWN' END,
+          CASE WHEN h<=24 THEN now() ELSE now()-interval '10 minutes' END
+        FROM (SELECT n,1+(n-1)%68 AS h FROM generate_series(1,1515) AS n) AS fixture;
+        COMMIT;""")
+    scoped_workbooks(port, admin, sql)
+    inventory_check(port, token, admin, sql)
+    expected = dict(OK=1339, WARN=68, CRIT=98, UNKNOWN=10)
+    for query, count in [("", 1515), ("PROBLEM", 176), *expected.items()]:
+        timings = []
+        for _ in range(20):
+            start = perf_counter()
+            with closing(HTTPConnection(LOCAL, port, timeout=8)) as conn:
+                conn.request("GET", "/api/dashboard?site=fixture&status=" + query,
+                             headers={"Authorization": "Bearer " + admin})
+                response = conn.getresponse()
+                if response.status != 200:
+                    raise RuntimeError(f"dashboard returned {response.status}")
+                data = json.load(response)
+            timings.append(1000 * (perf_counter() - start))
+            if (data["hosts"], data["stale"], data["services"], data["states"],
+                data["matches"], len(data["rows"])) != (68, 44, 1515, expected, count, min(50, count)):
+                raise RuntimeError(f"unexpected dashboard totals for {query}")
+        print(f"PASS dashboard {query or 'ALL'} n=20 p95={sorted(timings)[18]:.2f}ms")
+    def page(query):
+        with closing(HTTPConnection(LOCAL, port, timeout=8)) as conn:
+            conn.request("GET", "/api/dashboard?" + query, headers={"Authorization": "Bearer " + admin})
+            res = conn.getresponse()
+            assert res.status == 200
+            return json.load(res)
+
+    first = page("site=fixture&status=CRIT")
+    second = page("site=fixture&status=CRIT&page=1")
+    rows = first["rows"] + second["rows"]
+    assert len(rows) == len({r["id"] for r in rows}) == 98
+    assert all(r["state"] == "CRIT" and "downtime_revision" in r and "age" in r for r in rows)
+    assert [r["id"] for r in first["rows"]] == [r["id"] for r in page("status=CRIT")["rows"]]
+    assert page("site=fixture&q=SERVICE-1515")["matches"] == 1
+    assert page("site=absent")["states"] == {}
+    assert page("page=100")["matches"] == 1515 and page("page=100")["rows"] == []
+    bulk_check(port, admin, sql)
+    acknowledged = page("status=ACK")
+    assert acknowledged["matches"] == 1 and acknowledged["rows"][0]["ack"] == "lab"
+    setup_check(port, admin, sql)
+    poll_window_check(sql)
+    hourly_check(sql)
+    workbook_sla_check(port, admin, sql)
+    comparison_workbooks(port, admin, sql)
+    period_comparison(port, admin, sql)
+    host_history_check(port, admin, sql)
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host)
+        SELECT 'noclab',name FROM unnest(ARRAY['router-01','PC-02','PDA-03','switch-4','office']) name;
+        INSERT INTO checks(site,host,service,value,state,seen) VALUES
+          ('noclab','router-01','CPU',99,'CRIT',now()),
+          ('noclab','PC-02','Health_Battery',0,'UNKNOWN',now()-interval '8 minutes'),
+          ('noclab','PDA-03','Storage_Health',1,'WARN',now()),
+          ('noclab','switch-4','CPU',0,'UNKNOWN',now()-interval '5 minutes'),
+          ('noclab','office','CPU',0,'OK',now());
+        INSERT INTO samples(check_id,ts,value,state)
+          SELECT id,now()-interval '8 minutes',0,'CRIT' FROM checks WHERE site='noclab' AND host='PC-02';
+        COMMIT;""")
+    active = page("site=noclab&noc=true")
+    assert active["health"] == dict(infra=2, endpoints=2, unclassified=1, infra_critical=1,
+                                    infra_stale=1, hardware_critical=1, hardware_warning=1)
+    filtered = page("site=noclab&noc=true&q=PC-02")
+    assert filtered["health"] == active["health"] and filtered["matches"] == 1
+    card = filtered["rows"][0]
+    assert card["host_id"] == int(sql("SELECT id FROM monitored_hosts WHERE site='noclab' AND host='PC-02'"))
+    assert "contacts" not in card
+    assert card["device_class"] == "ENDPOINT" and card["hardware_critical"] and card["stale"]
+    source = card["hardware_source"]
+    assert source["id"] == card["id"] and source["historical"] and source["state"] == "CRIT"
+    assert source["service"] == "Health_Battery" and card["state"] == "UNKNOWN"
+    sql("""INSERT INTO checks(site,host,service,value,state,seen) VALUES
+           ('noclab','PC-02','Memory',10,'OK',now()),
+           ('noclab','PC-02','Storage_Health_Test',20,'WARN',now())""")
+    view = "site=noclab&noc=true&q=PC-02%20Memory"
+    mixed, = page(view)["rows"]
+    assert not mixed["stale"] and mixed["state"] == "OK" and mixed["id"] != source["id"]
+    assert mixed["hardware_source"] == source
+    sql("UPDATE samples SET ts=now()-interval '25 hours' WHERE check_id=" + str(card["id"]))
+    updated, = page(view)["rows"]
+    evidence = updated["hardware_source"]
+    assert evidence["service"] == "Storage_Health_Test" and evidence["state"] == "WARN"
+    assert not evidence["historical"] and not updated["hardware_critical"]
+    print("PASS active NOC host with stale battery, filtered focus and historical alarm expiry")
+    assert page("site=noclab&noc=true")["health"]["hardware_critical"] == 0
+    assert page("site=absent&noc=true")["health"]["infra"] == 0
+    # Uncommitted queue rows cannot be seen by any relay. No external targets.
+    schedule = sql("""BEGIN;
+        SELECT contact_slot('2026-12-18 13:00+00','WIB','08:00',true)='2026-12-21 01:00+00',
+               contact_slot('2026-12-18 13:00+00','WITA','08:00',true)='2026-12-21 00:00+00',
+               contact_slot('2026-12-18 13:00+00','WIT','08:00',true)='2026-12-20 23:00+00';
+        INSERT INTO delivery_channels(singleton,enabled) VALUES(true,ARRAY['email'])
+          ON CONFLICT(singleton) DO UPDATE SET enabled=excluded.enabled;
+        INSERT INTO contact_policy(person,zone,daily_at,weekdays,delay_minutes,cooldown_minutes)
+          VALUES ('pic','WIB','08:00',true,0,0),('it_ops','WITA',NULL,false,0,10),
+                 ('supervisor','WIT',NULL,false,30,0);
+        INSERT INTO host_cardbook(host_id,revision,contacts)
+          SELECT id,1,'{"pic":{"email":"a@example.invalid"},"it_ops":{"email":"b@example.invalid"},
+                       "supervisor":{"email":"c@example.invalid"}}'
+          FROM monitored_hosts WHERE site='noclab' AND host='office';
+        INSERT INTO notifications(check_id,state,ts)
+          SELECT id,'CRIT','2026-12-18 13:00+00' FROM checks WHERE site='noclab' AND host='office';
+        INSERT INTO notifications(check_id,state,ts)
+          SELECT id,'CRIT','2026-12-18 13:01+00' FROM checks WHERE site='noclab' AND host='office';
+        SELECT count(*) FILTER(WHERE person='pic' AND digest_at='2026-12-21 01:00+00'),
+               count(*) FILTER(WHERE person='it_ops'),
+               count(*) FILTER(WHERE person='supervisor' AND escalation AND due=n.ts+interval '30 minutes')
+          FROM contact_queue q JOIN notifications n ON q.notification=n.id
+          JOIN monitored_hosts h ON q.host_id=h.id WHERE h.site='noclab';
+        ROLLBACK;""")
+    assert schedule.splitlines() == ["t|t|t", "1|1|2"], schedule
+    print("PASS WIB/WITA/WIT weekends, digest, cooldown and delayed role with rollback")
+    # Exercise the actual queue trigger and message builder with no committed jobs.
+    routed = sql("""BEGIN;
+        SET LOCAL TIME ZONE 'UTC';
+        SELECT contact_slot('2026-12-18 00:00+00','WITA','08:00',true)='2026-12-18 00:00+00',
+               contact_slot('2026-12-18 00:00:00.001+00','WITA','08:00',true)='2026-12-21 00:00+00';
+        UPDATE checks SET state='CRIT',ack='' WHERE site='noclab' AND host='office';
+        INSERT INTO delivery_channels(singleton,enabled)
+          VALUES(true,ARRAY['whatsapp','telegram_chat_id','email'])
+          ON CONFLICT(singleton) DO UPDATE SET enabled=excluded.enabled;
+        INSERT INTO contact_policy(person,delay_minutes) VALUES ('pic',0),('supervisor',30);
+        INSERT INTO host_cardbook(host_id,contacts)
+          SELECT id,'{"pic":{"whatsapp":"+000001","email":"lab@example.invalid"},
+               "supervisor":{"whatsapp":"000001","email":"lab@example.invalid","telegram_chat_id":"-000002"}}'
+          FROM monitored_hosts WHERE site='noclab' AND host='office';
+        CREATE TEMP VIEW routed AS
+          SELECT q.channel,q.person,q.escalation,q.notification,contact_message(q) AS message
+          FROM contact_queue q JOIN monitored_hosts h ON q.host_id=h.id
+          WHERE h.site='noclab' AND h.host='office';
+        INSERT INTO notifications(check_id,state)
+          SELECT id,'CRIT' FROM checks WHERE site='noclab' AND host='office';
+        SELECT count(*),count(DISTINCT notification),
+               count(*) FILTER(WHERE channel IN ('whatsapp','email') AND person='pic' AND NOT escalation),
+               count(*) FILTER(WHERE channel='telegram_chat_id' AND person='supervisor'
+                 AND escalation AND message='CRIT noclab office CPU') FROM routed;
+        UPDATE checks SET ack='lab' WHERE site='noclab' AND host='office';
+        SELECT count(*),count(message) FROM routed WHERE escalation;
+        UPDATE checks SET ack='' WHERE site='noclab' AND host='office';
+        INSERT INTO notifications(check_id,state)
+          SELECT id,'CRIT' FROM checks WHERE site='noclab' AND host='office';
+        SELECT count(*),count(message),max(notification) FILTER(WHERE message IS NOT NULL)=max(notification)
+          FROM routed WHERE escalation;
+        UPDATE checks SET state='OK' WHERE site='noclab' AND host='office';
+        SELECT count(*),count(message) FROM routed WHERE escalation;
+        ROLLBACK;""")
+    assert routed.splitlines() == ["t|t", "3|1|2|1", "1|0", "2|1|t", "2|0"], routed
+    print("PASS contact deduplication, slot boundary, ACK, superseded escalation and recovery")
+    print("PASS NOC classification, scoped totals and stale hardware expiry")
+    print("PASS dashboard pagination, state filters, empty scope and ACK")
+
+
+def custom_agent_lab():
+    payload = (
+        '<<<check_mk>>>\nVersion: Lab\nAgentOS: linux\nHostname: PC-99\n'
+        '<<<uptime>>>\n1234\n<<<local:sep(0)>>>\n'
+        '0 "Info_CPU" load=12%;80;90|temp=30 CPU data\n'
+        '1 "Health_Battery" - Battery warning\n'
+        f'<<<local:cached({int(time.time())},3600):sep(0)>>>\n'
+        '2 "Health_Storage (SSD)" health=5%|temp=47 <b>synthetic</b>\n'
+    )
+
+    class Agent(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.sendall(self.server.payload.encode())
+
+    def exercise(port, token, admin, sql, server):
+        def api(path, body=None, code=200):
+            with closing(HTTPConnection(LOCAL, port, timeout=12)) as conn:
+                conn.request("GET" if body is None else "POST", "/api/" + path,
+                             None if body is None else json.dumps(body),
+                             {"Authorization": "Bearer " + admin, "Content-Type": "application/json"})
+                response = conn.getresponse()
+                assert response.status == code, (path, response.status, response.read())
+                if code == 200:
+                    return json.load(response)
+
+        config = dict(site="fixture", host="PC-99", alias="", status="enabled", mode="pull")
+        api("hosts", dict(config, mode="hybrid"), 422)
+        host = api("hosts", config)
+        path = "hosts/" + str(host["id"])
+        api(path + "/poll", {}, 204)
+        result = api(path)
+        assert result["cmkagent"]
+        checks = result["services"]
+        assert {c["name"] for c in checks} == {"Info_CPU", "Health_Battery", "Health_Storage (SSD)"}
+        assert all(c["decision"] == "new" for c in checks)
+        assert api("dashboard?site=fixture")["matches"] == 0
+        battery = next(c for c in checks if c["name"] == "Health_Battery")
+        accept = path + "/accept-all"
+        def selection(items):
+            return dict(revision=host["revision"], ids=[c["id"] for c in items],
+                        seen=[c["seen"] for c in items])
+        api(accept, selection([battery, battery]), 400)
+        api(accept, selection([battery]), 409)
+        assert all(c["decision"] == "new" for c in api(path)["services"])
+        print("PASS Accept All rejects incomplete selection without partial activation")
+        api(path + "/services/" + str(battery["id"]),
+            dict(decision="ignored", previous="new", misses=0, seen=battery["seen"]), 204)
+        api(accept, selection(checks), 409)
+        assert api("dashboard?site=fixture")["matches"] == 0
+        pending = [c for c in checks if c != battery]
+        api(accept, selection(pending), 204)
+        api(accept, selection(pending), 409)
+        api(path + "/poll", {}, 204)
+        statuses = api("dashboard?site=fixture")
+        assert statuses["matches"] == 2 and statuses["states"] == {"OK": 1, "CRIT": 1}
+        disk = next(c for c in pending if c["name"].startswith("Health_Storage"))
+        detail = api("checks/" + str(disk["id"]))["check"]
+        assert detail["value"] == 5 and detail["unit"] == "%"
+        assert detail["agent_output"] == "<b>synthetic</b>"
+        assert detail["agent_perfdata"] == "health=5%|temp=47"
+        last = api(path)["services"]
+        for invalid in [payload.replace("PC-99", "PC-98"), payload[:-1], ""]:
+            listener.payload = invalid
+            api(path + "/poll", {}, 502)
+            assert api(path)["services"] == last
+        listener.payload = payload.split("<<<local:cached")[0]
+        api(path + "/poll", {}, 204)
+        api(path + "/poll", {}, 204)
+        current = {c["name"]: c for c in api(path)["services"]}
+        assert current["Health_Storage (SSD)"]["lifecycle"] == "vanished"
+        assert current["Health_Battery"]["decision"] == "ignored"
+        # A returning service must retain its identity and decision on both rescans.
+        listener.payload = payload
+        original_ids = {c["name"]: c["id"] for c in checks}
+        for _ in range(2):
+            api(path + "/poll", {}, 204)
+            restored = api(path)["services"]
+            assert len(restored) == len(original_ids)
+            assert {c["name"]: c["id"] for c in restored} == original_ids
+            for c in restored:
+                assert c["misses"] == 0
+                assert c["lifecycle"] == ("ignored" if c["id"] == battery["id"] else "active")
+        assert api("dashboard?site=fixture")["matches"] == 2
+
+        # Two editors start with the same pair. Roll back the entire group on conflict.
+        targets = ["checks/" + str(c["id"]) for c in pending]
+        def revisions():
+            return [api(t)["check"]["rule_revision"] for t in targets]
+
+        base = revisions()
+        changes = [dict(id=c["id"], rule=dict(unit=c["unit"], revision=r, warn=70, crit=90))
+                   for c, r in zip(pending, base)]
+        group = targets[0] + "/rule"
+        invalid = dict(changes[1], rule=dict(changes[1]["rule"], crit=70))
+        api(group, dict(preview=[changes[0], invalid]), 400)
+        api(group, dict(preview=changes, changes=changes), 422)
+        snapshot = [api(t)["check"] for t in targets]
+        impact = api(group, dict(preview=changes))
+        assert len(impact) == 2 and all(r["pending"] == "OK" for r in impact), impact
+        assert {r["current"] for r in impact} == {"OK", "CRIT"}
+        inverted = [dict(c, rule=dict(c["rule"], warn=12, crit=5)) for c in changes]
+        assert {r["service"]: r["pending"] for r in api(group, dict(preview=inverted))} == {
+            "Info_CPU": "WARN", "Health_Storage (SSD)": "CRIT"}
+        assert [api(t)["check"] for t in targets] == snapshot
+        api(group, dict(changes=[changes[0], invalid]), 400)
+        assert revisions() == base
+        api(targets[1] + "/rule", changes[1]["rule"], 204)
+        api(group, dict(preview=changes), 409)
+        api(group, dict(changes=changes), 409)
+        assert revisions() == [base[0], base[1] + 1]
+        changes[1]["rule"]["revision"] += 1
+        api(group, dict(changes=changes), 204)
+        assert revisions() == [base[0] + 1, base[1] + 2]
+        activation, = api(group)
+        assert activation["available"] and len(activation["items"]) == 2
+        assert activation["actor"] and activation["restored_from"] is None
+        restore = dict(restore=activation["activation"])
+        api(group, dict(restore=0), 404)
+        api(group, dict(restore=restore["restore"], changes=changes), 422)
+        api(group, restore, 204)
+        assert revisions() == [base[0] + 2, base[1] + 3]
+        assert api(targets[0])["check"]["rule_warn"] is None
+        assert api(targets[1])["check"]["rule_warn"] == 70
+        undo, original = api(group)
+        assert undo["restored_from"] == activation["activation"]
+        assert undo["available"] and not original["available"]
+        api(group, restore, 409)
+        # A newer change on just the second target invalidates the entire undo.
+        api(targets[1] + "/rule", dict(changes[1]["rule"], revision=revisions()[1], warn=60), 204)
+        api(group, dict(restore=undo["activation"]), 409)
+        assert revisions() == [base[0] + 2, base[1] + 4]
+        assert len(api(group)) == 2 and not api(group)[0]["available"]
+        print("PASS rule history, atomic group restore and conflicting second editor")
+        print("PASS repeated discovery recovery and two-editor atomic rule activation")
+        print("PASS cmkagent-rust add, rescan, guarded Accept All, ignored checks and vanished services")
+
+        # A Windows model suffix and unsupported first reading must not hide disk health.
+        perf = "spin=5400rpm|health=5%;20;10|temp=34C"
+        windows = payload.replace("AgentOS: linux", "AgentOS: windows").replace(
+            '2 "Health_Storage (SSD)" health=5%|temp=47 <b>synthetic</b>',
+            '0 "Health_Storage (SSD)" health=5% baseline\n'
+            f'0 "Storage_Health_NVMe_01" {perf} synthetic model')
+        listener.payload = windows
+        api(path + "/poll", {}, 204)
+        extra, = [c for c in api(path)["services"] if c["decision"] == "new"]
+        assert extra["name"] == "Storage_Health_NVMe_01" and extra["unit"] == "%"
+        api(accept, selection([extra]), 204)
+        target = "checks/" + str(extra["id"])
+        current = api(target)["check"]
+        assert current["value"] == 5 and current["agent_perfdata"] == perf
+        rule = dict(unit="%", revision=current["rule_revision"], warn=20, crit=10)
+        preview, = api(target + "/rule", dict(preview=[dict(id=extra["id"], rule=rule)]))
+        assert preview["pending"] == "CRIT" and preview["current"] == "OK"
+        api(target + "/rule", dict(changes=[dict(id=extra["id"], rule=rule)]), 204)
+        for _ in range(2):
+            api(path + "/poll", {}, 204)
+            assert api(target)["check"]["state"] == "CRIT"
+            rows = api(path)["services"]
+            assert len(rows) == 4 and {c["id"] for c in rows} == set(original_ids.values()) | {extra["id"]}
+            assert next(c for c in rows if c["id"] == battery["id"])["decision"] == "ignored"
+        noc = api("dashboard?site=fixture&noc=true")
+        assert noc["health"]["hardware_critical"] == 1 and noc["rows"][0]["hardware_critical"]
+        api(path + "/services/" + str(extra["id"]),
+            dict(decision="ignored", previous="active", misses=0, seen=api(target)["check"]["seen"]), 204)
+        assert api("dashboard?site=fixture&noc=true")["health"]["hardware_critical"] == 0
+        print("PASS Windows disk discovery, secondary perfdata, rule preview, NOC alert and ignore")
+
+    with socketserver.TCPServer((LOCAL, 0), Agent) as listener:
+        listener.payload = payload
+        worker = threading.Thread(target=listener.serve_forever, daemon=True)
+        worker.start()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                run(Path(folder), exercise, local_agent_port=listener.server_address[1])
+        finally:
+            listener.shutdown()
+            worker.join()
+
+
 if __name__ == "__main__":
+    from delivery_lab import delivery_lab
+    delivery_lab()
+    custom_agent_lab()
     for name, commit, revision in BASELINES:
         with tempfile.TemporaryDirectory() as directory:
             run(Path(directory),
                 lambda port, token, admin, sql, server, rev=revision:
                     verify(port, token, admin, sql, server, rev),
                 prepare=lambda sql, base=commit, rev=revision: seed(sql, base, rev),
-                starts=2)
+                starts=2, verify_restore=verify_restore if revision == 15 else None)
         print(f"PASS upgrade baseline {name}")
+    with tempfile.TemporaryDirectory() as folder:
+        run(Path(folder), dashboard_baseline, restore_candidate=True)

@@ -1,0 +1,436 @@
+# UPGRADE2 · HWMonitoring Rust
+
+16 Desember 2026 · Rencana v11–v20 · [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) · cabang `native-stabilization-v30`
+
+## Progres kandidat · 16 Desember 2026
+
+| Tahap | Tersedia di cabang | Batas dan langkah berikut |
+|---|---|---|
+| v11 | Hosts membuka matriks All Hosts. Setup › Host dan discovery membuka pengelolaan host. Breadcrumb, indikator aktif, toolbar berkelompok, pengembalian fokus dan favicon inline diperbarui. | Tinjau visual keempat lebar secara manual. Panel ringkasan di layar host mewakili snapshot monitoring terakhir sesuai waktunya. |
+| v12 | Dashboard terpisah dari Services. Satu kueri mengambil agregat site untuk host dengan laporan terkini, terlambat, tanpa layanan aktif, serta masalah dan status layanan. Pilih angka status untuk membuka daftar terfilter. | Tren menyimpan maksimal 40 pembaruan selama tampilan dashboard dibuka. Ganti site atau keluar dari dashboard akan memulai seri baru. Ini bukan histori SLA. |
+| v13 awal | Di Setup pilih satu sampai 50 host pada halaman yang sama dalam satu site, lalu pilih Pratinjau folder. Masukkan jalur dan pasangan nama=nilai. Setiap nilai efektif menunjukkan asalnya. | Belum ada pohon folder permanen atau pemindahan aktif. Berikutnya simpan draf berversi, tampilkan perbedaan terhadap nilai lama, uji konflik dua editor, siklus dan perpindahan subtree. Aktivasi tetap menunggu v15. |
+| v14 parsial | Rescan membandingkan ID, status dan siklus layanan dengan tampilan sebelum polling. Filter All, Monitored, New, Ignored dan Vanished memperlihatkan jumlah layanan. Klik layanan aktif untuk melihat histori dan kembali dengan filter semula. Accept All mencakup semua layanan baru yang memenuhi syarat. | Lab cmkagent-rust menguji ID dan keputusan setelah dua rescan saat layanan kembali. Verifikasi profil lain dan tampilan terhadap referensi Ultimate masih terbuka. |
+| v15 parsial | Admin dapat meninjau dan membatalkan draf ambang di detail layanan. Activate Changes memvalidasi 1–50 target dalam satu pernyataan PostgreSQL dengan kunci baris terurut dan revisi per layanan. Simulasikan dampak menampilkan status per layanan berdasarkan sampel terakhir dan evaluator ingest. Uji dua editor, batas terbalik, revisi lama dan pembatalan pratinjau ada di lab. | Simpan dan Gunakan agen tetap langsung berlaku. Draf hilang saat halaman dimuat ulang. Migrasi 25 menambah riwayat aktivasi dan pemulihan kelompok. Prioritas folder belum tersedia. |
+| v16 parsial | Grafik menyediakan pembanding dua periode bersebelahan dan zoom bersama. Panel SLA menampilkan zona waktu, penyebut, durasi UNKNOWN dan jeda data per jam dan harian. | Rerata pembanding berbobot jumlah sampel, bukan durasi. Kalender dan rekonsiliasi SLA lintas hari masih terbuka. |
+| v17 parsial | Atur urutan dan lebar empat widget ringkasan. Reset mengembalikan tata letak. Penyimpanan lokal v2 per aktor, peran dan site dengan pembacaan v1 sebagai cadangan. Gunakan tombol atau seret kartu saat editor terbuka. | Salinan server manual per Admin dan site, dengan satu pembaca tambahan. Grup dan sinkronisasi otomatis masih terbuka. |
+| v18 parsial | CSV inventaris dan XLSX layanan, kejadian, matriks, SLA layanan serta SLA host berbasis observasi eksplisit. | Matriks kesetaraan AddOn dan uji kegagalan eskalasi tetap terbuka. |
+| v19 parsial | Verifikator menolak metrik tidak valid dan hasil akhir yang mendahului putaran terakhir. Persentil 95 dari p95 tiap putaran berbeda dari persentil semua permintaan. | Fixture sintetis hanya menguji parser. Perlu beban campuran bertahap, gangguan dan bukti 24 jam kontinu. |
+| v20 parsial | Lab membandingkan SHA-256 sebelum restore serta isi 20 tabel termasuk observasi host, notifikasi dan sesi sebelum mencabut sesi salinan. | Perlu VM Ubuntu dan OMV, pemulihan konfigurasi, antrean dan rollback image. |
+
+### v16 · Pembanding jam layanan · 17 Desember 2026
+
+- [CI 1fa3a0a](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49972579376/job/154034175742) lulus untuk daftar Accept All dan menu Changes. Acuan waktu layanan mengikuti konsep [service periods di Checkmk](https://docs.checkmk.com/latest/en/availability.html). HWMonitoring menyediakan tiga contoh tetap dalam tabel detail layanan. Konfigurasi kalender per objek dan perbandingan visual Ultimate masih terbuka.
+- Buka Jam layanan di bawah riwayat per jam. WIB memakai Asia/Jakarta, WITA Asia/Makassar dan WIT Asia/Jayapura. Setiap baris memotong jendela 24 jam terhadap Senin–Jumat pukul 08.00 inklusif sampai 17.00 eksklusif. Jadwal contoh ini tetap memasukkan hari libur nasional. SLA utama dan jadwal pengiriman tidak berubah.
+- GET detail memuat sla.office_hours. Di XLSX satu hari per layanan, periksa Ringkasan SLA A21–I23. Jendela sama dengan tersedia, gangguan, UNKNOWN dan jeda jika dijumlahkan. Maintenance dapat bertumpang tindih dan tidak ditambahkan ke jumlah itu. Persentase memakai OK dan WARN dibagi OK, WARN dan CRIT. Nol penyebut menghasilkan sel kosong. UI membedakan di luar jadwal dari belum ada data.
+- tests/dashboard.cjs menguji tiga kondisi tersebut. scripts/test-upgrade.py menggunakan jam tetap untuk batas Senin, Minggu kosong, jendela lintas dua tanggal dan maintenance sebagian. Permintaan API dan unduhan memakai waktu akhir masing-masing, sehingga uji lintas respons memberi toleransi lima detik untuk durasi.
+
+### v16 · Urutan status layanan · 17 Desember 2026
+
+- Acuan [Availability §2.2](https://docs.checkmk.com/latest/en/availability.html) dan [gambar timeline](https://docs.checkmk.com/latest/images/avail_timeline.png). Pola yang dibandingkan berupa pita waktu horizontal, warna status dan tabel interval. Di HWMonitoring buka detail satu layanan, pilih segmen untuk membuka tabel, lalu arahkan kursor atau tekan Tab untuk menyorot baris terkait. Buka rincian langsung untuk interval yang terlalu pendek untuk diklik.
+- Pita mengikuti durasi, berbeda dari batang agregat per jam. WARN tetap kuning meski dihitung tersedia. Ungu menunjukkan UNKNOWN, abu-abu menunjukkan waktu tanpa sampel valid. Interval sejenis digabung hanya jika bersambung. Saat terpotong, pita menampilkan 256 interval terakhir dengan peringatan. Total serta batang per jam tetap mencakup 86.400 detik.
+- Uji penerimaan scripts/test-upgrade.py memeriksa urutan, batas hari, jeda, sampel berulang, hari kosong dan 300 perubahan. tests/dashboard.cjs memeriksa klik, fokus dan baris terpilih. Anotasi, tampilan lintas objek, kalender, uji visual empat lebar dan pembuktian kesetaraan Ultimate masih terbuka.
+- [CI sebelumnya untuk SLA dan pemulihan](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49957482621) pada 3400529 belum mencakup pita ini.
+
+### v18 · Export CSV halaman NOC · 17 Desember 2026
+
+[Uji NOC d13f3e9](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/50017545922/job/154182394384) lulus untuk transisi baterai historis ke disk terkini. CSV menambahkan empat kolom di akhir agar layanan hasil pencarian tidak tertukar dengan alarm prioritas. `alarm_service` dan `alarm_state` mengidentifikasi sumber, `alarm_sample` menyimpan waktu asli, dan `alarm_historical` bernilai true untuk histori atau false untuk kondisi terkini. Tanpa alarm keempatnya kosong. Uji DOM membaca kembali CSV termasuk nama berawalan tanda sama dengan. Cakupan tetap sebatas halaman aktif. Laporan XLSX tidak berubah.
+
+### v18 · Sumber alarm perangkat keras · 17 Desember 2026
+
+- [CI f4d6211](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/50015780432/job/154176437914) lulus untuk profil disk Windows sebelum perubahan ini. Mengikuti alur peringatan perangkat keras AddOn, kartu kini memisahkan layanan hasil pencarian dari sumber alarm dan menyediakan tombol detail dengan waktu sampel.
+- Uji penerimaan sintetis mencakup host aktif dengan Memory OK, disk WARN dan baterai UNKNOWN dengan riwayat CRIT. Kartu menandai histori baterai meski host aktif. Setelah sampel melampaui 24 jam, kartu menunjuk disk WARN. Pada tingkat alarm yang sama, layanan terkini diutamakan.
+- Hanya satu sumber prioritas tampil per kartu. Belum ada pembuktian kesetaraan visual Ultimate atau uji kontinu 24 jam.
+
+### v14–15 dan v18 · Disk Windows dan metrik lokal · 17 Desember 2026
+
+- [CI 5407108](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/50007951145/job/154150028116) memverifikasi restart PostgreSQL sebelum perubahan ini. Referensi baca [cmkagent-rust](https://github.com/Dot-Dodik/cmkagent-rust) membedakan Health_Storage (Model) pada Linux dan Storage_Health_Model pada Windows. NOC kini mengenali kedua pola. Inventaris mengelompokkan Info_CPU, Health_RAM, Info_RAM_Usage, Info_Network dan Info_OS sesuai cabangnya.
+- Ikuti Add host → Rescan → Accept All pada simulator. Parser membaca komponen pertama dengan nama, nilai dan satuan yang didukung dari kiri ke kanan. Contoh spin=5400rpm|health=5%;20;10|temp=34C menghasilkan 5% dan mempertahankan perfdata asli. Bila tidak ada komponen yang didukung, nilai tetap menggunakan kode status.
+- scripts/test-upgrade.py menguji ambang terbalik 20/10, status simulasi dan hasil dua rescan, ID tetap, baterai ignored, serta penghapusan alarm NOC setelah disk diabaikan. tests/dashboard.cjs memeriksa pengelompokan nama layanan. Batasnya masih satu angka utama per layanan. Tidak ada pembacaan perangkat fisik atau klaim kesetaraan semua profil.
+
+### v14–15 · Tinjauan discovery dan menu Changes · 17 Desember 2026
+
+- Discovery → Daftar untuk Accept All menampilkan semua nama baru yang memenuhi syarat. Cari satu nama dan periksa penanda di luar filter. Jumlah dan cakupan persetujuan harus tetap. Layanan ignored, vanished dan yang absen sekali tidak ikut.
+- [Dokumentasi Checkmk bagian 3](https://docs.checkmk.com/latest/en/wato.html) dan [contoh visual Changes](https://docs.checkmk.com/latest/images/wato_menu_changes.png) memperlihatkan angka kuning di navigasi dan ringkasan perubahan sebelum aktivasi. HWMonitoring memakai penghitung di navigasi dan dialog berisi tabel revisi, nilai sebelumnya dan usulan. Hanya Admin yang melihat menu ini.
+- Dari detail layanan buat draf, tutup detail lalu buka Changes. Pastikan simulasi diperlukan sebelum aktivasi. Batalkan satu baris dan periksa penghitung, hasil simulasi serta revisi server. Uji navigasi untuk tiga peran dan empat lebar di tests/dashboard.cjs.
+- Cakupan hanya draf ambang di memori tab. Muat ulang menghapus draf. Belum mencakup konfigurasi lintas pengguna, prioritas folder, panel aktivasi per site atau kesetaraan visual Ultimate. Simpan langsung dan keputusan discovery tetap terpisah.
+- [CI 64f1f77](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49969620195) memverifikasi pemulihan 20 tabel dan XLSX sebelum perubahan UI ini.
+
+### v14 · Pencarian discovery dan cakupan Accept All · 17 Desember 2026
+
+- Di Setup → Host management → Discovery, gabungkan pencarian nama layanan dengan filter siklus. Pastikan jumlah terlihat berubah dan kolom pencarian tetap saat kembali dari histori atau selesai Rescan. Hapus filter mengembalikan seluruh daftar. Riwayat layanan aktif dapat dibuka oleh Viewer dan Operator. Keputusan tetap khusus Admin.
+- [Referensi visual Checkmk](https://docs.checkmk.com/latest/images/wato_services_disabled_services.png) memperlihatkan daftar terpisah per kategori, warna status dan ringkasan pemeriksaan. Kandidat mempertahankan satu tabel dengan filter, status berwarna dan jumlah layanan di luar filter. Sesuai PRD, Accept All mempertahankan layanan Vanished dan Ignored. Perbedaan dengan [alur Checkmk](https://docs.checkmk.com/latest/en/wato_services.html) disengaja. Tidak ada klaim setara Ultimate.
+- Uji DOM di tests/dashboard.cjs memeriksa pencarian, navigasi dan visibilitas kontrol. scripts/test-upgrade.py mengirim sebagian daftar saat tiga layanan menunggu. Harus 409 tanpa perubahan baris. Gunakan keputusan individual untuk satu layanan. Penerimaan lengkap tetap memerlukan revisi host, ID dan waktu pengamatan yang sesuai.
+- [Baseline kapasitas a0c20c5](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49937811397/job/153917753426) mencatat p95 495,691 ms dari pengiriman hingga nilai terlihat untuk 20 pengamatan pada 10.000 host dan 200.000 layanan. Kontinuitas 24 jam belum dibuktikan.
+
+### v15 · Persetujuan draf ambang · 17 Desember 2026
+
+- [CI 234fc36](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49946921608) lulus uji daftar discovery parsial, filter pencarian, navigasi kembali dan kontrol histori.
+- Di detail layanan, Admin memilih Tambah draf atau Draf kembali ke agen. Klik Simulasikan dampak. Reset ambang menunggu laporan agen sehingga tidak dihitung sebagai perubahan status yang sudah diketahui. Periksa seluruh baris, tekan Activate Changes dan konfirmasi jumlah layanan.
+- Uji DOM memastikan penggantian draf menonaktifkan aktivasi sampai simulasi baru berhasil. Membatalkan konfirmasi tidak mengubah revisi. Persetujuan ini berlaku pada alur kelompok di browser. API tetap memeriksa peran, revisi dan satuan pada saat menulis. Sampel bisa berubah setelah simulasi. Simpan dan Gunakan agen tetap langsung berlaku. Draf persisten lintas sesi, persetujuan editor terpisah dan pewarisan folder belum tersedia.
+
+### v15 dan v20 · Riwayat aktivasi · 17 Desember 2026
+
+1. Buka detail layanan sebagai Admin → Aturan ambang → Riwayat aktivasi. Periksa hingga 20 kelompok terbaru, aktor, waktu lokal, revisi dan nilai sebelum/sesudah. Riwayat dimulai dari perubahan setelah migrasi 25. Batas tampilan tidak menghapus catatan lama.
+2. `GET /api/checks/{id}/rule` dan `POST` pada jalur yang sama dengan `{"restore":123}` khusus Admin. Pulihkan seluruh kelompok setelah meninjau anggotanya. Server memuat nilai terdahulu, memeriksa satuan dan revisi lalu menulis revisi serta riwayat baru secara atomik. Nilai Agen berlaku pada laporan berikutnya. ACK tidak berubah.
+3. Uji DOM dengan pembatalan dan konfirmasi. Uji lab dua editor harus menolak perubahan salah satu anggota dengan 409 tanpa memulihkan sebagian. Uji pemulihan PostgreSQL kini membandingkan 15 tabel termasuk riwayat berisi aktivasi sintetis.
+4. [Tangkapan layar analisis aturan Checkmk](https://docs.checkmk.com/latest/images/rules_filesystem_analyze.png) memperlihatkan daftar aturan gelap, kolom nilai dan kondisi serta indikator hijau dan abu-abu. Tabel HWMonitoring menampilkan sumber Kustom dan Agen, sasaran, nilai serta tanda centang dengan teks untuk sumber yang berlaku. Uji DOM mengecek peralihan sumber setelah pemulihan. Dibanding [aturan efektif Checkmk](https://docs.checkmk.com/latest/en/wato_rules.html), tampilan ini mengelompokkan perubahan eksplisit per layanan. Pewarisan folder, prioritas, indikator kondisi dan uji visual Ultimate masih terbuka. Pemulihan kelompok tidak menggantikan uji pemulihan VM.
+5. Bukti sebelumnya [3eaba1a](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49893770385/job/153761442193) lulus ekspor 500 layanan serentak, tiga putaran 10.000 laporan dan pemulihan 14 tabel. Belum ada bukti 24 jam dari putaran pendek tersebut.
+
+[CI 7243b34](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49904284317) lulus setelah pengulangan job Compose pada 17 Desember 2026. Uji riwayat aturan, pembatalan, konflik dua editor, pemulihan serta tampilan sumber aktif lulus di lab sintetis.
+
+### v20 · Baca ulang sesudah restart PostgreSQL · 17 Desember 2026
+
+- [CI ba91178](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/50006607437/job/154145549518) lulus simulasi 53100, replay setelah respons hilang, penolakan dump terpotong dan pemulihan 20 tabel serta 10 sequence.
+- Di scripts/benchmark.py, setelah restore dan satu ingest sintetis, hentikan aplikasi lab dan catat manifest, sequence serta waktu mulai PostgreSQL. Mulai ulang cluster sementara milik uji dengan pg_ctl dalam mode fast. Waktu mulai harus berubah dan manifest serta sequence harus tetap sama sebelum login.
+- Mulai proses Rust baru yang hanya membaca nilai uji tanpa mengirim laporan pengganti. Verifikasi login hwadmin, unduhan XLSX terjadwal, tata letak, CPU 17, memori 28 dan filesystem 39 melalui HTTP. Periksa kembali antrean dan database sumber. restart_probe_seconds mencakup restart, pembandingan, pemeriksaan aplikasi dan penghentian proses uji.
+- Ini restart terkontrol pada satu cluster sintetis. Pengujian kehilangan daya, pemulihan volume dan konfigurasi Ubuntu/OMV serta rollback image masih terbuka.
+
+### v19 · Latensi p99 dan RSS server · 17 Desember 2026
+
+- Sesuai PRD, profil `p99-rss-v1` mencatat p99 ingest per putaran (peringkat 9.900 dari 10.000) dan VmRSS proses Rust dalam KiB. Verifikator memeriksa p95 ≤ p99 ≤ maksimum serta 0 < RSS ≤ VmHWM pada setiap putaran. Log lama tetap terbaca dengan nilai null untuk pengukuran yang tidak tersedia.
+- Ringkasan melaporkan p99 terburuk, persentil 95 dari 720 nilai p99, dan RSS awal, akhir serta sampel tertinggi. Angka tersebut tidak mencakup RSS PostgreSQL atau persentil gabungan seluruh permintaan.
+- Uji penerimaan mencakup penurunan RSS yang sah, sampel hilang, tipe salah dan nilai di luar batas. Fixture parser dan smoke CI belum membuktikan kapasitas 24 jam. Validasi visual Ultimate serta pemulihan VM tetap terbuka.
+
+### v19–20 · Kegagalan tulis, respons hilang dan backup rusak · 17 Desember 2026
+
+[CI ed92474](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49997405166/job/154115246336) lulus untuk restart worker dan 10 sequence. Uji tambahan menjalankan binary release hanya pada loopback dengan PostgreSQL sementara.
+
+- scripts/benchmark.py menjalankan storage_lab pada cluster tersendiri. Trigger setelah INSERT sampel menghasilkan SQLSTATE 53100 tanpa memenuhi disk. Ingest dan replay harus memberi HTTP 503, menjaga ACK, status, waktu, jumlah event, antrean dan sampel. Handler db_err Rust mencatat kode SQLSTATE tanpa detail nilai. Setelah trigger dilepas, uji satu laporan langsung dan dua replay identik. Harus ada sembilan sampel unik termasuk tiga sampel histori tanpa status.
+- disconnect_lab menutup koneksi tanpa membaca respons setelah data terlihat di PostgreSQL. Kirim laporan lebih baru lalu replay laporan pertama dengan waktu asli. Pastikan enam sampel unik dan nilai CPU terbaru tetap 35. Skenario ini memeriksa ketidakpastian konfirmasi pada klien, belum mengukur putus jaringan berkepanjangan.
+- scripts/test-upgrade.py memanggil candidate_recovery. Potong salinan dump menjadi separuh dan pastikan verifikasi SHA-256 menolak. Uji kegagalan pg_restore secara terpisah di database kosong. Tidak boleh tersisa relasi public setelah transaksi gagal. Kemudian pulihkan arsip asli yang hash-nya cocok ke database salinan lain.
+- Bukti ini terbatas pada galat sintetis dan pemulihan PostgreSQL. Gangguan disk fisik, kapasitas 24 jam kontinu, pemulihan VM Ubuntu/OMV dan rollback image masih terbuka.
+
+### v19–20 · Gangguan worker dan urutan ID · 17 Desember 2026
+
+- [CI f4d87f1](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49996387776) lulus akses Cardbook melalui NOC dan konflik dua editor. Uji berikut dijalankan di proses lab tersendiri.
+- scripts/delivery_lab.py membuat satu notifikasi CRIT dengan tujuan fiktif. Simulator loopback menyimpan POST pertama tanpa mengirim konfirmasi. Hanya proses server sementara yang diluncurkan oleh lab ini yang dihentikan. Jalankan kembali binary pada database sementara yang sama dan tunggu masa klaim 30 detik berakhir secara alami.
+- Kriteria lulus berupa satu notifikasi, satu pekerjaan berstatus terkirim, dua POST dengan kunci dan isi identik, serta satu tindakan di simulator yang mengabaikan duplikat berdasarkan kunci. Penerima yang tidak menangani kunci tersebut masih bisa menggandakan tindakan. Pengujian satu insiden ini belum menguji gangguan pada 10.000 host atau gangguan penyimpanan.
+- scripts/benchmark.py membandingkan pg_sequences skema public sebelum backup dan segera setelah restore, sebelum proses salinan membuat ID baru. Nilai terakhir, nilai awal, batas, langkah, siklus dan ukuran cache harus cocok. Setelah uji salinan, keadaan sumber harus tetap. Perbandingan ini melengkapi pemeriksaan 20 tabel dan unduhan XLSX. Pemulihan VM Ubuntu/OMV dan uji kontinu 24 jam tetap terbuka.
+
+### v20 · Pemulihan jadwal dan berkas Excel · 17 Desember 2026
+
+- [CI 8108ee3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49968551251/job/154020883694) lulus untuk 17 tabel dan tiga pengamatan dashboard mode smoke. Perluasan berikut menambahkan access_audit, contact_policy dan report_schedule. Jumlah tabel merupakan cakupan pembandingan, bukan jumlah seluruh tabel basis data.
+- Pada basis data lab, buat kebijakan supervisor WIT dan jadwal laporan satu hari WITA. Majukan waktu eksekusi pertama supaya scheduler Rust menghasilkan XLSX sebelum backup. Unduh melalui API dan periksa struktur ZIP, CRC dan lembar pertama. Setelah pemulihan, unduh lagi melalui API salinan lalu cocokkan SHA-256 kedua berkas.
+- Bandingkan 20 tabel sebelum menghapus sesi salinan. Setelah salinan dihentikan, cocokkan ulang antrean, kontak, kebijakan serta jadwal dengan sumber. Audit dapat bertambah karena permintaan baru. Verifikasi lagi sumber untuk memastikan isinya tetap.
+- Cakupan hanya PostgreSQL sementara pada loopback. Konfigurasi OS, volume Docker, rollback image dan pemulihan VM Ubuntu/OMV masih terbuka.
+
+### v19 · Waktu sampai nilai baru terbaca · 17 Desember 2026
+
+- [CI 0a8eb8c](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49967500254/job/154017426004) lulus simulasi SMTP, gangguan HTTP dan revisi kontak setelah masa klaim berakhir. Pengukuran berikut ditambahkan sesudahnya.
+- Pada setiap putaran endurance.py, satu host bergilir langsung dicari setelah HTTP 204. Pastikan hanya satu layanan CPU cocok dan nilainya sama dengan yang baru dikirim. Waktu dari awal POST sampai nilai terverifikasi adalah batas atas visibilitas lewat API. Waktu tersebut mencakup respons ingest dan pembacaan API. Render browser tidak diukur.
+- Log cpu-v1 merekam host, ingest_ms, search_ms dan visible_ms. verify-endurance.py memeriksa 720 pengamatan, urutan host dan kesesuaian durasi. Baca probe_to_dashboard_p95_ms terhadap target 30.000 ms, probe_search_p95_ms untuk pencarian dan probe_over_30s untuk jumlah pelampauan. Ini sampel satu laporan per putaran, bukan persentil seluruh 7,2 juta laporan.
+- Log lama tanpa pengukuran menghasilkan probe_count nol dan latensi null. Lima uji parser memakai data buatan. Mode smoke memakai tiga putaran dan tidak memenuhi persyaratan 24 jam.
+
+### v18–v19 · Gangguan kanal dan pemulihan antrean · 17 Desember 2026
+
+[CI e8adafd](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49965970218) memverifikasi keputusan eskalasi di transaksi yang dibatalkan. Pengujian lanjutan menjalankan worker Rust terhadap dua listener sementara di 127.0.0.1, dengan basis data baru dan kontak fiktif. Setelah build release di lingkungan lab PostgreSQL yang sama dengan CI, jalankan `python3 scripts/delivery_lab.py` atau seluruh `scripts/test-upgrade.py`. Port dipilih saat listener dibuka. Lab tidak menerima URL tujuan dari pengguna.
+
+| Skenario | Kriteria penerimaan |
+|---|---|
+| Satu transisi CRIT | Tiga pekerjaan dengan ID notifikasi sama. Periksa penerima, isi dan nomor pekerjaan SMTP serta isi dan kunci idempotensi HTTP per kanal. |
+| WhatsApp menerima 503 lalu 204 | Dua percobaan dengan kunci sama, satu berhasil. |
+| Telegram selalu 503 | Lima percobaan dengan jeda minimal 2, 4, 8 dan 16 detik, lalu due kosong tanpa waktu sukses. Email tetap diterima sekali. |
+| Revisi Cardbook berubah setelah klaim | Simulasikan masa klaim habis pada tiga pekerjaan WARN. Worker mengambil kembali pekerjaan, menutupnya tanpa menghubungi kontak lama. |
+
+Batas pengujian mencakup simulator lokal saja. Kunci yang stabil belum menjamin penyedia menangani duplikasi. Skenario klaim kedaluwarsa belum menggantikan penghentian worker sebenarnya. Uji gangguan penyimpanan, beban kontinu 24 jam, pemulihan VM dan pembandingan dengan AddOn tetap terbuka.
+
+### v18 · Cardbook dari kartu NOC · 17 Desember 2026
+
+- [CI 26b4c3f](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49974788356) lulus sebelum perubahan ini. Acuan [AddOn-cmk-Rust](https://github.com/Dot-Dodik/AddOn-cmk-Rust) menyediakan editor kontak di detail kartu host. Di sini tombol Cardbook berada di bawah detail layanan pada kartu. Wallboard menyembunyikan tombol. Aksi kirim manual dan kesetaraan visual belum diverifikasi.
+- Query NOC membedakan host_id dari ID layanan dan tidak memuat isi kontak. Buka Cardbook untuk memuat tiga peran melalui API dengan private, no-store. Viewer tidak memiliki akses, Operator hanya membaca dan Admin dapat menyimpan. Kembali dari NOC mengembalikan fokus. Kembali ke Discovery mempertahankan filter.
+- Uji tests/dashboard.cjs mencakup akses API, fokus dan simulasi konflik. scripts/test-upgrade.py menggunakan dua salinan revisi awal pada host sintetis. Penyimpanan pertama harus berhasil, salinan lama menerima 409, email tidak valid menerima 422. Pengosongan membuat revisi baru dan penulisan lama tetap ditolak. Konflik mempertahankan isian lokal sampai pengguna mengonfirmasi pemuatan ulang.
+
+### v18 · Eskalasi Cardbook · 17 Desember 2026
+
+- Di lab PostgreSQL terisolasi, scripts/test-upgrade.py memeriksa satu notifikasi pada tiga kanal. PIC dan supervisor memakai email yang sama dan nomor WhatsApp yang berbeda hanya pada tanda tambah. Harus ada dua pekerjaan langsung untuk PIC dan satu eskalasi Telegram untuk supervisor dengan ID notifikasi yang sama.
+- Periksa jadwal tepat pukul 08.00 WITA pada Jumat dan satu milidetik sesudahnya. Slot kedua harus bergeser ke Senin. Setelah ACK, pesan eskalasi kosong. Setelah ACK dicabut dan notifikasi baru muncul, hanya eskalasi terbaru menghasilkan pesan. Saat pulih, keduanya kosong.
+- Semua perubahan antrean dibatalkan dalam transaksi. Pengujian ini belum membuktikan perilaku retry penyedia, pengiriman ujung ke ujung atau kesetaraan AddOn.
+- [CI af1464b](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49964882491) lulus untuk pita v16, navigasi fokus, daftar berbagi v17, pemulihan 17 tabel dan benchmark singkat. Uji eskalasi tambahan di atas menyusul setelah commit tersebut.
+
+### v18 · SLA layanan dalam laporan gabungan · 17 Desember 2026
+
+- [CI f328222](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49956485183) lulus untuk detail layanan, navigasi per jam, rekonsiliasi workbook harian, pembatalan dan pemulihan 17 tabel.
+- Pada scope service_sla dan lembar SLA layanan 24 jam dalam scope full, K–N memuat maintenance, CRIT saat maintenance, waktu terukur di luar maintenance dan persentase ketersediaan pembanding. Kolom A–J tetap. Data host terpisah dari jadwal layanan.
+- Uji comparison_workbooks menggabungkan dua interval tumpang tindih dengan total unik 180 detik CRIT. Sisa 50 detik OK menghasilkan 100% di luar maintenance. Periksa nilai kosong saat penyebut nol dan host lain dengan nama layanan sama. Kalender layanan dan kesetaraan visual masih terbuka.
+
+### v16 · Maintenance dalam SLA layanan · 17 Desember 2026
+
+- [CI ca1c8dc](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49947870305) memverifikasi simulasi ambang, penggantian draf dan pembatalan aktivasi.
+- Migrasi 27 merekam interval maintenance dan memotong durasi saat pembatalan. Saat upgrade hanya jadwal terakhir yang tersedia di checks bisa dipulihkan. Jangan menafsirkan jadwal yang sudah ditimpa sebelumnya sebagai histori lengkap.
+- Buka detail layanan. Pilih satu dari 24 batang durasi untuk menyorot jam terkait pada tabel lokal. SLA utama tetap menghitung maintenance. Pembanding menghitung waktu OK dan WARN di luar maintenance dibagi waktu terukur di luar maintenance. Penyebut nol menghasilkan nilai kosong. UNKNOWN dan jeda tidak masuk penyebut. Jumlah maintenance dapat mencakup jeda sehingga tidak ditambahkan ke total durasi status.
+- Cocokkan API detail dengan XLSX layanan harian, Ringkasan SLA B15–B18 dan SLA 24 jam J–M. Uji tests/sla.sh dan scripts/test-upgrade.py mencakup pembatalan, interval bertumpuk, lintas jam, pemotongan batas jendela dan nol cakupan. Fixture kedua memiliki 340 detik maintenance, 180 detik CRIT saat maintenance, 50% SLA utama dan 100% di luar maintenance. scripts/benchmark.py membandingkan 17 tabel saat pemulihan.
+- [Referensi Checkmk](https://docs.checkmk.com/latest/images/avail_timeline.png) menunjukkan urutan transisi dan tabel kejadian. Batang kandidat merangkum proporsi per jam, tanpa urutan transisi di dalam jam tersebut. Kalender layanan dan uji visual Ultimate tetap terbuka.
+
+### v16 · Bandingkan periode sebelumnya · 17 Desember 2026
+
+1. Pilih layanan numerik dan satu dari 15 rentang tetap lalu centang Bandingkan periode sebelumnya. Garis hijau dan garis kuning putus-putus memakai skala yang sama. Sumbu X mengikuti periode pilihan, tooltip memakai waktu asli. Tabel lokal memuat rentang, jumlah sampel, minimum, rerata berbobot jumlah observasi dan maksimum. Awal atau Terbaru memperbesar kedua kurva. Terbaru pada pemilih rentang mematikan pembanding.
+2. Viewer dapat membuka `GET /api/checks/{id}/comparison?seconds=300` atau memakai days. Dua jendela setengah terbuka berbagi satu waktu akhir PostgreSQL. Maksimal 1.825 interval per jendela. Dua slot pembaca dibagi dengan grafik biasa. Data ringkasan memakai waktu awal bucket, sehingga interval yang memotong bucket lama bersifat perkiraan. Grafik biasa dan XLSX tetap memakai batas interval epoch dan tidak mengekspor pembanding.
+3. Uji `period_comparison` di scripts/test-upgrade.py memeriksa urutan, nilai nol, celah, satuan berbeda, observasi mentah bercampur ringkasan, batas durasi dan akses anonim. tests/dashboard.cjs memeriksa legenda, zoom dan reset. Interval kosong tidak dihitung. Rerata ini tidak menyatakan SLA.
+4. [Contoh resmi grafik CPU](https://docs.checkmk.com/latest/images/graphing_cpu_utilization.png) menggunakan area bertumpuk, kisi dan statistik per seri. HWMonitoring membandingkan satu metrik lintas waktu. Zoom roda tetikus, geser bebas dan pin serentak seperti [navigasi grafik Checkmk](https://docs.checkmk.com/latest/en/graphing.html) masih terbuka. Belum ada verifikasi kesetaraan visual Ultimate.
+
+### v17 · Tampilan dashboard per site · 17 Desember 2026
+
+- [CI de79e86](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49973660849/job/154037750224) lulus kalender layanan pada tiga zona, pencocokan API dengan XLSX dan pemulihan 20 tabel.
+- Pilih Dashboard → Site → Tampilan tersimpan. Beri nama unik dan simpan. Pindah site, buka lagi tampilan tersebut dari Dashboard atau Customize. Site asal dan tata letak terbarunya harus muncul. Filter teks dan status layanan dikosongkan. Tampilan Services dan NOC lama tetap dapat dibaca.
+- Maksimal 30 nama di penyimpanan lokal per identitas atau peran token. Saat daftar sudah berbeda dari ketika dialog dibuka, penyimpanan dan penghapusan ditolak dan daftar dimuat ulang. Uji tests/dashboard.cjs mensimulasikan perubahan di tab lain sebelum penghapusan. Pemeriksaan ini tidak menjamin dua penulisan serentak bersifat atomik. Sinkronisasi filter lintas perangkat dan pembagian ke grup masih terbuka.
+
+### v17 · Daftar tata letak lebih dari 100 entri · 17 Desember 2026
+
+- Periksa server menampilkan salinan sendiri terlebih dahulu. Berikutnya mengambil maksimal 100 salinan bersama setelah ID terakhir dengan parameter after. Periksa server kembali ke halaman awal dan memuat ulang izin. Halaman berikut mempertahankan isian pembaca milik sendiri. Jika tepat 100, permintaan berikutnya bisa kosong dan halaman terakhir tetap tampil.
+- Uji 105 salinan bersama, lima privat dan satu milik sendiri di scripts/test-upgrade.py. Periksa pencabutan izin dari halaman pertama dan penolakan kombinasi after dengan id. Uji dashboard memeriksa perpindahan halaman tanpa kehilangan isian.
+- [Lab v16](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49963184829) lulus untuk perhitungan interval tetapi gagal menyorot baris saat fokus keyboard. Perbaikan menggunakan listener fokus pada fase capture dengan uji yang sama.
+
+### v17 dan v20 · Salinan server · 17 Desember 2026
+
+1. Dashboard → Atur widget → Periksa server. Admin menyimpan satu tata letak per site atau semua site. Konfirmasi menyalin urutan dan lebar empat kartu. Pilih salinan di perangkat lain dan gunakan Salin ke browser. Perintah ini membuat revisi lokal. Penyimpanan server tidak menghapus revisi lokal.
+2. Pembaca tambahan dapat berupa local/hwadmin, ldap/nama atau token/viewer, token/operator, token/admin. Masukkan identitas yang tepat. Semua pemegang token peran terkait berbagi akses. Kosongkan pembaca lalu simpan lagi untuk mencabut akses. Berkas atau salinan lokal yang sudah diterima tidak dapat ditarik kembali. Hak tata letak tidak memberi hak tambahan terhadap data monitoring.
+3. Migrasi 26 menyimpan pemilik berdasarkan identitas sesi. GET /api/layouts?site=fixture mengembalikan metadata hingga 100 entri. Tambahkan &id=1 untuk membaca isi dengan pengecekan hak baru, termasuk saat ekspor JSON. POST /api/layouts menerima site, order, wide, reader serta revision 0 untuk pembuatan. Pembaruan memerlukan id dan revisi terakhir milik aktor. Konflik menghasilkan 409. Periksa ulang sebelum mengganti salinan. Filter layanan tersimpan tetap lokal.
+4. Uji dashboard mencakup Admin, Viewer terpilih, Operator tanpa akses, penolakan anonim, duplikat, revisi lama dan pembacaan setelah pencabutan. Uji pemulihan membandingkan 16 tabel dan membaca tata letak melalui HTTP pada salinan lab. [Contoh dashboard Checkmk](https://docs.checkmk.com/latest/images/dashboards_responsive_01.png) menampilkan kisi bebas. Panel ini tetap empat kartu dengan dua ukuran, satu pembaca dan pemindahan manual. Belum ada bukti kesetaraan Ultimate.
+
+### v17 · Revisi lokal tata letak · 17 Desember 2026
+
+- [CI v16 · 0148d59](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49915700424) lulus untuk jendela berurutan, bobot sampel, celah dan zoom bersama. Tiga putaran sintetis menerima masing-masing 10.000 laporan. Uji 24 jam masih terbuka.
+- Dashboard → Atur widget. Atur urutan dan lebar, buka kembali site, pilih revisi dan Pulihkan revisi. Perubahan dan reset menyimpan hingga sepuluh revisi sebelumnya dalam satu entri v2 per aktor, peran dan site di browser. Pemulihan menambah revisi sehingga bisa dibatalkan. Data v1 tetap tersedia.
+- Uji DOM di tests/dashboard.cjs memeriksa batas riwayat, pemulihan, fokus, perubahan di tab lain dan jumlah permintaan. Bila nilai tersimpan sudah berbeda saat dibaca, editor memuat versi terbaru dan meminta pengulangan. Tidak ada jaminan transaksi lintas tab yang menulis tepat bersamaan.
+- [Contoh tata letak Checkmk](https://docs.checkmk.com/latest/images/dashboards_responsive_01.png) menempatkan widget berbeda ukuran pada kisi dengan pegangan di sudut. Di sini tersedia empat kartu berlebar ringkas atau penuh. Pengaturan bebas, penyimpanan server, hak berbagi, pencabutan akses dan pengujian visual perangkat tetap terbuka.
+
+### Verifikasi v15–v16 · 16 Desember 2026
+
+- Di detail layanan numerik sebagai admin, pilih Tambah draf lalu Simulasikan dampak. Bandingkan status sekarang dan prediksi dengan nilai serta waktu sampel. Membatalkan draf membersihkan hasil. Aktivasi memeriksa ulang revisi. Sampel bisa berubah antara simulasi dan laporan berikutnya.
+- [Acuan Checkmk, bagian 3.1](https://docs.checkmk.com/latest/en/wato_rules.html) menampilkan aturan efektif dan indikator kecocokan per kondisi. Di HWMonitoring tabel dampak hanya mencakup layanan yang dipilih. Urutan aturan, pewarisan folder, indikator per kondisi, riwayat aktivasi dan kesetaraan visual Ultimate belum diverifikasi.
+- `scripts/test-upgrade.py` memeriksa bahwa simulasi tidak mengubah objek pemeriksaan dan bahwa konflik membatalkan seluruh grup. `tests/dashboard.cjs` memeriksa tabel dan pembatalan. Uji ini tidak membuktikan kesetaraan tampilan.
+- SLA 24 jam mempertahankan `unknown_seconds` sebagai jumlah `unknown_state_seconds` dan `gap_seconds`. Fixture selama 86.400 detik terdiri dari 240 tersedia, 120 gangguan, 180 UNKNOWN dan 85.860 jeda. Penyebut ketersediaan 360 detik. Jendela kosong tidak punya nilai ketersediaan. Pengecualian maintenance dan kalender layanan masih terbuka.
+
+### Rekonsiliasi dan editor v16–v17 · 16 Desember 2026
+
+- Ekspor harian menambahkan lembar Ringkasan SLA. Di SLA 24 jam, G dan H memisahkan UNKNOWN dan jeda dari total D. I adalah durasi terukur. Tanpa sampel grafik, layanan yang ada tetap menghasilkan kedua lembar SLA. Tidak ada grafik buatan. Ketersediaan kosong saat cakupan nol.
+- Uji `workbook_sla_check` memeriksa sel XLSX terhadap API untuk layanan kosong dan tiga sampel kedaluwarsa. Masing-masing sampel OK, CRIT dan UNKNOWN berlaku 180 detik. Hasil yang diharapkan 360 detik terukur dan ketersediaan 50%. Permintaan API dan XLSX memakai waktu kueri masing-masing. Pengujian memakai interval yang sudah berakhir supaya durasi tidak berubah.
+- [Acuan editor Checkmk 2.5](https://docs.checkmk.com/latest/en/dashboards.html) menyediakan penataan responsif dan pengubahan ukuran bebas. Di sini empat kartu bisa diurutkan dan lebarnya ringkas atau penuh. Buka Atur widget, pindahkan kartu, ganti site, lalu kembali. Urutan dan lebar harus pulih tanpa kueri per kartu. Reset hanya untuk site saat ini. Tata letak lama tidak dihapus.
+- `tests/dashboard.cjs` menjalankan handler DOM dengan data sintetis. Uji pointer nyata di beberapa resolusi, berbagi lintas akun dan pencabutan hak ekspor masih terbuka.
+
+**Contoh sintetis.** Gunakan jalur `Wilayah/Cabang`. Pada Wilayah isi tag `jenis=server,zona=timur`, pada Cabang isi `zona=barat`. Nilai efektif jenis berasal dari Wilayah, zona dari Cabang. Jika zona diisi lagi pada tingkat host, sumber menjadi host. Menutup dialog membuang simulasi.
+
+`POST /api/folder-preview` hanya untuk Admin. Endpoint menerima site, pasangan ID dan revisi, satu jalur dengan 1–8 tingkat, serta pengecualian bersama untuk host terpilih. Draf tidak mengubah konfigurasi dan tetap melalui audit permintaan. Tolak ID ganda atau jalur invalid dengan 400, akses tanpa peran Admin dengan 403, serta revisi lama atau site yang tidak cocok dengan 409.
+
+**Bukti untuk diperiksa** — [uji dashboard dan navigasi](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49752369391/job/153266655869) dan [uji gabungan termasuk pratinjau](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49752916065). Status di bawah merekam audit awal sebelum perubahan ini.
+
+Angka v11–v20 menyatakan urutan pekerjaan. Paket acuan tetap 3.0.0 pada [e9fd44a737](https://github.com/Dot-Dodik/HWMonitoring/tree/e9fd44a73755d4819de5b5af72343eb1863870e051f2302174abf60bf0befc33). [PRD](PRD.md) dan [catatan Upgrade 1](UPGRADE1-STATUS.md) tetap berlaku. Jangan menutup v8, v9 atau v10 hanya karena pekerjaan desain dimulai.
+
+## Dasar evaluasi
+
+Tujuh dokumen audit lokal mencakup pengamatan UI (01), matriks fitur (02), sistem desain (03), navigasi (04), AddOn (05), performa (06) dan rancangan tahap (07). Perbandingan Checkmk Community terbatas pada referensi visual halaman host. Kemampuan Ultimate adalah sasaran yang perlu dirinci dan diuji. Tidak ada audit langsung seluruh menu Ultimate.
+
+Matriks 02 memuat **53 butir**. Sebanyak 12 terlihat berfungsi dalam lingkup audit, 16 terlihat sebagian dan 25 belum diperiksa. Tidak ada yang dinyatakan hilang secara pasti. Hitungan ini tidak mengukur persentase kesetaraan. NOC muncul sebagai navigasi dan sebagai integrasi. Kolom berikut mempertahankan hasil pengamatan awal sebelum verifikasi kode.
+
+| Area | Terlihat | Sebagian | Belum diperiksa |
+|---|---|---|---|
+| Navigasi | Sidebar, Header, Breadcrumb, Search global, Monitor | Setup, Customize, Notifikasi, NOC Command Center | User menu |
+| Monitoring | All Services | Main dashboard, All Hosts, Problems | Host detail, Service detail, History, Performance graph, Inventory, Availability, SLA |
+| Administration | — | Host management, Service discovery, Agent management | Folder hierarchy, Host attributes, Host tags, Rulesets, User management, Permissions, Pending changes, Activate changes |
+| Native AddOn | — | NOC, Excel Exporter | Cardbook, WhatsApp, Telegram, Email, Escalation, Scheduled reports, Custom cmkagent-rust |
+| Visual design dan interaksi | Layout, Warna, Typography, Icon, Spacing, Filter | Table density, Dropdown, Modal, Pagination | Responsive design, Context menu |
+
+## Hasil pencocokan dengan kode
+
+| Temuan | Bukti kandidat | Keputusan |
+|---|---|---|
+| Daftar host tercampur dengan pengelolaan pada audit 01 | [Navigasi](web/index.html#L1067), [matriks](web/index.html#L1790) dan [peralihan mode](web/index.html#L1894) memisahkan isi tetapi keduanya mengaktifkan goHosts | Uji kedua alur secara terpisah. Pindahkan operasi administratif ke Setup. |
+| Detail layanan, grafik dan responsivitas belum diperiksa auditor | [Grafik](tests/dashboard.cjs#L123), [1.000 host dan penelusuran kembali](tests/dashboard.cjs#L507), [Chrome](tests/dashboard.cjs#L565) dan [login](tests/dashboard.cjs#L626) memiliki uji sintetis | Pertahankan cakupan ini. Uji layar sempit dengan nama panjang dan data kosong. |
+| Tampilan tersimpan | [Penyimpanan browser](web/index.html#L1124) tersedia | Pisahkan preferensi lokal dari berbagi dashboard lintas perangkat. |
+| Pengaturan massal dan histori | [Router](src/bin/server.rs#L521) menangani perubahan grup, histori, kontak, Accept All dan aturan pemeriksaan | Tambahkan draf, pratinjau dampak dan aktivasi lintas objek. Riwayat edit saja belum membuktikan aktivasi atomik. |
+| Ekspor dan SLA | [Ekspor](src/export.rs) mengenali 15 durasi langsung. Empat durasi jadwal didukung. [Uji laporan](scripts/test-delivery.py) tersedia | Bandingkan tujuh cakupan AddOn, target jamak dan kalender layanan. |
+| Custom agent | [Uji migrasi dan agen](scripts/test-upgrade.py) mencakup rescan, penerimaan, ignored dan vanished | Pertahankan pilihan layanan agen. Jangan memaksa pemilihan ulang. |
+| Kanal dan eskalasi | [Pengiriman](src/delivery.rs) dan [aturan](src/rules.rs) memiliki implementasi | Verifikasi penerima, jeda, jam lokal dan duplikasi dengan simulator saja. |
+
+Bukti pada SHA acuan meliputi [UI dan Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49718265128/job/153155252266), [lab terisolasi](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49718265128/job/153155252695), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49718265129) dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49718265134). Uji singkat dan pemulihan delapan tabel belum memenuhi syarat 24 jam dan pemulihan seluruh mesin.
+
+## Urutan implementasi
+
+P0 wajib sebelum melanjutkan ke pekerjaan yang bergantung padanya. P1 memperluas fungsi. Setiap tahap membutuhkan bukti positif dan negatif pada SHA yang sama. Seluruh pengujian menggunakan lab sintetis tanpa tujuan eksternal. Tidak ada izin merge, rilis, deployment, akses produksi atau penulisan ke repositori referensi.
+
+### v11 · Navigasi dan tampilan dasar · P0
+
+**Prasyarat** — Komponen web saat ini dan matriks peran.
+
+Pisahkan Monitor › Overview › All Hosts dari Setup › Hosts › Host management. Arahkan Hosts ke matriks. Pindahkan Poll workers, Add host dan edit ke Setup. Buat panel ringkasan kanan yang dapat dilipat, kelompokkan tindakan di toolbar, perbaiki favicon 404. Pertahankan tema dan fokus keyboard.
+
+**Uji penerimaan** — Uji 390, 1.024, 1.440 serta 925 piksel saat toolbar membungkus. Setiap layar memiliki satu penanda aktif sesuai breadcrumb. Escape memulihkan fokus. Viewer tidak mendapat aksi admin. Cegah hilangnya filter ketika kembali dari detail.
+
+### v12 · Dashboard operasional · P0
+
+**Prasyarat** — v11 dan agregat site.
+
+Pisahkan dashboard dari daftar Services. Sediakan widget host, layanan bermasalah, laporan terlambat, tren dan waktu pembaruan. Tampilkan keadaan memuat, kosong, gagal dan data lama.
+
+**Uji penerimaan** — Bandingkan total terhadap seluruh site saat halaman berisi 50 baris. Simulasikan respons terlambat dan pergantian site. Respons lama tidak boleh menimpa filter terkini. Jangan menampilkan ONLINE sebagai bukti ping UP.
+
+### v13 · Pengelolaan host · P0
+
+**Prasyarat** — v11, ID host, revisi, izin.
+
+Bangun pohon folder, tag, atribut dan pewarisan. Tampilkan sumber nilai efektif dan pengecualian lokal. Siapkan model draf sebelum menghubungkan editor.
+
+**Uji penerimaan** — Uji nama sama di dua site, pindah folder, siklus, perubahan massal dan konflik revisi. Pratinjau harus menyebut objek terdampak. Jangan mengaktifkan editor draf terhadap konfigurasi aktif sebelum v15.
+
+### v14 · Layanan dan discovery · P0
+
+**Prasyarat** — v13 dan parser agen.
+
+Pertahankan Add Host → Rescan → Accept All untuk cmkagent-rust. Bedakan monitored, new, ignored dan vanished. Tampilkan hasil perbandingan dan detail status, nilai, histori serta waktu pengamatan.
+
+**Uji penerimaan** — Ulangi rescan dua kali. Tidak ada duplikasi atau pengaktifan ignored. Jika data berubah sejak pratinjau, tolak penerimaan lama. Payload tidak valid tidak menghapus hasil terakhir.
+
+### v15 · Rulesets dan Activate Changes · P0
+
+**Prasyarat** — v13–v14 dan transaksi PostgreSQL.
+
+Definisikan prioritas, cakupan dan simulasi aturan. Kelompokkan draf berdasarkan revisi dasar. Validasi seluruh perubahan, tampilkan dampak, minta persetujuan sesuai peran dan simpan versi aktif serta jejak audit.
+
+**Uji penerimaan** — Buktikan bahwa dua editor tidak saling menimpa. Satu entri invalid menggagalkan seluruh transaksi. Uji pembatalan draf dan pemulihan versi terdahulu. ACK operasional tetap terpisah dari aktivasi konfigurasi.
+
+### v16 · Grafik, availability dan SLA · P1
+
+**Prasyarat** — v14 dan agregasi waktu.
+
+Tambahkan zoom, pembanding periode dan kalender layanan. Bedakan waktu tersedia, gangguan, UNKNOWN, celah data dan maintenance. Nyatakan zona waktu dan penyebut perhitungan.
+
+**Uji penerimaan** — Cocokkan UI, API dan workbook untuk hari tanpa data, downtime bertumpuk dan rentang lintas hari. Nol cakupan harus tampil tanpa nilai SLA. Jumlah durasi per jam harus sesuai total harian.
+
+### v17 · Editor dashboard dan tampilan · P1
+
+**Prasyarat** — v12, v16 dan izin objek.
+
+Atur posisi dan ukuran widget melalui mouse atau keyboard. Simpan versi, pemilik, filter dan izin berbagi. Pertahankan tampilan lokal sampai migrasi berhasil.
+
+**Uji penerimaan** — Uji pemilik, pembaca dan pengguna tanpa akses. Pencabutan hak berlaku juga pada ekspor. Batasi jumlah kueri dan cegah satu permintaan per widget saat refresh.
+
+### v18 · Integrasi AddOn native · P1
+
+**Prasyarat** — v8 terbuka, v11–v16, antrean dan audit.
+
+Lengkapi matriks NOC, Cardbook, ekspor dan eskalasi pada bagian berikut. Gunakan Rust dan data internal. Repositori AddOn dan agen hanya menjadi referensi baca.
+
+**Uji penerimaan** — Setiap baris memerlukan hasil pembanding, kegagalan terkontrol dan uji izin. Catat selisih serta keputusan pemilik. Jangan menandai setara selama masih ada cakupan yang belum dipetakan.
+
+### v19 · Kapasitas satu server · P0
+
+**Prasyarat** — v9 terbuka dan pola beban v12–v18.
+
+Ukur ingest bersamaan dengan pencarian, dashboard dan ekspor pada 1.000, 5.000 lalu 10.000 host. Verifikasi hasil per profil di bawah.
+
+**Uji penerimaan** — Jalankan gangguan worker, jaringan dan penyimpanan dalam uji terpisah. Periksa antrean pulih, laporan hilang dan duplikasi. Jangan menyambung sesi yang terputus menjadi bukti kontinu.
+
+### v20 · Kesiapan operasional · P0
+
+**Prasyarat** — v10 terbuka dan bukti v11–v19.
+
+Uji instalasi Ubuntu dan OMV di mesin lab terpisah, migrasi, backup, restore, pergantian versi dan pemulihan image lama dengan database yang kompatibel. Dokumentasikan hak akses, TLS, retensi, lisensi dan observabilitas.
+
+**Uji penerimaan** — Pulihkan volume, konfigurasi, kredensial lab dan antrean tanpa pengiriman ulang. Cabut sesi salinan. Ukur waktu pemulihan dan kehilangan data terhadap target yang disepakati. Wajib ada hasil uji operator dan keputusan rilis terpisah.
+
+## Matriks pembuktian AddOn
+
+| Area | Skenario sintetis | Bukti minimum |
+|---|---|---|
+| NOC | INFRA dan endpoint terlambat, baterai dan penyimpanan, wallboard | Urutan, kelas, usia sampel serta jumlah alarm sesuai fixture, termasuk host di luar halaman |
+| Cardbook | Dua editor, kontak kosong, akses terbatas | Konflik ditolak dan kontak disamarkan sesuai peran |
+| Excel | Petakan tujuh cakupan dari [AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust) pada revisi yang dicatat. Uji 14 preset referensi dan satu opsi lama, offline, SLA serta loss dan latency multi-target | Bandingkan nama kolom, baris, nilai, grafik, zona waktu dan cakupan filter. Tandai ekspor halaman secara eksplisit |
+| Jadwal dan eskalasi | WIB, WITA, WIT, akhir pekan, cooldown, ACK, gangguan provider dan pengulangan | Simulator email, WhatsApp dan Telegram mencatat penerima fiktif yang benar, waktu dan ID korelasi tanpa duplikasi |
+| [Agen custom](https://github.com/Dot-Dodik/cmkagent-rust) | Dua snapshot identik, satu layanan diabaikan dan satu menghilang | Hasil UI cocok dengan data tersimpan dan daftar pilihan agen |
+
+### Excel native · 16 Desember 2026
+
+Acuan baca [portal AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/main/crates/cmk-exporter/src/portal.html), blob Git `e2762cf33d2462471f711f95a3f879deecd49eab`. Pemetaan ini membandingkan pilihan dan alur. Belum ada pembandingan tampilan berdampingan atau verifikasi kesamaan workbook dengan sumber.
+
+| Cakupan AddOn | Implementasi dan kesenjangan |
+|---|---|
+| live_services | Laporan → Excel → Status layanan terkini. Host enabled dan layanan aktif saja. Waktu UTC, nilai numerik, satuan dan status laporan CURRENT, STALE atau VANISHED. Belum ada pemilih daftar layanan. |
+| alerts | Laporan → Excel → Riwayat kejadian. Jendela tetap 24 jam, termasuk discovery, perubahan status dan kejadian lain termasuk ACK. Teks bebas dikecualikan. Rentang kustom masih terbuka. |
+| service_sla | Laporan → Excel → SLA layanan. Satu baris per layanan aktif pada host enabled, maksimal 500 layanan per site atau host. Lembar detail per jam tetap di detail layanan. |
+| host_sla | Laporan → Excel → SLA host. Observasi eksplisit di lab, durasi per status dan cakupan 24 jam. [Exporter AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/main/crates/cmk-exporter/src/main.rs) (blob `e6e05ba1a533ee07f397d46b348d4089fd1e0ff4`) memakai statehist host, membedakan UP, DOWN, UNREACHABLE dan tidak terpantau. Sampel layanan tidak cukup untuk menyimpulkan riwayat host. |
+| rrd | Detail layanan → XLSX dari sampel dan agregat internal. Belum ada nilai terakhir per bucket. |
+| rrd_matrix | Laporan → Excel → Matriks dan grafik. Satu host, 2–8 layanan numerik aktif dengan satuan sama. Bandingkan loss (%) dan latency (ms) dalam workbook terpisah. Belum ada pemilih rentang atau pengelompokan otomatis menurut target. |
+| full | Gabungan 24 jam untuk satu host atau 2–50 host dalam satu site dengan lima lembar dasar. Dua lembar tambahan untuk matriks dan grafik bila dipilih. Rentang kustom, pola nama host dan kesamaan visual masih terbuka. |
+
+`GET /api/reports/xlsx?scope=live_services&site=fixture&host=node-1` menerima Viewer ke atas. Site wajib. Matriks memerlukan satu host. Workbook gabungan menerima satu host atau daftar nama persis. Filter ini tidak memberikan pemisahan hak akses per site. Untuk cakupan selain matriks dan workbook gabungan, tanpa host hasil mencakup seluruh site terpilih meskipun tabel inventaris berpaginasi. Ekspor berbagi dua slot proses dengan workbook layanan. Respons kosong 404, parameter salah 400, melewati batas 413 tanpa pemotongan (500 host atau layanan untuk SLA, 10.000 baris untuk status dan kejadian). Batas ini menghitung baris, bukan kapasitas host.
+
+Uji `scoped_workbooks` memeriksa 1.515 layanan pada 68 host sintetis, 23 layanan satu host, waktu kejadian, catatan privat dan overflow. `tests/dashboard.cjs` memeriksa akses Viewer, permintaan anonim, pilihan host dan hasil kosong. Bukti ini belum mencakup pengujian 10.000 host selama 24 jam.
+
+### Uji SLA layanan dan perbandingan metrik
+
+- `scope=service_sla` menghitung 24 jam hingga waktu kueri. Gunakan masa berlaku sampel 180 detik seperti detail. Bila terukur nol, kolom ketersediaan kosong. Data yang sudah dipadatkan tanpa durasi status tidak dipakai untuk mengisi celah.
+- `scope=rrd_matrix` memakai nama layanan persis dengan pemisah `||` seperti portal referensi. Form menampilkan pilihan dari inventaris host pada halaman saat ini. Urutan kolom mengikuti urutan permintaan. Setiap titik adalah rerata sampel pada interval lima menit, termasuk nilai nol, selama 24 jam. Interval tanpa nilai dibiarkan kosong. Nama yang berisi pemisah tidak ditawarkan. Grafik tidak menggabungkan satuan.
+- `comparison_workbooks` memeriksa 50 detik tersedia, 180 detik gangguan dan 180 detik UNKNOWN, cakupan kosong, 288 interval, dua seri, urutan terbalik, rata-rata, target hilang, duplikasi dan satuan berbeda. Uji DOM memeriksa penggantian cakupan, validasi dan nama unduhan. Verifikasi visual Excel dan perbandingan dengan ekspor AddOn nyata tetap terbuka.
+
+### SLA host · 17 Desember 2026
+
+- Migrasi 24 menambahkan riwayat terpisah. [Kontrak API](PRD.md#sla-02--observasi-host-eksplisit) memerlukan Admin untuk menulis. Tidak ada perubahan pada agen. Tanpa sumber observasi, seluruh rentang tidak terukur.
+- `host_history_check` memeriksa durasi 300 detik UP, 60 DOWN, 60 UNREACHABLE dan 85.980 tidak terukur. Host dengan heartbeat tanpa observasi harus menghasilkan cakupan nol. Periksa konflik revisi, batas peran, pause dan restore tabel berisi data.
+- Acuan [Availability Checkmk](https://docs.checkmk.com/latest/en/availability.html) menyertakan tampilan timeline. Kandidat baru menyediakan pilihan ekspor dan tabel XLSX. Uji visual berdampingan, pengumpulan status independen, pemilihan rentang, maintenance dan validasi kapasitas tetap terbuka. Laporan belum setara dengan histori Livestatus.
+
+### v18 · Cari layanan bersama · 17 Desember 2026
+
+- [CI ac14ea7](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49926349570) lulus uji akses tata letak, pembacaan setelah pencabutan, konflik revisi dan pemulihan 16 tabel.
+- Di Laporan → Excel → banyak host, centang 2–8 host lalu klik Cari layanan bersama. Pilih saran pada kolom grafik. Mengubah pilihan menghapus nama dan mengabaikan respons lama. Tanpa grafik masih dapat memilih hingga 50 host.
+- Viewer dapat memanggil `GET /api/reports/metrics?site=compare&hosts=peer,probe`. Satu kueri memeriksa nama dan satuan di seluruh host aktif. Hasil kosong jika target hilang. Duplikat dan jumlah di luar batas ditolak. Unduhan selalu memvalidasi lagi. Uji lab mencakup perbedaan satuan, izin, respons terlambat dan isi workbook. Pilihan eksplisit masih berbeda dari pola host AddOn.
+
+### v18 · Pemilihan banyak host · 17 Desember 2026
+
+- Prasyarat [filter riwayat host](https://github.com/Dot-Dodik/HWMonitoring/commit/0c17bfe9410353866a23d6d3eee843267abd751848498a30ec6dd63c36b4cfa6). Di Laporan → Excel pilih site dan Workbook gabungan · banyak host. Centang 2–50 host pada halaman yang sama. Perubahan site mengosongkan pilihan. Batas 500 layanan dan 10.000 kejadian berlaku untuk seluruh pilihan.
+- Contoh sintetis `GET /api/reports/xlsx?scope=full&site=compare&hosts=peer,probe&metric=Loss%20A`. Tanpa `metric` tersedia lima lembar. Dengan grafik, pilih 2–8 host dengan layanan numerik aktif yang sama dan satuan identik. Urutan seri mengikuti parameter hosts. Layanan atau host hilang menghasilkan 404. Duplikat, satuan campuran dan kombinasi dengan host atau services menghasilkan 400.
+- Uji penerimaan melalui `scripts/test-upgrade.py` dan `tests/dashboard.cjs` di Rust and Compose. Periksa isolasi site, pengecualian host lain, nilai dan urutan seri serta reset pilihan. Portal AddOn memiliki hostRegex. Di sini pilihan eksplisit terbatas pada halaman aktif dan pengguna dapat mengetik atau mencari nama layanan. Pemilihan lintas halaman, kesetaraan visual Ultimate dan pemeriksaan di Excel masih terbuka.
+
+### v19 · Sebaran layanan dan pembacaan bersamaan · 17 Desember 2026
+
+[Baseline e492193](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49936782505/job/153914220993) menggunakan satu koneksi bersama untuk pencarian dan dashboard. Pada 10.000 host × 10 layanan, p95 ingest 8,287 ms, pencarian 409,154 ms, dashboard 266,597 ms, ekspor 239,658 ms dan pengiriman hingga terbaca 479,674 ms. Pemulihan PostgreSQL sintetis mencatat pembacaan 0,599 detik dan hasil tulis terlihat 0,605 detik. Tiga sampel bertahan setelah proses berhenti. Smoke hanya memverifikasi 900 sampel.
+
+- Server kini membuka satu koneksi PostgreSQL tambahan untuk pencarian teks pada dashboard dan NOC. Worker tetap tanpa koneksi pencarian. Pernyataan SQL disiapkan terpisah per koneksi. Perhitungkan satu slot tambahan per proses HTTP.
+- Setelah tiga tahap awal, aktifkan 20 layanan tambahan pada 5.000 host terakhir. Pastikan 5.000 × 10 + 5.000 × 30 = 200.000 layanan. Pada setiap tahap simpan jumlah sampel per layanan sebelum gelombang dan pastikan bertambah tepat satu. Hanya basis data uji sementara yang memakai tabel wave_baseline.
+- Bandingkan keluaran concurrent per ukuran di job isolated-benchmark. Perbedaan runner dan cache membatasi kesimpulan sebab akibat. Pengukuran loopback ini tidak membuktikan kapasitas produksi atau uji kontinu 24 jam.
+
+### v19–v20 · Pengujian kapasitas dan pemulihan · 17 Desember 2026
+
+- [CI 05eb14c](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49927652926) lulus pemilihan metrik lintas host dan pemulihan 16 tabel. Profil baru diuji dalam job isolated-benchmark melalui `python3 scripts/benchmark.py`, `python3 scripts/endurance.py smoke` dan `python3 scripts/test-upgrade.py` pada loopback.
+- Profil concurrent memakai basis data baru yang bertambah dari 1.000 ke 5.000 lalu 10.000 host, masing-masing 10 layanan aktif. Setelah discovery dan ANALYZE, 20 gelombang per ukuran menjalankan delapan penulis, satu pengirim uji, pembacaan dashboard, pencarian dan ekspor XLSX 20 host. Cache tidak dikosongkan. Pencarian site dan teks host+CPU memakai kueri dashboard yang sama dengan UI. Periksa jumlah baris ekspor dan jumlah sampel per layanan.
+- Periksa p95 dan maksimum dalam milidetik. ingest mengukur respons HTTP seluruh laporan. probe_to_dashboard mengukur sejak klien mulai mengirim satu host per gelombang hingga menerima nilai CPU baru dari pencarian. Ini batas atas untuk 20 pengamatan per tahap. exact_search mencakup pembacaan respons tersebut. dashboard dan xlsx diukur terpisah. Waktu render browser, beban tidak merata 200.000 layanan dan kontinuitas 24 jam tetap terbuka. Lulus uji fungsional tidak menjamin target waktu.
+- Pemulihan mencatat read_seconds dan write_visible_seconds dari awal pg_restore hingga inventaris terbaca dan tiga nilai baru terlihat di dashboard. Setelah proses server berhenti, periksa ketiga sampel di PostgreSQL, antrean tetap dan manifest asli utuh. Hasil tidak mencakup pemulihan volume, sistem operasi atau syarat RPO/RTO.
+- Bukti 24 jam baru harus memiliki run_id konsisten dan verified_samples kumulatif per putaran. Pemeriksaan database membandingkan jumlah, identitas layanan unik dan nilai terkini sejak awal putaran. Lihat UPGRADE1-STATUS.md. Jangan menyatakan lulus berdasarkan fixture parser atau smoke.
+
+### v19 · Ekspor saat ingest
+
+Di lab loopback 1.000 host, `scripts/benchmark.py` memulai unduhan 20 host × 25 layanan bersamaan dengan delapan penulis dan pembacaan dashboard. Periksa isi lembar status dan SLA, ukuran dan durasi respons serta penolakan 525 layanan (413). Satu unduhan tidak mengukur p95 ekspor atau membuktikan kontinuitas 10.000 host selama 24 jam.
+
+Pada [ef78182](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49892637093/job/153757416138), penyiapan 1.000 host mendapat HTTP 429 sebelum ekspor karena sembilan pekerja berbagi delapan slot ingest. Pisahkan satu pembaca dari delapan pengirim. Pertahankan pemeriksaan 1.000 respons 204 tanpa mengulang permintaan yang ditolak.
+
+### v20 · Antrean setelah pemulihan di PostgreSQL sementara
+
+Rust and Compose menjalankan `scripts/test-upgrade.py`. Di basis data sementara, buat satu pekerjaan tertunda dan satu selesai untuk masing-masing antrean kontak dan webhook. Bandingkan 14 tabel setelah restore, cabut sesi salinan, lalu periksa ulang isi kedua antrean dan Cardbook setelah server salinan berhenti. Tidak ada tujuan pengiriman yang dikonfigurasi. Catat `restore_probe_seconds` dari pg_restore sampai proses pemeriksaan HTTP dan penghentian server salinan selesai. Angka ini tidak mengukur pemulihan sistem penuh. Pengiriman oleh worker aktif, pemulihan volume serta konfigurasi VM Ubuntu dan OMV tetap terbuka.
+
+### Workbook gabungan · 17 Desember 2026
+
+1. Buka Laporan → Excel, pilih site, satu host dan Workbook gabungan. Tanpa seri grafik, periksa Ringkasan, Status layanan, SLA host 24 jam, SLA layanan 24 jam dan Kejadian 24 jam.
+2. Untuk menambah Matriks dan Grafik, pilih 2–8 layanan aktif bersatuan sama dari satu host pada halaman inventaris. Interval tanpa data tetap kosong. Hanya seri yang dipilih masuk grafik, sedangkan tabel layanan tetap mencakup layanan aktif host tersebut.
+3. `GET /api/reports/xlsx?scope=full&site=compare&host=probe` membutuhkan Viewer atau lebih tinggi. Contoh parameter tambahan `services=Loss%20B%7C%7CLoss%20A`. Batas 500 layanan dan 10.000 kejadian berlaku sebelum berkas dibuat. Kegagalan satu bagian membatalkan seluruh unduhan.
+4. Satu koneksi tambahan per ekspor gabungan memakai transaksi PostgreSQL baca saja REPEATABLE READ dengan batas 12 detik per pernyataan. Dua slot ekspor dibagi dengan laporan lain. Pembuatan berkas berlangsung setelah transaksi berakhir.
+5. Uji `comparison_workbooks` membandingkan jumlah baris, waktu akhir SLA, urutan lembar dan referensi grafik. Uji DOM memeriksa pilihan kosong, satu dan dua seri, hak Viewer dan penolakan anonim. Perbandingan dengan [exporter AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/main/crates/cmk-exporter/src/main.rs) sebatas alur dan susunan data. Verifikasi visual di Excel, biaya transaksi saat beban puncak dan perbandingan isi lintas implementasi masih terbuka.
+
+## Ukuran penerimaan kapasitas
+
+Angka dari audit 06 adalah usulan sasaran. Catat CPU, RAM, disk, versi, hash binary, retensi dan jumlah klien sebelum mulai. Tentukan batas sumber daya dan kondisi penghentian pada mesin lab. Ukur PostgreSQL dan sistem operasi secara terpisah dari RSS server Rust.
+
+| Profil | Kriteria |
+|---|---|
+| Inventaris | 10.000 host dan 100.000 layanan sebagai skenario dasar. Ulangi dengan 200.000 layanan dan distribusi tidak merata |
+| Daftar host dan layanan | p95 API ≤ 1,5 detik dan p95 render ≤ 1 detik sesudah respons diterima |
+| Filter umum | p95 ≤ 1 detik. Catat jenis filter, indeks, jumlah hasil dan kondisi cache |
+| Ingest | p95 sejak diterima sampai terlihat ≤ 30 detik tanpa kehilangan laporan saat lonjakan terkendali |
+| Kontinuitas v9 | 720 putaran × 10.000 host, interval 120 detik, tiga metrik per host. Wajib 7.200.000 laporan, 722 baris JSONL dan verifikasi hash binary |
+
+Ikuti [prosedur lab](UPGRADE1-STATUS.md) dan [pemeriksa](scripts/verify-endurance.py). Uji 24 jam merupakan syarat minimum. Perluasan sampai 72 jam bersifat opsional. Laporan harus memisahkan latensi permintaan dari waktu sampai data terlihat. Pemeriksa kontinuitas saja tidak menilai seluruh target p95 di atas.
+
+## Serah terima
+
+1. Periksa PR terbuka, HEAD, CI dan pekerjaan aktif. Jika ada perubahan bersamaan, cocokkan ulang sebelum menulis.
+2. Mulai v11 dengan uji navigasi untuk login lokal, token dan LDAP simulasi. Rekam tujuan, breadcrumb, menu aktif dan kondisi filter sebelum mengubah UI. Gunakan data sintetis.
+3. Catat SHA, perubahan, perintah uji, hasil, bukti CI dan bagian yang belum diuji untuk setiap tahap. Jangan mencantumkan identitas pengguna, alamat perangkat atau kredensial.
+4. Jika kuota terputus, lanjutkan dari uji terakhir yang belum lulus. Hentikan perubahan bila PR ditutup atau pekerjaan tuntas.

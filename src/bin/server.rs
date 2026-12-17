@@ -15,8 +15,12 @@ use std::{sync::Arc, time::Duration};
 use tokio_postgres::{Client, NoTls};
 type Code = StatusCode;
 type Result<T> = std::result::Result<T, Code>;
+#[path = "../cmkagent.rs"]
+mod cmkagent;
 #[path = "../ingestion.rs"]
 mod ingestion;
+#[path = "../layouts.rs"]
+mod layouts;
 #[path = "../management.rs"]
 mod management;
 #[path = "../rules.rs"]
@@ -28,6 +32,9 @@ struct App {
     pull: management::Pull,
     db: Client,
     writers: ingestion::Writers,
+    push_slots: Arc<tokio::sync::Semaphore>,
+    search: Option<Client>,
+    views: [tokio::sync::OnceCell<tokio_postgres::Statement>; 4],
     agent: String,
     admin: String,
     viewer: Option<String>,
@@ -42,8 +49,16 @@ enum Role {
 
 #[path = "../delivery.rs"]
 mod delivery;
+#[path = "../export.rs"]
+mod export;
+#[path = "../host_history.rs"]
+mod host_history;
 #[path = "../identity.rs"]
 mod identity;
+#[path = "../scoped_export.rs"]
+mod scoped_export;
+#[path = "../xlsx.rs"]
+mod xlsx;
 use axum::Extension;
 use identity::User;
 
@@ -60,16 +75,70 @@ fn authorize(h: &HeaderMap, key: &str) -> Result<()> {
     }
 }
 fn db_err(e: tokio_postgres::Error) -> Code {
-    eprintln!("postgres: {e:?}");
+    // Database messages and constraint details may contain submitted values.
+    let state = e.code().map_or("unavailable", |code| code.code());
+    eprintln!("postgres: SQLSTATE {state}");
     Code::SERVICE_UNAVAILABLE
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InventoryReport {
+    site: String,
+    host: String,
+    model: Option<String>,
+    cpu: Option<String>,
+    memory_kib: Option<i64>,
+    os: Option<String>,
+    packages: Option<Vec<(String, String)>>,
+}
+
+async fn inventory_push(
+    State(a): Shared,
+    h: HeaderMap,
+    Json(r): Json<InventoryReport>,
+) -> Result<Code> {
+    authorize(&h, &a.agent)?;
+    let valid = |s: &str| !s.trim().is_empty() && s.len() <= 256 && !s.contains(char::is_control);
+    let fields = [&r.model, &r.cpu, &r.os];
+    let bad_field = |v: &Option<String>| v.as_deref().is_some_and(|s| !valid(s));
+    let empty = fields.iter().all(|v| v.is_none());
+    if !valid(&r.site)
+        || !valid(&r.host)
+        || fields.into_iter().any(bad_field)
+        || r.memory_kib.is_some_and(|v| v <= 0)
+        || r.packages.as_ref().is_some_and(|items| {
+            items.len() > 4096 || items.iter().any(|(n, v)| !valid(n) || !valid(v))
+        })
+        || (empty && r.memory_kib.is_none() && r.packages.is_none())
+    {
+        return Err(Code::UNPROCESSABLE_ENTITY);
+    }
+    let data = serde_json::json!({
+        "model": r.model, "cpu": r.cpu, "memory_kib": r.memory_kib,
+        "os": r.os, "packages": r.packages
+    });
+    let sql = "INSERT INTO host_inventory(host_id, data)
+        SELECT id, $3 FROM monitored_hosts WHERE site=$1 AND host=$2
+        AND status='enabled' AND mode IN ('push','hybrid')
+        ON CONFLICT(host_id) DO UPDATE SET data=excluded.data, received_at=now()";
+    let db = &a.db;
+    let saved = db
+        .execute(sql, &[&r.site, &r.host, &data])
+        .await
+        .map_err(db_err)?;
+    if saved == 0 {
+        return Err(Code::NOT_FOUND);
+    }
+    Ok(Code::NO_CONTENT)
+}
+
 async fn ingest(State(a): Shared, h: HeaderMap, Json(r): Json<WireReport>) -> Result<Code> {
-    store_push(&a, h, r, false).await
+    store_push(a, h, r, false).await
 }
 async fn replay(State(a): Shared, h: HeaderMap, Json(r): Json<WireReport>) -> Result<Code> {
-    store_push(&a, h, r, true).await
+    store_push(a, h, r, true).await
 }
-async fn store_push(a: &App, h: HeaderMap, r: WireReport, replay: bool) -> Result<Code> {
+async fn store_push(a: Arc<App>, h: HeaderMap, r: WireReport, replay: bool) -> Result<Code> {
     authorize(&h, &a.agent)?;
     let stamp = if let Some(v) = h.get("x-hw-sample-ms") {
         let ms = v
@@ -90,14 +159,19 @@ async fn store_push(a: &App, h: HeaderMap, r: WireReport, replay: bool) -> Resul
     } else {
         None
     };
-    management::store(
-        a,
-        r.normalize().ok_or(Code::BAD_REQUEST)?,
-        None,
-        stamp,
-        replay,
-    )
+    let report = r.normalize().ok_or(Code::BAD_REQUEST)?;
+    let permit = a
+        .push_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Code::TOO_MANY_REQUESTS)?;
+    // A disconnected HTTP client must not free a slot while its SQL is still queued.
+    tokio::spawn(async move {
+        let _permit = permit;
+        management::store(&a, report, None, stamp, replay).await
+    })
     .await
+    .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -115,20 +189,104 @@ async fn dashboard(
 ) -> Result<Json<Value>> {
     let role = user.require(Role::Viewer)?;
     let offset = i64::from(f.page) * 50;
-    let query = if f.noc {
+    let sql = if f.noc {
         include_str!("../noc.sql")
     } else {
         include_str!("../dashboard.sql")
     };
-    let mut data: Value =
-        a.db.query_one(query, &[&f.site, &f.status, &f.q, &offset])
-            .await
-            .map_err(db_err)?
-            .get(0);
+    // Keep text searches off the overview connection. Each connection owns
+    // separate dashboard and NOC statements, with no cached monitoring data.
+    let search = !f.q.is_empty();
+    let db = if search {
+        a.search.as_ref().unwrap_or(&a.db)
+    } else {
+        &a.db
+    };
+    let slot = usize::from(f.noc) + 2 * usize::from(search);
+    let query = a.views[slot]
+        .get_or_try_init(|| db.prepare(sql))
+        .await
+        .map_err(db_err)?;
+    let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&f.site, &f.status, &f.q, &offset];
+    let row = db.query_one(query, args).await.map_err(db_err)?;
+    let mut data: Value = row.get(0);
     data["actor"] = Value::from(user.actor);
     data["role"] = Value::from(role);
     Ok(Json(data))
 }
+static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+async fn comparison(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Path(id): Path<i64>,
+    Query(period): Query<export::Period>,
+) -> Result<Json<Value>> {
+    user.require(Role::Viewer)?;
+    let (span, seconds) = period.window()?;
+    let _permit = READERS.try_acquire().map_err(|_| Code::TOO_MANY_REQUESTS)?;
+    let sql = include_str!("../comparison.sql");
+    let db = &a.db;
+    let rows = db
+        .query(sql, &[&id, &span, &seconds])
+        .await
+        .map_err(db_err)?;
+    let unit: &str = rows.first().ok_or(Code::NOT_FOUND)?.get(0);
+    let mut previous = Vec::with_capacity(rows.len() / 2);
+    let mut current = Vec::with_capacity(rows.len() / 2);
+    for row in &rows {
+        let point = serde_json::json!({
+            "ts": row.get::<_, &str>(2),
+            "value": row.get::<_, Option<f64>>(3),
+            "low": row.get::<_, Option<f64>>(4),
+            "high": row.get::<_, Option<f64>>(5),
+            "samples": row.get::<_, i64>(6)
+        });
+        if row.get::<_, bool>(1) {
+            previous.push(point);
+        } else {
+            current.push(point);
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "unit": unit, "seconds": seconds, "span": span,
+        "current": current, "previous": previous
+    })))
+}
+
+async fn series(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Path(id): Path<i64>,
+    Query(period): Query<export::Period>,
+) -> Result<Json<Value>> {
+    user.require(Role::Viewer)?;
+    let (span, seconds) = period.window()?;
+    let _permit = READERS.try_acquire().map_err(|_| Code::TOO_MANY_REQUESTS)?;
+    let sql = include_str!("../export.sql");
+    let db = &a.db;
+    let rows = db
+        .query(sql, &[&id, &span, &seconds])
+        .await
+        .map_err(db_err)?;
+    let first = rows.first().ok_or(Code::NOT_FOUND)?;
+    let unit: &str = first.get(3);
+    let mut points = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let utc: &str = row.get(4);
+        let mean: Option<f64> = row.get(5);
+        let low: Option<f64> = row.get(6);
+        let high: Option<f64> = row.get(7);
+        points.push(serde_json::json!({
+            "ts": format!("{}Z", utc.replace(' ', "T")),
+            "value": mean, "low": low, "high": high
+        }));
+    }
+    Ok(Json(serde_json::json!({
+        "unit": unit, "seconds": seconds, "points": points
+    })))
+}
+
 async fn detail(
     State(a): Shared,
     Extension(user): Extension<User>,
@@ -163,6 +321,74 @@ async fn ack(
     }
     Ok(Code::NO_CONTENT)
 }
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct BulkTarget {
+    id: i64,
+    changed: String,
+    revision: i64,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct BulkRequest {
+    request_id: String,
+    action: String,
+    note: String,
+    minutes: i32,
+    start: i64,
+    targets: Vec<BulkTarget>,
+}
+
+async fn bulk(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Json(mut payload): Json<BulkRequest>,
+) -> Result<Json<Value>> {
+    user.require(Role::Operator)?;
+    let mut ids = std::collections::HashSet::new();
+    let valid_time = if payload.action == "downtime" {
+        (1..=10080).contains(&payload.minutes) && payload.start >= 0
+    } else {
+        payload.minutes == 0 && payload.start == 0
+    };
+    payload.note = payload.note.trim().to_owned();
+    if !matches!(payload.action.as_str(), "ack" | "downtime" | "cancel")
+        || !valid_time
+        || !(1..=50).contains(&payload.targets.len())
+        || !(16..=64).contains(&payload.request_id.len())
+        || !payload.request_id.bytes().all(|b| b.is_ascii_hexdigit())
+        || payload.note.is_empty()
+        || payload.note.len() > 500
+        || payload.note.contains(char::is_control)
+    {
+        return Err(Code::BAD_REQUEST);
+    }
+    for target in &payload.targets {
+        if target.id <= 0 || target.changed.len() > 64 || !ids.insert(target.id) {
+            return Err(Code::BAD_REQUEST);
+        }
+    }
+    let body = serde_json::to_value(payload).map_err(|_| Code::BAD_REQUEST)?;
+    let sql = "SELECT apply_bulk($1,$2)";
+    let db = &a.db;
+    let row = db
+        .query_one(sql, &[&user.actor, &body])
+        .await
+        .map_err(db_err)?;
+    let result: Option<Value> = row.get(0);
+    result.map(Json).ok_or(Code::CONFLICT)
+}
+
+async fn bulk_history(State(a): Shared, Extension(user): Extension<User>) -> Result<Json<Value>> {
+    user.require(Role::Admin)?;
+    let sql = "SELECT coalesce(jsonb_agg(t ORDER BY created DESC),'[]') FROM
+        (SELECT actor,created,payload->>'action' AS action,payload->>'note' AS note,outcome
+        FROM bulk_actions ORDER BY created DESC LIMIT 100)t";
+    let row = a.db.query_one(sql, &[]).await.map_err(db_err)?;
+    Ok(Json(row.get(0)))
+}
+
 async fn health(State(a): Shared) -> Result<Code> {
     let writable: bool =
         a.db.query_one(
@@ -177,6 +403,118 @@ async fn health(State(a): Shared) -> Result<Code> {
     }
     Ok(Code::OK)
 }
+// A draft describes a single branch of the proposed folder tree.
+// The path is structural: no arbitrary parent pointers or cross-site moves.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftLayer {
+    name: String,
+    tags: std::collections::BTreeMap<String, String>,
+    attributes: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftTarget {
+    id: i64,
+    revision: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FolderDraft {
+    site: String,
+    targets: Vec<DraftTarget>,
+    folders: Vec<DraftLayer>,
+    overrides: DraftLayer,
+}
+
+fn resolve_folder(draft: &FolderDraft) -> Result<Value> {
+    use serde_json::json;
+
+    if !rustmon::valid_id(&draft.site)
+        || !(1..=50).contains(&draft.targets.len())
+        || !(1..=8).contains(&draft.folders.len())
+        || !draft.overrides.name.is_empty()
+    {
+        return Err(Code::BAD_REQUEST);
+    }
+    let mut path = String::new();
+    let mut effective = json!({"tags": {}, "attributes": {}});
+    let layers = draft.folders.iter().chain([&draft.overrides]);
+    for (depth, layer) in layers.enumerate() {
+        let source = if depth == draft.folders.len() {
+            "host"
+        } else {
+            if !rustmon::valid_id(&layer.name) || matches!(layer.name.as_str(), "." | "..") {
+                return Err(Code::BAD_REQUEST);
+            }
+            path.push('/');
+            path.push_str(&layer.name);
+            path.as_str()
+        };
+        for (kind, entries) in [("tags", &layer.tags), ("attributes", &layer.attributes)] {
+            if entries.len() > 16 {
+                return Err(Code::BAD_REQUEST);
+            }
+            for (key, value) in entries {
+                if !rustmon::valid_id(key)
+                    || value.trim().is_empty()
+                    || value.len() > 160
+                    || value.chars().any(char::is_control)
+                {
+                    return Err(Code::BAD_REQUEST);
+                }
+                effective[kind][key.as_str()] = json!({"value": value, "source": source});
+            }
+        }
+    }
+    Ok(json!({"path": path, "effective": effective}))
+}
+
+async fn folder_preview(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Json(draft): Json<FolderDraft>,
+) -> Result<Json<Value>> {
+    user.require(Role::Admin)?;
+    let mut preview = resolve_folder(&draft)?;
+    let mut revisions = std::collections::BTreeMap::new();
+    for target in draft.targets {
+        if target.id <= 0 || target.revision <= 0 {
+            return Err(Code::BAD_REQUEST);
+        }
+        if revisions.insert(target.id, target.revision).is_some() {
+            return Err(Code::BAD_REQUEST);
+        }
+    }
+    let ids: Vec<i64> = revisions.keys().copied().collect();
+    let rows =
+        a.db.query(
+            "SELECT id,host,revision FROM monitored_hosts
+             WHERE site=$1 AND id=ANY($2::bigint[]) ORDER BY host",
+            &[&draft.site, &ids],
+        )
+        .await
+        .map_err(db_err)?;
+    if rows.len() != ids.len() {
+        return Err(Code::CONFLICT);
+    }
+    let mut hosts = Vec::new();
+    for row in rows {
+        let id: i64 = row.get(0);
+        let host: String = row.get(1);
+        let revision: i64 = row.get(2);
+        if revision != revisions[&id] {
+            return Err(Code::CONFLICT);
+        }
+        hosts.push(serde_json::json!({"id":id,"host":host,"revision":revision}));
+    }
+    preview["site"] = Value::String(draft.site);
+    preview["hosts"] = Value::Array(hosts);
+    Ok(Json(preview))
+}
+
 #[tokio::main]
 async fn main() {
     let role = std::env::var("POLL_ROLE").unwrap_or("embedded".into());
@@ -210,7 +548,7 @@ async fn main() {
         .expect("migration lock");
         if tx
             .execute(
-                "INSERT INTO rustmon_migrations VALUES (16) ON CONFLICT DO NOTHING",
+                "INSERT INTO rustmon_migrations VALUES (18) ON CONFLICT DO NOTHING",
                 &[],
             )
             .await
@@ -220,6 +558,73 @@ async fn main() {
             tx.batch_execute(include_str!("../schema.sql"))
                 .await
                 .expect("schema");
+        }
+        tx.batch_execute(
+            "CREATE TABLE IF NOT EXISTS host_inventory(
+                host_id bigint PRIMARY KEY REFERENCES monitored_hosts(id) ON DELETE CASCADE,
+                received_at timestamptz NOT NULL DEFAULT now(),
+                data jsonb NOT NULL
+            );
+            INSERT INTO rustmon_migrations VALUES (19) ON CONFLICT DO NOTHING;",
+        )
+        .await
+        .expect("inventory migration");
+        let revision = "INSERT INTO rustmon_migrations VALUES (20) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("bulk migration") == 1 {
+            tx.batch_execute(include_str!("../bulk.sql"))
+                .await
+                .expect("bulk schema");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (21) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("host migration") == 1 {
+            tx.batch_execute(include_str!("../host-config.sql"))
+                .await
+                .expect("host revision history");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (22) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("cmkagent migration") == 1 {
+            tx.batch_execute(
+                "ALTER TABLE checks ADD COLUMN IF NOT EXISTS agent_output text,
+                 ADD COLUMN IF NOT EXISTS agent_perfdata text",
+            )
+            .await
+            .expect("cmkagent service output");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (23) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("admin migration") == 1 {
+            tx.batch_execute(
+                "CREATE TABLE local_admin (
+                    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+                    salt bytea NOT NULL CHECK (octet_length(salt) = 16),
+                    verifier bytea NOT NULL CHECK (octet_length(verifier) = 32)
+                )",
+            )
+            .await
+            .expect("local admin");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (24) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("host migration") == 1 {
+            tx.batch_execute(host_history::MIGRATION)
+                .await
+                .expect("host observation history");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (25) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("rule migration") == 1 {
+            tx.batch_execute(rules::MIGRATION)
+                .await
+                .expect("rule history");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (26) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("layout migration") == 1 {
+            tx.batch_execute(layouts::MIGRATION)
+                .await
+                .expect("dashboard layouts");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (27) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("SLA migration") == 1 {
+            tx.batch_execute(include_str!("../maintenance.sql"))
+                .await
+                .expect("service maintenance history");
         }
         tx.commit().await.expect("commit migration");
     }
@@ -247,7 +652,19 @@ async fn main() {
     let viewer = optional("VIEWER_TOKEN");
     let operator = optional("OPERATOR_TOKEN");
     assert!(viewer.is_none() || viewer != operator, "duplicate role key");
+    let limit = std::env::var("MAX_PENDING_PUSH")
+        .unwrap_or_else(|_| "64".into())
+        .parse::<usize>()
+        .expect("MAX_PENDING_PUSH must be numeric");
+    assert!((1..=1024).contains(&limit), "invalid MAX_PENDING_PUSH");
     let a = Arc::new(App {
+        push_slots: Arc::new(tokio::sync::Semaphore::new(limit)),
+        search: if role == "worker" {
+            None
+        } else {
+            Some(ingestion::connect().await)
+        },
+        views: Default::default(),
         directory: identity::Directory::load(),
         viewer,
         operator,
@@ -261,6 +678,7 @@ async fn main() {
         return management::schedule(a, name).await;
     }
     delivery::start(a.clone()).await;
+    tokio::spawn(export::schedule());
     if role == "embedded" {
         tokio::spawn(management::schedule(a.clone(), name));
     }
@@ -283,8 +701,17 @@ async fn main() {
         let mut ticks = 0;
         loop {
             if let Err(e)=maintenance.execute("UPDATE checks SET state='UNKNOWN',changed=now(),ack='' WHERE decision='active' AND EXISTS(SELECT 1 FROM monitored_hosts h WHERE h.site=checks.site AND h.host=checks.host AND h.status='enabled') AND seen<now()-interval '180 seconds' AND state<>'UNKNOWN'",&[]).await{db_err(e);}
+            if let Err(e) = maintenance.batch_execute("SELECT compact_samples()").await {
+                db_err(e);
+            }
+            let prune = "DELETE FROM host_observations WHERE id IN (
+                SELECT id FROM host_observations
+                WHERE observed_at < now()-interval '25 hours' LIMIT 25000)";
+            if let Err(e) = maintenance.execute(prune, &[]).await {
+                db_err(e);
+            }
             if ticks == 0 {
-                if let Err(e)=maintenance.batch_execute("DELETE FROM directory_sessions WHERE expires<=now(); DELETE FROM access_audit WHERE ts<now()-interval '90 days'; DELETE FROM samples WHERE ts<now()-interval '24 hours'; DELETE FROM events WHERE ts<now()-interval '30 days'; DELETE FROM notifications WHERE ts<now()-interval '30 days'").await{db_err(e);}
+                if let Err(e)=maintenance.batch_execute("DELETE FROM directory_sessions WHERE expires<=now(); DELETE FROM access_audit WHERE ts<now()-interval '90 days'; DELETE FROM events WHERE ts<now()-interval '30 days'; DELETE FROM notifications WHERE ts<now()-interval '30 days'").await{db_err(e);}
             }
             ticks = (ticks + 1) % 240;
             tokio::time::sleep(Duration::from_secs(15)).await;
@@ -292,6 +719,10 @@ async fn main() {
     });
     let router = Router::new()
         .route("/api/hosts", get(management::list).post(management::save))
+        .route("/api/folder-preview", post(folder_preview))
+        .route("/api/host-changes", post(management::apply_group))
+        .route("/api/hosts/{id}/history", get(management::history))
+        .route("/api/hosts/{id}/observations", post(host_history::record))
         .route("/api/hosts/{id}", get(management::inventory))
         .route(
             "/api/hosts/{id}/contacts",
@@ -299,13 +730,28 @@ async fn main() {
         )
         .route("/api/hosts/{id}/profile", post(management::bake))
         .route("/api/hosts/{id}/poll", post(management::poll))
+        .route(
+            "/api/hosts/{id}/accept-all",
+            post(cmkagent::accept_all).layer(DefaultBodyLimit::max(65536)),
+        )
         .route("/api/hosts/{id}/services/{check}", post(management::decide))
         .route("/api/workers", get(management::workers))
         .route("/api/reports", get(management::reporting))
+        .route("/api/reports/metrics", get(scoped_export::metrics))
+        .route("/api/reports/xlsx", get(scoped_export::download))
         .route("/api/dashboard", get(dashboard))
+        .route("/api/layouts", get(layouts::list).post(layouts::save))
+        .route("/api/bulk", get(bulk_history).post(bulk))
         .route("/api/checks/{id}", get(detail))
+        .route("/api/checks/{id}/series", get(series))
+        .route("/api/checks/{id}/comparison", get(comparison))
+        .route("/api/checks/{id}/xlsx", get(export::download))
+        .route("/api/checks/{id}/scheduled", get(export::latest))
         .route("/api/checks/{id}/ack", post(ack))
-        .route("/api/checks/{id}/rule", post(rules::save))
+        .route(
+            "/api/checks/{id}/rule",
+            get(rules::history).post(rules::save),
+        )
         .route("/api/notifications", get(rules::list))
         .route("/api/notifications/{id}/read", post(rules::read))
         .route("/api/delivery", get(delivery::summary))
@@ -317,10 +763,18 @@ async fn main() {
         ))
         .route("/api/login", post(identity::login))
         .route(
+            "/api/local-admin",
+            get(identity::local_status).post(identity::local_login),
+        )
+        .route(
             "/",
             get(|| async { Html(include_str!("../../web/index.html")) }),
         )
         .route("/healthz", get(health))
+        .route(
+            "/api/inventory",
+            post(inventory_push).layer(DefaultBodyLimit::max(262144)),
+        )
         .route("/api/ingest", post(ingest))
         .route("/api/replay", post(replay))
         .layer(DefaultBodyLimit::max(16384))

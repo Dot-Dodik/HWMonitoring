@@ -1,0 +1,538 @@
+use super::*;
+use xlsx::{CellVal::*, Worksheet};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Scope {
+    LiveServices,
+    Alerts,
+    ServiceSla,
+    HostSla,
+    RrdMatrix,
+    Full,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Selection {
+    scope: Scope,
+    site: String,
+    host: Option<String>,
+    hosts: Option<String>,
+    metric: Option<String>,
+    services: Option<String>,
+}
+
+// The extra row detects overflow. Never silently truncate a workbook.
+const LIVE: &str = "SELECT c.site,c.host,c.service,c.state,
+    to_char(c.seen AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),
+    CASE WHEN c.unit='state' THEN NULL ELSE c.value END,c.unit,
+    CASE WHEN c.misses>=2 THEN 'VANISHED'
+         WHEN c.seen<now()-interval '180 seconds' THEN 'STALE' ELSE 'CURRENT' END
+    FROM checks c JOIN monitored_hosts h USING(site,host)
+    WHERE c.site=$1 AND ($2::text IS NULL OR c.host=ANY(string_to_array($2,',')))
+      AND h.status='enabled' AND c.decision='active'
+    ORDER BY c.host,c.service,c.id LIMIT 10001";
+
+// Include historical events even if a service is no longer monitored.
+// Never export free-form acknowledgement text or contact data.
+const ALERTS: &str = "SELECT c.site,c.host,c.service,e.state,
+    to_char(e.ts AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),
+    CASE e.note WHEN 'Discovered' THEN 'Discovery'
+      WHEN 'State changed' THEN 'Status' WHEN 'ACK removed' THEN 'ACK removed'
+      ELSE 'Other' END
+    FROM checks c JOIN events e ON c.id=e.check_id
+    WHERE c.site=$1 AND ($2::text IS NULL OR c.host=ANY(string_to_array($2,',')))
+      AND e.ts>now()-interval '24 hours' AND e.ts<=now()
+    ORDER BY e.ts DESC,e.id DESC LIMIT 10001";
+
+// Historical service durations use the same state validity as detail.sql.
+// Bound the target list before reading samples. Overflow is never a partial report.
+const SLA: &str = "WITH targets AS MATERIALIZED (
+    SELECT c.id,c.site,c.host,c.service FROM checks c JOIN monitored_hosts h USING(site,host)
+    WHERE c.site=$1 AND ($2::text IS NULL OR c.host=ANY(string_to_array($2,',')))
+      AND h.status='enabled' AND c.decision='active' LIMIT 501
+)
+SELECT t.site,t.host,t.service,to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),
+    up::float8,down::float8,unknown_time::float8,
+    (86400-up-down-unknown_time)::float8,((up+down)*100/86400)::float8,
+    (up*100/nullif(up+down,0))::float8,maintenance::float8,muted_down::float8,
+    (up+down-muted_up-muted_down)::float8,
+    ((up-muted_up)*100/nullif(up+down-muted_up-muted_down,0))::float8
+FROM targets t CROSS JOIN LATERAL (
+    WITH intervals AS MATERIALIZED (
+        SELECT lower(win) AS started,upper(win) AS stopped FROM (
+            SELECT range_agg(tstzrange(greatest(starts,now()-interval '24 hours'),
+                       least(ends,now()),'[)')) AS windows
+            FROM service_maintenance WHERE check_id=t.id AND starts<now()
+              AND ends>now()-interval '24 hours' AND ends>starts
+              AND (SELECT count(*) FROM targets)<=500
+        ) m CROSS JOIN LATERAL unnest(m.windows) AS merged(win)
+    ), spans AS (
+        SELECT state,greatest(ts,now()-interval '24 hours') AS started,
+               least(lead(ts,1,now()) OVER (ORDER BY ts),ts+interval '180 seconds') AS stopped
+        FROM samples WHERE check_id=t.id AND state IS NOT NULL
+          AND ts BETWEEN now()-interval '24 hours 180 seconds' AND now()
+          AND (SELECT count(*) FROM targets)<=500
+    ), amounts AS (
+        SELECT state,extract(epoch FROM s.stopped-s.started) AS duration,
+               (SELECT sum(extract(epoch FROM least(s.stopped,m.stopped)
+                     - greatest(s.started,m.started)))
+                FROM intervals m WHERE s.started<m.stopped AND s.stopped>m.started) AS muted
+        FROM spans s WHERE s.stopped>s.started
+    )
+    SELECT coalesce(sum(duration) FILTER (WHERE state IN ('OK','WARN')),0) AS up,
+           coalesce(sum(duration) FILTER (WHERE state='CRIT'),0) AS down,
+           coalesce(sum(duration) FILTER (WHERE state='UNKNOWN'),0) AS unknown_time,
+           coalesce(sum(muted) FILTER (WHERE state IN ('OK','WARN')),0) AS muted_up,
+           coalesce(sum(muted) FILTER (WHERE state='CRIT'),0) AS muted_down,
+           coalesce((SELECT sum(extract(epoch FROM stopped-started)) FROM intervals),0) AS maintenance
+    FROM amounts
+) totals ORDER BY t.host,t.service";
+
+fn sla_sheet(data: Rows, hosts: bool) -> Worksheet {
+    let service_headers = [
+        "Site",
+        "Host",
+        "Layanan",
+        "Akhir (UTC)",
+        "Tersedia (dtk)",
+        "Gangguan (dtk)",
+        "UNKNOWN (dtk)",
+        "Jeda (dtk)",
+        "Cakupan (%)",
+        "Ketersediaan (%)",
+        "Maintenance (dtk)",
+        "CRIT saat maintenance (dtk)",
+        "Terukur di luar maintenance (dtk)",
+        "Ketersediaan di luar maintenance (%)",
+    ];
+    let host_headers = [
+        "Site",
+        "Host",
+        "Akhir (UTC)",
+        "UP (dtk)",
+        "DOWN (dtk)",
+        "UNREACHABLE (dtk)",
+        "Tidak terukur (dtk)",
+        "Cakupan (%)",
+        "Ketersediaan (%)",
+    ];
+    let (headers, start, title) = if hosts {
+        (&host_headers[..], 3usize, "SLA host 24 jam")
+    } else {
+        (&service_headers[..], 4usize, "SLA layanan 24 jam")
+    };
+    let mut rows = vec![headers.iter().map(|v| StyledText((*v).into(), 1)).collect()];
+    for row in data {
+        let mut cells: Vec<_> = (0usize..start).map(|i| Text(row.get(i))).collect();
+        for i in start..headers.len() {
+            cells.push(row.get::<_, Option<f64>>(i).map_or(Empty, Num));
+        }
+        rows.push(cells);
+    }
+    Worksheet {
+        name: title.into(),
+        rows,
+    }
+}
+
+// Align all targets to the same 288 five-minute intervals. Missing values
+// stay blank, including targets that have no observations in this window.
+const MATRIX: &str = "WITH targets AS (
+    SELECT c.id,c.unit,r.pos FROM unnest($2::text[],$3::text[]) WITH ORDINALITY r(target,name,pos)
+    JOIN checks c ON c.service=r.name AND c.site=$1 AND c.host=r.target
+    JOIN monitored_hosts h ON h.site=c.site AND h.host=c.host
+    WHERE c.decision='active' AND h.status='enabled' AND c.unit<>'state'
+), points AS (
+    SELECT t.pos,date_bin(interval '5 minutes',s.ts,now()) AS stamp,avg(s.value)::float8 AS mean
+    FROM targets t JOIN samples s ON s.check_id=t.id AND s.unit=t.unit
+    WHERE s.ts>=now()-interval '24 hours' AND s.ts<now()
+    GROUP BY 1,2
+)
+SELECT to_char(b.stamp AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),t.unit,p.mean
+FROM generate_series(now()-interval '24 hours',now()-interval '5 minutes',
+    interval '5 minutes') b(stamp) CROSS JOIN targets t
+LEFT JOIN points p ON p.pos=t.pos AND p.stamp=b.stamp
+ORDER BY b.stamp,t.pos";
+
+fn matrix(
+    data: Vec<tokio_postgres::Row>,
+    names: Vec<String>,
+    site: String,
+    host: String,
+    mut sheets: Vec<Worksheet>,
+) -> Vec<u8> {
+    let unit: String = data[0].get(1);
+    let mut header = vec![StyledText("Mulai (UTC)".into(), 1)];
+    header.extend(names.iter().map(|s| StyledText(s.clone(), 1)));
+    let mut rows = vec![header];
+    for bucket in data.chunks_exact(names.len()) {
+        let mut cells = vec![Text(bucket[0].get(0))];
+        for point in bucket {
+            cells.push(point.get::<_, Option<f64>>(2).map_or(Empty, Num));
+        }
+        rows.push(cells);
+    }
+    let sheet = Worksheet {
+        name: "Matriks".into(),
+        rows,
+    };
+    let colors = [
+        "147D92", "649B63", "C65F32", "8254AD", "D59718", "2385D0", "AD475C", "65727A",
+    ];
+    let chart = xlsx::NativeLineChartSpec {
+        chart_title: format!("Rata-rata 5 menit ({unit})"),
+        category_sheet: sheet.name.clone(),
+        category_col: "A".into(),
+        row_start: 2,
+        row_end: 289,
+        series: names
+            .into_iter()
+            .enumerate()
+            .map(|(i, title)| xlsx::ChartSeriesRef {
+                title,
+                sheet_name: sheet.name.clone(),
+                col_letter: xlsx::col_index_to_letter(i + 1),
+                row_start: 2,
+                row_end: 289,
+                color_hex: colors[i].into(),
+            })
+            .collect(),
+    };
+    let meta = Worksheet {
+        name: "Grafik".into(),
+        rows: vec![vec![Text(site), Text(host), Text(unit)]],
+    };
+    sheets.push(sheet);
+    xlsx::build_xlsx_bytes(&sheets, Some((&meta, &[chart])))
+}
+
+type Rows = Vec<tokio_postgres::Row>;
+
+struct Snapshot {
+    hosts: Rows,
+    services: Rows,
+    live: Rows,
+    alerts: Rows,
+    points: Rows,
+}
+
+fn host_set(raw: &str, chart: bool) -> Result<Vec<String>> {
+    let mut targets = Vec::new();
+    let limit = if chart { 8 } else { 50 };
+    for host in raw.split(',') {
+        if !rustmon::valid_id(host) || targets.len() >= limit {
+            return Err(Code::BAD_REQUEST);
+        }
+        if targets.iter().any(|v| v == host) {
+            return Err(Code::BAD_REQUEST);
+        }
+        targets.push(host.to_owned());
+    }
+    if targets.len() < 2 {
+        return Err(Code::BAD_REQUEST);
+    }
+    Ok(targets)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    site: String,
+    hosts: String,
+}
+
+pub async fn metrics(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Query(group): Query<Group>,
+) -> Result<Json<Vec<Value>>> {
+    user.require(Role::Viewer)?;
+    if !rustmon::valid_id(&group.site) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let hosts = host_set(&group.hosts, true)?;
+    // Match the chart query and never combine names across units or sites.
+    let sql = "SELECT jsonb_build_object('name',c.service,'unit',c.unit)
+        FROM checks c JOIN monitored_hosts h USING(site,host)
+        WHERE c.site=$1 AND c.host=ANY($2::text[]) AND h.status='enabled'
+          AND c.decision='active' AND c.unit<>'state' AND octet_length(c.service)<=256
+          AND c.service !~ '[[:cntrl:]]'
+        GROUP BY c.service,c.unit HAVING count(DISTINCT c.host)=cardinality($2::text[])
+        ORDER BY c.service,c.unit LIMIT 501";
+    let db = &a.db;
+    let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&group.site, &hosts];
+    let rows = db.query(sql, args).await.map_err(db_err)?;
+    if rows.len() > 500 {
+        return Err(Code::PAYLOAD_TOO_LARGE);
+    }
+    Ok(Json(rows.iter().map(|row| row.get(0)).collect()))
+}
+
+fn selected_names(raw: &str) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    for name in raw.split("||") {
+        if name.is_empty() || name.len() > 256 || names.len() >= 8 {
+            return Err(Code::BAD_REQUEST);
+        }
+        if names.iter().any(|v| v == name) {
+            return Err(Code::BAD_REQUEST);
+        }
+        names.push(name.to_owned());
+    }
+    if names.len() < 2 {
+        return Err(Code::BAD_REQUEST);
+    }
+    Ok(names)
+}
+
+fn validate_points(data: &[tokio_postgres::Row], count: usize) -> Result<()> {
+    if data.len() != count * 288 {
+        return Err(Code::NOT_FOUND);
+    }
+    let unit: &str = data[0].get(1);
+    if data.iter().any(|r| r.get::<_, &str>(1) != unit) {
+        return Err(Code::BAD_REQUEST);
+    }
+    Ok(())
+}
+
+// Do not start a transaction on the shared client. All sheets use the
+// same MVCC snapshot and now(), with one connection per export permit.
+async fn snapshot(site: &str, host: &str, names: &[String]) -> Result<Snapshot> {
+    let url = std::env::var("DATABASE_URL").map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+    let config = ingestion::writable_config(&url);
+    let (mut db, connection) = config.connect(NoTls).await.map_err(db_err)?;
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let tx = db
+        .build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .await
+        .map_err(db_err)?;
+    tx.batch_execute("SET LOCAL statement_timeout = '12s'")
+        .await
+        .map_err(db_err)?;
+    let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&site, &host];
+    let hosts = tx
+        .query(host_history::SUMMARY, args)
+        .await
+        .map_err(db_err)?;
+    let selected: Vec<_> = host.split(',').collect();
+    if hosts.len() != selected.len() {
+        return Err(Code::NOT_FOUND);
+    }
+    let services = tx.query(SLA, args).await.map_err(db_err)?;
+    if services.len() > 500 {
+        return Err(Code::PAYLOAD_TOO_LARGE);
+    }
+    let live = tx.query(LIVE, args).await.map_err(db_err)?;
+    let alerts = tx.query(ALERTS, args).await.map_err(db_err)?;
+    if live.len() > 10000 || alerts.len() > 10000 {
+        return Err(Code::PAYLOAD_TOO_LARGE);
+    }
+    let points = if names.is_empty() {
+        Vec::new()
+    } else {
+        let targets = if selected.len() == 1 {
+            vec![host; names.len()]
+        } else {
+            selected
+        };
+        let query = tx.query(MATRIX, &[&site, &targets, &names]).await;
+        let data = query.map_err(db_err)?;
+        validate_points(&data, names.len())?;
+        data
+    };
+    tx.commit().await.map_err(db_err)?;
+    Ok(Snapshot {
+        hosts,
+        services,
+        live,
+        alerts,
+        points,
+    })
+}
+
+fn combined(data: Snapshot, site: String, host: String, names: Vec<String>) -> Vec<u8> {
+    let end: String = data.hosts[0].get(2);
+    let label = |name: &str| StyledText(name.into(), 1);
+    let summary = Worksheet {
+        name: "Ringkasan".into(),
+        rows: vec![
+            vec![label("Site"), Text(site.clone())],
+            vec![label("Host"), Text(host.clone())],
+            vec![label("Akhir (UTC)"), Text(end)],
+            vec![label("Jendela (jam)"), Num(24.0)],
+            vec![label("Layanan aktif"), Num(data.live.len() as f64)],
+            vec![label("Kejadian"), Num(data.alerts.len() as f64)],
+            vec![label("Seri grafik"), Num(names.len() as f64)],
+            vec![label("Ketersediaan kosong bila waktu terukur nol")],
+            vec![label("Jumlah host"), Num(data.hosts.len() as f64)],
+        ],
+    };
+    let sheets = vec![
+        summary,
+        listing(data.live, true),
+        sla_sheet(data.hosts, true),
+        sla_sheet(data.services, false),
+        listing(data.alerts, false),
+    ];
+    if names.is_empty() {
+        xlsx::build_xlsx_bytes(&sheets, None)
+    } else {
+        matrix(data.points, names, site, host, sheets)
+    }
+}
+
+fn listing(data: Rows, live: bool) -> Worksheet {
+    let (name, extra) = if live {
+        ("Status layanan", &["Nilai", "Satuan", "Data"][..])
+    } else {
+        ("Kejadian 24 jam", &["Jenis"][..])
+    };
+    let header = ["Site", "Host", "Layanan", "Status", "Waktu (UTC)"];
+    let mut rows = Vec::with_capacity(data.len() + 1);
+    rows.push(
+        header
+            .iter()
+            .chain(extra)
+            .map(|s| StyledText((*s).into(), 1))
+            .collect(),
+    );
+    for row in data {
+        let mut cells: Vec<_> = (0usize..5).map(|i| Text(row.get(i))).collect();
+        if live {
+            cells.push(row.get::<_, Option<f64>>(5).map_or(Empty, Num));
+            cells.push(Text(row.get(6)));
+            cells.push(Text(row.get(7)));
+        } else {
+            cells.push(Text(row.get(5)));
+        }
+        rows.push(cells);
+    }
+    Worksheet {
+        name: name.into(),
+        rows,
+    }
+}
+
+pub async fn download(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Query(selection): Query<Selection>,
+) -> Result<axum::response::Response> {
+    user.require(Role::Viewer)?;
+    let Selection {
+        scope,
+        site,
+        host,
+        hosts,
+        metric,
+        services,
+    } = selection;
+    let group_allowed = matches!(scope, Scope::Full) && host.is_none() && services.is_none();
+    if hosts.is_some() && !group_allowed {
+        return Err(Code::BAD_REQUEST);
+    }
+    if metric.is_some() && hosts.is_none() {
+        return Err(Code::BAD_REQUEST);
+    }
+    if services.is_some() && !matches!(scope, Scope::RrdMatrix | Scope::Full) {
+        return Err(Code::BAD_REQUEST);
+    }
+    if !rustmon::valid_id(&site) || host.as_deref().is_some_and(|v| !rustmon::valid_id(v)) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let permit = export::EXPORTS
+        .try_acquire()
+        .map_err(|_| Code::TOO_MANY_REQUESTS)?;
+    let (sql, live) = match scope {
+        Scope::Full => {
+            let (host, names, labels) = if let Some(group) = hosts {
+                let targets = host_set(&group, metric.is_some())?;
+                let mut names = Vec::new();
+                let mut labels = Vec::new();
+                if let Some(name) = metric {
+                    if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
+                        return Err(Code::BAD_REQUEST);
+                    }
+                    for target in targets {
+                        labels.push(format!("{target} / {name}"));
+                        names.push(name.clone());
+                    }
+                }
+                (group, names, labels)
+            } else {
+                let host = host.ok_or(Code::BAD_REQUEST)?;
+                let names = services
+                    .as_deref()
+                    .map(selected_names)
+                    .transpose()?
+                    .unwrap_or_default();
+                (host, names.clone(), names)
+            };
+            let data = snapshot(&site, &host, &names).await?;
+            let bytes = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                combined(data, site, host, labels)
+            })
+            .await
+            .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+            return Ok(export::attachment(bytes));
+        }
+        Scope::ServiceSla | Scope::HostSla => {
+            let hosts = matches!(scope, Scope::HostSla);
+            let query = if hosts { host_history::SUMMARY } else { SLA };
+            let data = a.db.query(query, &[&site, &host]).await.map_err(db_err)?;
+            if data.len() > 500 {
+                return Err(Code::PAYLOAD_TOO_LARGE);
+            }
+            if data.is_empty() {
+                return Err(Code::NOT_FOUND);
+            }
+            let bytes = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                xlsx::build_xlsx_bytes(&[sla_sheet(data, hosts)], None)
+            })
+            .await
+            .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+            return Ok(export::attachment(bytes));
+        }
+        Scope::RrdMatrix => {
+            let host = host.ok_or(Code::BAD_REQUEST)?;
+            let names = selected_names(services.as_deref().unwrap_or_default())?;
+            let targets = vec![host.as_str(); names.len()];
+            let query = a.db.query(MATRIX, &[&site, &targets, &names]).await;
+            let data = query.map_err(db_err)?;
+            validate_points(&data, names.len())?;
+            let bytes = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                matrix(data, names, site, host, Vec::new())
+            })
+            .await
+            .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+            return Ok(export::attachment(bytes));
+        }
+        Scope::LiveServices => (LIVE, true),
+        Scope::Alerts => (ALERTS, false),
+    };
+    let data = a.db.query(sql, &[&site, &host]).await.map_err(db_err)?;
+    if data.len() > 10000 {
+        return Err(Code::PAYLOAD_TOO_LARGE);
+    }
+    if data.is_empty() {
+        return Err(Code::NOT_FOUND);
+    }
+    let bytes = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        xlsx::build_xlsx_bytes(&[listing(data, live)], None)
+    })
+    .await
+    .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+    Ok(export::attachment(bytes))
+}

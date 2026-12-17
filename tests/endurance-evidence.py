@@ -33,8 +33,109 @@ class Evidence(unittest.TestCase):
     def test_parser(self):
         self.assertEqual(self.check()["reports"], 7200000)
 
+    def add_identity(self):
+        for i, row in enumerate(self.rows):
+            row["run_id"] = "a" * 32
+            if i:
+                row["verified_samples"] = min(i, 720) * 30000
+
+    def test_mixed_runs_and_missing_measurements(self):
+        self.add_identity()
+        self.assertEqual(self.check()["verified_samples"], 21600000)
+        for i, key, invalid in [(300, "run_id", "b"*32), (1, "verified_samples", 29999),
+                                (-1, "verified_samples", 21600001), (0, "run_id", None)]:
+            old = self.rows[i][key]
+            self.rows[i][key] = invalid
+            with self.assertRaises(ValueError):
+                self.check()
+            self.rows[i][key] = old
+        del self.rows[719]["verified_samples"]
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_resource_evidence(self):
+        import hashlib
+        binary = self.path.with_name("fixture.bin")
+        binary.write_bytes(b"synthetic-test")
+        self.rows[0].update(server_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+                            metrics_per_host=3, batch=100)
+        for row in self.rows[1:-1]:
+            row.update(server_peak_kib=128, free_bytes=2**31)
+        self.assertEqual(self.check()["server_peak_kib"], 128)
+        with self.assertRaises(ValueError):
+            verify(self.path, binary)
+        self.add_identity()
+        self.check()
+        self.assertTrue(verify(self.path, binary)["binary_checked"])
+        binary.write_bytes(b"other")
+        with self.assertRaises(ValueError):
+            verify(self.path, binary)
+        self.rows[5]["free_bytes"] = 10
+        with self.assertRaises(ValueError):
+            self.check()
+        self.rows[5]["free_bytes"] = 2**31
+        self.rows[5]["server_peak_kib"] = 64
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def add_probes(self):
+        self.add_identity()
+        self.rows[0].update(visibility_probe="cpu-v1", server_sha256="f"*64, metrics_per_host=3, batch=100)
+        for i, row in enumerate(self.rows[1:-1], 1):
+            read = i if i < 720 else 30000
+            row.update(server_peak_kib=128, free_bytes=2**31,
+                       probe=dict(host=10000-i, ingest_ms=1, search_ms=read, visible_ms=read+1))
+
+    def test_tail_latency_and_resident_memory(self):
+        self.add_probes()
+        self.assertIsNone(self.check()["worst_round_p99_ms"])
+        self.rows[0]["telemetry"] = "p99-rss-v1"
+        for i, row in enumerate(self.rows[1:-1], 1):
+            row.update(p99_ms=1.5 if i <= 684 else 2, server_rss_kib=100 if i == 1 else 80)
+        result = self.check()
+        self.assertEqual(result["round_p99_percentile95_ms"], 1.5)
+        self.assertEqual(result["worst_round_p99_ms"], 2)
+        self.assertEqual(result["server_rss_first_kib"], 100)
+        self.assertEqual(result["server_rss_last_kib"], 80)
+        self.assertEqual(result["server_rss_max_sample_kib"], 100)
+        for key, value in [("p99_ms", True), ("p99_ms", .9), ("p99_ms", 3),
+                           ("p99_ms", float("nan")), ("server_rss_kib", 129),
+                           ("server_rss_kib", False), ("server_rss_kib", 0)]:
+            with self.subTest(key=key, value=value):
+                original = self.rows[400][key]
+                self.rows[400][key] = value
+                with self.assertRaises(ValueError):
+                    self.check()
+                self.rows[400][key] = original
+        del self.rows[400]["p99_ms"]
+        with self.assertRaises(ValueError):
+            self.check()
+        del self.rows[0]["telemetry"]
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_visibility(self):
+        self.assertIsNone(self.check()["probe_to_dashboard_p95_ms"])
+        self.add_probes()
+        result = self.check()
+        self.assertEqual(result["probe_count"], 720)
+        self.assertEqual(result["probe_search_p95_ms"], 684)
+        self.assertEqual(result["probe_to_dashboard_p95_ms"], 685)
+        self.assertEqual(result["probe_over_30s"], 1)
+        original = self.rows[1]["probe"]
+        for change in [dict(host=9998), dict(visible_ms=4), dict(search_ms=float("nan")),
+                       dict(ingest_ms=True), dict(ingest_ms=3, visible_ms=4)]:
+            self.rows[1]["probe"] = dict(original, **change)
+            with self.assertRaises(ValueError):
+                self.check()
+        del self.rows[1]["probe"]
+        with self.assertRaises(ValueError):
+            self.check()
+
     def test_rejections(self):
         for index, changes in [(0, dict(mode="smoke")), (5, dict(number=4)),
+                               (8, dict(p95_ms=True)), (9, dict(database_bytes=float("inf"))),
+                               (-2, dict(elapsed=86402, utc=stamp(86402))),
                                (10, dict(elapsed=0)), (50, dict(accepted=1)),
                                (-1, dict(seconds=86399)), (-1, dict(event="start"))]:
             original = self.rows[index]
