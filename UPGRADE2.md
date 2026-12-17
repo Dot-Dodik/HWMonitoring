@@ -40,6 +40,14 @@
 
 [CI 7243b34](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49904284317) lulus setelah pengulangan job Compose pada 17 Desember 2026. Uji riwayat aturan, pembatalan, konflik dua editor, pemulihan serta tampilan sumber aktif lulus di lab sintetis.
 
+### v16 · Maintenance dalam SLA layanan · 17 Desember 2026
+
+- [CI ca1c8dc](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49947870305) memverifikasi simulasi ambang, penggantian draf dan pembatalan aktivasi.
+- Migrasi 27 merekam interval maintenance dan memotong durasi saat pembatalan. Saat upgrade hanya jadwal terakhir yang tersedia di checks bisa dipulihkan. Jangan menafsirkan jadwal yang sudah ditimpa sebelumnya sebagai histori lengkap.
+- Buka detail layanan. Pilih satu dari 24 batang durasi untuk menyorot jam terkait pada tabel lokal. SLA utama tetap menghitung maintenance. Pembanding menghitung waktu OK dan WARN di luar maintenance dibagi waktu terukur di luar maintenance. Penyebut nol menghasilkan nilai kosong. UNKNOWN dan jeda tidak masuk penyebut. Jumlah maintenance dapat mencakup jeda sehingga tidak ditambahkan ke total durasi status.
+- Cocokkan API detail dengan XLSX layanan harian, Ringkasan SLA B15–B18 dan SLA 24 jam J–M. Uji tests/sla.sh dan scripts/test-upgrade.py mencakup pembatalan, interval bertumpuk, lintas jam, pemotongan batas jendela dan nol cakupan. Fixture kedua memiliki 340 detik maintenance, 180 detik CRIT saat maintenance, 50% SLA utama dan 100% di luar maintenance. scripts/benchmark.py membandingkan 17 tabel saat pemulihan.
+- [Referensi Checkmk](https://docs.checkmk.com/latest/images/avail_timeline.png) menunjukkan urutan transisi dan tabel kejadian. Batang kandidat merangkum proporsi per jam, tanpa urutan transisi di dalam jam tersebut. Kalender layanan, ekspor gabungan dengan pembanding dan uji visual Ultimate tetap terbuka.
+
 ### v16 · Bandingkan periode sebelumnya · 17 Desember 2026
 
 1. Pilih layanan numerik dan satu dari 15 rentang tetap lalu centang Bandingkan periode sebelumnya. Garis hijau dan garis kuning putus-putus memakai skala yang sama. Sumbu X mengikuti periode pilihan, tooltip memakai waktu asli. Tabel lokal memuat rentang, jumlah sampel, minimum, rerata berbobot jumlah observasi dan maksimum. Awal atau Terbaru memperbesar kedua kurva. Terbaru pada pemilih rentang mematikan pembanding.

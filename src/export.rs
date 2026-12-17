@@ -134,6 +134,20 @@ fn summary_sheet(detail: &Value) -> Worksheet {
             vec![label("Ketersediaan (%)"), number("availability_pct")],
             vec![label("Tanpa data = UNKNOWN + jeda")],
             vec![label("Ketersediaan kosong bila waktu terukur nol")],
+            vec![label("Maintenance (dtk)"), number("maintenance_seconds")],
+            vec![
+                label("CRIT saat maintenance (dtk)"),
+                number("maintenance_down_seconds"),
+            ],
+            vec![
+                label("Terukur di luar maintenance (dtk)"),
+                number("outside_measured_seconds"),
+            ],
+            vec![
+                label("Ketersediaan di luar maintenance (%)"),
+                number("outside_availability_pct"),
+            ],
+            vec![label("SLA utama tetap mencakup maintenance")],
         ],
     }
 }
@@ -149,6 +163,10 @@ fn hourly_sheet(detail: &Value) -> Worksheet {
         "UNKNOWN (detik)",
         "Jeda data (detik)",
         "Terukur (detik)",
+        "Maintenance (detik)",
+        "CRIT saat maintenance (detik)",
+        "Terukur di luar maintenance (detik)",
+        "Ketersediaan di luar maintenance (%)",
     ];
     let mut rows = vec![headings.map(|s| StyledText(s.into(), 1)).to_vec()];
     if let Some(hours) = detail["sla"]["hours"].as_array() {
@@ -164,6 +182,10 @@ fn hourly_sheet(detail: &Value) -> Worksheet {
                 number("unknown_state_seconds"),
                 number("gap_seconds"),
                 measured(hour),
+                number("maintenance_seconds"),
+                number("maintenance_down_seconds"),
+                number("outside_measured_seconds"),
+                number("outside_availability_pct"),
             ]);
         }
     }

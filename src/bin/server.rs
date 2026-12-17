@@ -618,6 +618,12 @@ async fn main() {
                 .await
                 .expect("dashboard layouts");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (27) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("SLA migration") == 1 {
+            tx.batch_execute(include_str!("../maintenance.sql"))
+                .await
+                .expect("service maintenance history");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();

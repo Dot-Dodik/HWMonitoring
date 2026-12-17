@@ -433,6 +433,10 @@
     #sla meter { width: 100%; height: 15px; }
     #sla details { margin-top: 12px; }
     #sla summary { cursor: pointer; }
+    #slaHours { display:grid; grid-template-columns:repeat(24,minmax(0,1fr)); gap:2px; margin:8px 0 }
+    #slaHours button { min-width:0; height:32px; padding:0; border:0; border-radius:2px }
+    #slaHours button[aria-pressed=true] { outline:2px solid currentColor; outline-offset:1px }
+    @media(max-width:640px) { #slaHours { grid-template-columns:repeat(12,minmax(0,1fr)) } }
     #sla .hourTable { overflow: auto; max-height: 320px; }
     #sla .hourTable table { width: 100%; white-space: nowrap; }
     #sla .hourTable th, #sla .hourTable td { padding: 6px 8px; text-align: right; }
@@ -1859,20 +1863,35 @@
       const pct = n => n == null ? "Belum ada data" : Number(n).toFixed(3) + "%";
       const seconds = n => Number(n).toLocaleString("id-ID", {maximumFractionDigits: 1}) + " dtk";
       const zone = esc(Intl.DateTimeFormat().resolvedOptions().timeZone || "lokal");
+      const maintenance = Number.isFinite(s.maintenance_seconds);
       const breakdown = Number.isFinite(s.unknown_state_seconds) && Number.isFinite(s.gap_seconds);
       const hourly = Array.isArray(s.hours) && s.hours.length === 24 ?
-        `<details><summary>Riwayat per jam · ${zone}</summary>
+        `<p>Per jam · terlama ke terbaru · hijau tersedia, merah gangguan, kuning UNKNOWN, abu-abu jeda. Garis biru menandai maintenance.</p>
+        <div id="slaHours" role="group" aria-label="Pilih jam untuk melihat rincian">
+        ${s.hours.map((h,i) => {
+          const up = h.up_seconds/36, down = up+h.down_seconds/36;
+          const unknown = down+(h.unknown_state_seconds || 0)/36;
+          const label = new Date(h.start).toLocaleString("id-ID") + " · Gangguan " + seconds(h.down_seconds) +
+            " · Maintenance " + seconds(h.maintenance_seconds || 0);
+          const color = "linear-gradient(to top,#24d693 "+up+"%,#ed625d "+up+"% "+down+"%,#facb52 "+down+"% "+unknown+"%,#62707a "+unknown+"%)";
+          return '<button type="button" data-hour="'+i+'" aria-pressed="false" aria-label="'+label+'" title="'+label+
+            '" style="background:'+color+(h.maintenance_seconds>0?';box-shadow:inset 0 4px #419df5':'')+'"></button>';
+        }).join("")}</div>
+        <details><summary>Riwayat per jam · ${zone}</summary>
         <div class="hourTable" tabindex="0" role="region" aria-label="Riwayat SLA per jam">
         <table aria-label="SLA per jam, terbaru dahulu">
           <thead><tr><th scope="col">Mulai</th><th scope="col">Tersedia</th>
           <th scope="col">Cakupan</th><th scope="col">Gangguan</th>
-          ${breakdown ? '<th scope="col">UNKNOWN</th><th scope="col">Jeda data</th>' : '<th scope="col">Tidak terukur</th>'}</tr></thead><tbody>
+          ${breakdown ? '<th scope="col">UNKNOWN</th><th scope="col">Jeda data</th>' : '<th scope="col">Tidak terukur</th>'}
+          ${maintenance ? '<th scope="col">Maintenance</th><th scope="col">CRIT saat maintenance</th><th scope="col">Terukur di luar</th><th scope="col">SLA di luar</th>' : ""}</tr></thead><tbody>
           ${s.hours.slice().reverse().map(h => `<tr>
             <th scope="row">${new Date(h.start).toLocaleString("id-ID")}</th>
             <td>${pct(h.availability_pct)}</td><td>${pct(h.coverage_pct)}</td>
             <td>${seconds(h.down_seconds)}</td>
             ${breakdown ? `<td>${seconds(h.unknown_state_seconds)}</td><td>${seconds(h.gap_seconds)}</td>` :
               `<td>${seconds(h.unknown_seconds)}</td>`}
+            ${maintenance ? `<td>${seconds(h.maintenance_seconds)}</td><td>${seconds(h.maintenance_down_seconds)}</td>
+              <td>${seconds(h.outside_measured_seconds)}</td><td>${pct(h.outside_availability_pct)}</td>` : ""}
           </tr>`).join("")}</tbody></table></div></details>` : "";
       return `<section id="sla" aria-label="SLA 24 jam">
         SLA · 24 jam hingga ${new Date(s.end).toLocaleString("id-ID")}
@@ -1883,6 +1902,9 @@
         · ${breakdown ? `UNKNOWN ${seconds(s.unknown_state_seconds)} · Jeda data ${seconds(s.gap_seconds)}` :
           `Tidak terukur ${seconds(s.unknown_seconds)}`}</p>
         <p>Waktu terukur ${seconds(s.up_seconds + s.down_seconds)} dari 86.400 dtk · ${zone}</p>
+        ${maintenance ? `<div id="slaMaintenance"><p>Maintenance ${seconds(s.maintenance_seconds)} · CRIT saat maintenance ${seconds(s.maintenance_down_seconds)}</p>
+        <p>Di luar maintenance · ${pct(s.outside_availability_pct)} · Terukur ${seconds(s.outside_measured_seconds)}</p>
+        <small>SLA utama tetap mencakup maintenance. Pembanding mengecualikan waktu terukur selama maintenance.</small></div>` : ""}
         <small>OK dan WARN dihitung tersedia, CRIT sebagai gangguan. Ketersediaan = waktu tersedia dibagi waktu terukur.
         UNKNOWN dan jeda tidak dihitung. Setiap sampel berlaku hingga laporan berikutnya atau maksimal 180 detik.</small>${hourly}</section>`;
     }
@@ -1962,6 +1984,16 @@
           previous.focus();
         }
         if (!$("modal").open) $("modal").showModal();
+        if ($("slaHours")) $("slaHours").onclick = event => {
+          const button = event.target.closest("[data-hour]");
+          if (!button) return;
+          for (const b of $("slaHours").children) b.setAttribute("aria-pressed",String(b===button));
+          const grid = $("sla").querySelector(".hourTable");
+          grid.closest("details").open = true;
+          const row = grid.querySelector("tbody").rows[23-Number(button.dataset.hour)];
+          for (const r of row.parentElement.rows) r.style.backgroundColor = r===row ? "rgba(36,214,147,.18)" : "";
+          grid.scrollTop = row.offsetTop - grid.querySelector("tbody").rows[0].offsetTop;
+        };
         const period = $("period"), panel = $("trendPanel");
         trend(d.history || [], c.unit || "%");
         const range = $("xlsxDays"), scheduled = $("scheduled");

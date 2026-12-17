@@ -98,7 +98,7 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26)") != "10":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27)") != "11":
         raise RuntimeError("missing migrations")
     if request("local-admin", admin) != {"setup": True}:
         raise RuntimeError("expected uninitialized local admin after legacy upgrade")
@@ -360,7 +360,9 @@ def workbook_sla_check(port, admin, sql):
             hours = numbers("SLA 24 jam")
             assert summary["B5"] == 86400
             for col, row, field in [("B", 6, "up_seconds"), ("C", 7, "down_seconds"),
-                                    ("G", 8, "unknown_state_seconds"), ("H", 9, "gap_seconds")]:
+                                    ("G", 8, "unknown_state_seconds"), ("H", 9, "gap_seconds"),
+                                    ("J", 15, "maintenance_seconds"), ("K", 16, "maintenance_down_seconds"),
+                                    ("L", 17, "outside_measured_seconds")]:
                 total = sum(hours[f"{col}{i}"] for i in range(2, 26))
                 assert isclose(total, summary[f"B{row}"]) and isclose(total, sla[field])
             for i in range(2, 26):
@@ -369,21 +371,46 @@ def workbook_sla_check(port, admin, sql):
                 assert isclose(hours[f"D{i}"], hours[f"G{i}"] + hours[f"H{i}"])
                 assert isclose(measured + hours[f"D{i}"], 3600)
                 assert (f"F{i}" in hours) == (measured > 0)
+                assert (f"M{i}" in hours) == (hours[f"L{i}"] > 0)
+                assert 0 <= hours[f"K{i}"] <= hours[f"J{i}"] <= 3600
             assert isclose(summary["B11"], sla["coverage_pct"])
             if empty:
                 assert summary["B10"] == 0 and "B12" not in summary
+                assert "B18" not in summary and sla["outside_availability_pct"] is None
                 assert sla["availability_pct"] is None and summary["B9"] == 86400
             else:
                 assert summary["B10"] == 360 and summary["B8"] == 180
                 assert summary["B12"] == sla["availability_pct"] == 50
+                assert (summary["B15"], summary["B16"], summary["B17"]) == (340, 180, 180)
+                assert summary["B18"] == sla["outside_availability_pct"] == 100
 
+    # Cancel both a future slot and an active slot on the same transaction clock.
+    cancelled = sql(f"""BEGIN;
+        UPDATE checks SET downtime_start=floor(extract(epoch FROM now()))::bigint+60,
+            downtime_end=floor(extract(epoch FROM now()))::bigint+180,
+            downtime_revision=downtime_revision+1 WHERE id={check};
+        UPDATE checks SET downtime_start=0,downtime_end=0,downtime_revision=downtime_revision+1
+            WHERE id={check};
+        UPDATE checks SET downtime_start=floor(extract(epoch FROM now()))::bigint-60,
+            downtime_end=floor(extract(epoch FROM now()))::bigint+180,
+            downtime_revision=downtime_revision+1 WHERE id={check};
+        UPDATE checks SET downtime_start=0,downtime_end=0,downtime_revision=downtime_revision+1
+            WHERE id={check};
+        SELECT count(*) FILTER (WHERE ends=starts),count(*) FILTER (WHERE ends=now() AND starts<ends)
+          FROM service_maintenance WHERE check_id={check};
+        ROLLBACK;""")
+    assert cancelled == "1|1", cancelled
     verify(True)
     get("/xlsx?days=7", 404)
     sql(f"""INSERT INTO samples(check_id,ts,value,state,unit)
         SELECT c.id,now()-age*interval '1 second',1,t.state,c.unit FROM checks c
         CROSS JOIN (VALUES (7200,'OK'),(5400,'CRIT'),(3600,'UNKNOWN')) AS t(age,state)
         WHERE c.id={check}""")
+    sql(f"""INSERT INTO service_maintenance(check_id,revision,starts,ends)
+        SELECT {check},rev,now()-a*interval '1 second',now()-b*interval '1 second'
+        FROM (VALUES (9001,5460,5280),(9002,5340,5220),(9003,3650,3550)) t(rev,a,b)""")
     verify(False)
+    print("PASS maintenance union, cross-hour allocation, unadjusted and adjusted SLA")
     print("PASS daily XLSX and API reconciliation, UNKNOWN, gaps and zero coverage")
 
 

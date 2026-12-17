@@ -8,11 +8,25 @@ WITH timeline AS (
         least(until_ts, ts+interval '180 seconds') AS stopped
  FROM timeline
  WHERE state IN ('OK','WARN','CRIT','UNKNOWN') AND until_ts > now()-interval '24 hours'
+), maintenance AS MATERIALIZED (
+ -- Union before splitting, so overlaps cannot double count elapsed time.
+ SELECT lower(win) AS started,upper(win) AS stopped FROM (
+   SELECT range_agg(tstzrange(greatest(starts,now()-interval '24 hours'),least(ends,now()),'[)')) AS windows
+   FROM service_maintenance WHERE check_id=$1 AND starts<now()
+     AND ends>now()-interval '24 hours' AND ends>starts
+ ) m CROSS JOIN LATERAL unnest(m.windows) AS merged(win)
+), segments AS (
+ SELECT * FROM spans
+ UNION ALL SELECT 'MAINT',started,stopped FROM maintenance
+ UNION ALL
+ SELECT 'MAINT_'||state,greatest(s.started,m.started),least(s.stopped,m.stopped)
+ FROM spans s JOIN maintenance m ON s.started<m.stopped AND s.stopped>m.started
+ WHERE state IN ('OK','WARN','CRIT')
 ), pieces AS (
- -- A measured span lasts at most 180 seconds and can cross one hour boundary.
+ -- A maintenance interval can cross multiple hourly boundaries.
  SELECT bucket, state, extract(epoch FROM
    least(stopped,bucket+interval '1 hour') - greatest(started,bucket)) AS seconds
- FROM spans CROSS JOIN LATERAL generate_series(
+ FROM segments CROSS JOIN LATERAL generate_series(
    date_bin(interval '1 hour',started,now()),stopped-interval '1 microsecond',
    interval '1 hour') AS buckets(bucket)
  WHERE stopped > started
@@ -20,17 +34,24 @@ WITH timeline AS (
  SELECT bucket,
         coalesce(sum(seconds) FILTER (WHERE state IN ('OK','WARN')),0) AS up,
         coalesce(sum(seconds) FILTER (WHERE state='CRIT'),0) AS down,
-        coalesce(sum(seconds) FILTER (WHERE state='UNKNOWN'),0) AS explicit_unknown
+        coalesce(sum(seconds) FILTER (WHERE state='UNKNOWN'),0) AS explicit_unknown,
+        coalesce(sum(seconds) FILTER (WHERE state='MAINT'),0) AS maint,
+        coalesce(sum(seconds) FILTER (WHERE state IN ('MAINT_OK','MAINT_WARN')),0) AS muted_up,
+        coalesce(sum(seconds) FILTER (WHERE state='MAINT_CRIT'),0) AS muted_down
  FROM generate_series(now()-interval '24 hours',now()-interval '1 hour',
                       interval '1 hour') AS hours(bucket)
  LEFT JOIN pieces USING(bucket)
  GROUP BY bucket
 ), totals AS (
- SELECT sum(up) AS up, sum(down) AS down, sum(explicit_unknown) AS explicit_unknown,
+ SELECT sum(maint) AS maint,sum(muted_up) AS muted_up,sum(muted_down) AS muted_down,
+        sum(up) AS up, sum(down) AS down, sum(explicit_unknown) AS explicit_unknown,
         jsonb_agg(jsonb_build_object(
           'start', bucket, 'up_seconds', up, 'down_seconds', down,
           'unknown_state_seconds', explicit_unknown, 'gap_seconds', 3600-up-down-explicit_unknown,
           'unknown_seconds', 3600-up-down, 'coverage_pct', (up+down)*100/3600,
+          'maintenance_seconds',maint,'maintenance_down_seconds',muted_down,
+          'outside_measured_seconds',up+down-muted_up-muted_down,
+          'outside_availability_pct',(up-muted_up)*100/nullif(up+down-muted_up-muted_down,0),
           'availability_pct', up*100/nullif(up+down,0)) ORDER BY bucket) AS hours
  FROM hourly
 )
@@ -40,7 +61,10 @@ SELECT jsonb_build_object(
    'end', now(), 'hours', hours, 'window_seconds', 86400, 'up_seconds', up, 'down_seconds', down,
    'unknown_state_seconds', explicit_unknown, 'gap_seconds', 86400-up-down-explicit_unknown,
    'unknown_seconds', 86400-up-down, 'coverage_pct', (up+down)*100/86400,
-   'availability_pct', up*100/nullif(up+down,0)),
+   'maintenance_seconds',maint,'maintenance_down_seconds',muted_down,
+          'outside_measured_seconds',up+down-muted_up-muted_down,
+          'outside_availability_pct',(up-muted_up)*100/nullif(up+down-muted_up-muted_down,0),
+          'availability_pct', up*100/nullif(up+down,0)),
  'history', (SELECT jsonb_agg(x ORDER BY ts) FROM (
    SELECT ts,value FROM samples WHERE check_id=c.id AND unit=c.unit ORDER BY ts DESC LIMIT 120
  ) x),

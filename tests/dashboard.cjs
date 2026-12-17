@@ -320,6 +320,21 @@ async function test() {
   assert.equal($("sla").querySelector("meter").max, 100);
   assert.equal($("sla").querySelectorAll(".hourTable tbody tr").length, 24);
   assert.equal($("sla").querySelector("details").open, false);
+  assert.equal($("slaHours").children.length,24);
+  $("slaHours").children[0].click();
+  assert.equal($("sla").querySelector("details").open,true);
+  assert.ok($("sla").querySelector(".hourTable tbody tr:last-child").style.backgroundColor);
+  $("slaHours").children[23].click();
+  assert.equal($("slaHours").children[0].getAttribute("aria-pressed"),"false");
+  assert.ok($("sla").querySelector(".hourTable tbody tr:first-child").style.backgroundColor);
+  $("sla").querySelector("details").open = false;
+  console.log("PASS 24 hourly availability bars, maintenance and reverse table navigation");
+  assert.match($("slaMaintenance").textContent,/SLA utama tetap mencakup maintenance/);
+  assert.equal($("sla").querySelectorAll(".hourTable tbody tr:first-child td").length,9);
+  assert.match(w.slaReport({maintenance_seconds:3600,maintenance_down_seconds:0,
+    outside_measured_seconds:0,outside_availability_pct:null,up_seconds:0,down_seconds:0,
+    unknown_seconds:86400,coverage_pct:0,availability_pct:null,end:new Date().toISOString()}),
+    /Di luar maintenance · Belum ada data/);
   console.log("PASS DOM hourly SLA table");
   assert.match(w.slaReport({availability_pct:null, coverage_pct:0, unknown_seconds:86400,
     up_seconds:0, down_seconds:0, end:0}), /Belum ada data/);

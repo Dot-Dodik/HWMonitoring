@@ -61,7 +61,7 @@ def candidate_recovery(folder, env, sql):
         result = {}
         for table in ("rustmon_migrations", "monitored_hosts", "host_config_history",
                       "checks", "samples", "host_inventory", "events", "local_admin",
-                      "notifications", "directory_sessions", "host_observations", "rule_history", "dashboard_layouts", *queues):
+                      "notifications", "directory_sessions", "host_observations", "rule_history", "dashboard_layouts", "service_maintenance", *queues):
             result[table] = sql(f"""SELECT count(*),md5(string_agg(payload, ',' ORDER BY payload))
                 FROM (SELECT to_jsonb(t)::text AS payload FROM public.{table} t) records""")
         return result
