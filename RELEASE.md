@@ -1,6 +1,13 @@
-# HWMonitoring 3.0.0
+# HWMonitoring 0.3.0
 
-## Kandidat 3.0 dan upgrade dari 2.3 atau 2.4
+## Kandidat 0.3.0 dan upgrade dari 2.3 atau 2.4
+
+Penomoran paket dimulai kembali dari 0.3.0 setelah PR #34. Identifikasi
+build dengan SHA commit agar tidak tertukar dengan paket lama bernomor sama.
+Jangan menimpa tag atau artefak lama. Nomor roadmap dan revisi basis data
+tetap berlanjut. Android memakai versionName 0.3.0 dan versionCode 30001.
+Pada Linux, pengelola paket dapat menganggap perpindahan dari seri 2.x
+atau 3.x ke 0.3.0 sebagai penurunan versi. Uji di lab sebelum pembaruan.
 
 Integrasi memakai server Axum yang sama, satu PostgreSQL dan dashboard
 internal. Tidak ada proses cmk-noc atau CGI tambahan. Protokol agen v1
@@ -74,8 +81,8 @@ Tidak perlu instalasi Checkmk, Livestatus atau RRDTool.
 
 ## Kompatibilitas
 
-Versi `3.0.0` mempertahankan
-format agen JSON v1 dan v2, nama volume Compose, skema migrasi revisi 18,
+Versi `0.3.0` mempertahankan
+format agen JSON v1 dan v2, nama volume Compose, migrasi kumulatif 18 dan revisi lanjutan sampai 27,
 serta paket Linux, Windows dan Android dari seri 1.x.
 
 ## Gerbang rilis
@@ -83,8 +90,8 @@ serta paket Linux, Windows dan Android dari seri 1.x.
 - Semua unit test, Clippy, Compose, dashboard, failover, paket agen, SNMP,
   LDAP, webhook, upgrade sintetis dan benchmark 10.000 host harus lulus.
 - `scripts/test-upgrade.py` harus berhasil dua kali untuk basis v1.0.0 dan
-  v1.8.0 serta v2.3.0 tanpa kehilangan histori, ACK, aturan atau alias host.
-- `scripts/release-check.py 3.0.0` harus memastikan seluruh identitas
+  v1.8.0, v2.3.0 serta v2.4.0 tanpa kehilangan histori, ACK, aturan atau alias host.
+- `scripts/release-check.py 0.3.0` harus memastikan seluruh identitas
   versi sama, container tetap berjalan sebagai UID 10001 dan repositori
   tidak melacak materi kunci atau signing.
 - APK rilis CI biasa tetap tanpa tanda tangan. Workflow `Android signed release`

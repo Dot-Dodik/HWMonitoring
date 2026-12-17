@@ -1,6 +1,6 @@
 # Upgrade 1 · Catatan serah terima v3.0–v10.0
 
-Cabang [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) masih kandidat. Checkmk Ultimate menjadi acuan fitur. Target jangka panjang adalah 10.000 host pada satu server. Seluruh pengujian dilakukan di lab tanpa perubahan ke OMV produksi. Jangan menjalankan benchmark di sana.
+[PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) sudah digabung ke main. Checkmk Ultimate menjadi acuan fitur. Target jangka panjang adalah 10.000 host pada satu server. Seluruh pengujian dilakukan di lab tanpa perubahan ke OMV produksi. Jangan menjalankan benchmark di sana.
 
 ## Akses awal dan tampilan · 16 Desember 2026
 
@@ -11,7 +11,7 @@ Cabang [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) masih kandida
 
 ## v8 · Rentang grafik dan Excel · 16 Desember 2026
 
-Paket cabang kandidat masih 3.0.0. v8–v10 adalah tahap roadmap. Lihat [PRD](PRD.md) untuk persyaratan, kontrak API dan kriteria penerimaan.
+Paket cabang kandidat masih 0.3.0. v8–v10 adalah tahap roadmap. Lihat [PRD](PRD.md) untuk persyaratan, kontrak API dan kriteria penerimaan.
 
 - Pada [af29773144](https://github.com/Dot-Dodik/HWMonitoring/commit/af29773144f48c562e85764fce1459f0a44b4a4e0e1bba1a5a8962aebce3ecf5), [Rust and Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49715276600), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49715276644) dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49715276665) lulus. [Log uji](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49715276600/job/153145382104) mencakup pintasan ekspor kontekstual, 15 rentang grafik, validasi durasi dan workbook.
 - Pilih salah satu dari `seconds` atau `days` untuk grafik dan unduhan langsung. Empat belas rentang AddOn serta opsi lama 1.825 hari tersedia. Jadwal tetap 1, 30, 365 dan 1.825 hari.
@@ -36,7 +36,7 @@ Dari root checkout bersih, simpan bukti per percobaan di direktori baru. Perinta
 
 ```bash
 set -euo pipefail
-test "$(git branch --show-current)" = native-stabilization-v30
+test "$(git branch --show-current)" = version-0.3.0
 test -z "$(git status --porcelain)"
 test "$(id -u)" -ne 0
 export PATH="/usr/lib/postgresql/16/bin:$PATH"
@@ -160,7 +160,7 @@ Periksa tiga workflow di HEAD untuk hasil akhir. Lanjutkan perbandingan matriks 
 
 ## Navigasi v3.2
 
-Perubahan hanya di cabang pengembangan. Jangan merge, deploy atau mengakses Checkmk Raw produksi pada port 8081. Versi paket masih kandidat 3.0.0. Nomor v3.2 menandai tahap roadmap.
+Perubahan hanya di cabang pengembangan. Jangan merge, deploy atau mengakses Checkmk Raw produksi pada port 8081. Versi paket masih kandidat 0.3.0. Nomor v3.2 menandai tahap roadmap.
 
 | Menu | Perilaku yang harus diuji |
 |---|---|
@@ -175,7 +175,7 @@ Perubahan hanya di cabang pengembangan. Jangan merge, deploy atau mengakses Chec
 
 1. Periksa workflow Rust and Compose pada commit terbaru. Pastikan job test dan isolated-benchmark lulus. Lihat langkah Exercise isolated clusters on loopback. Jangan memakai hasil commit lama sebagai bukti revisi baru.
 2. Pada runner dengan riwayat Git lengkap, PostgreSQL 16 di PATH dan Rust 1.88, gunakan `cargo +1.88.0 build --locked --release --bin server` lalu `python3 scripts/test-upgrade.py` sebagai pengguna tanpa hak root.
-3. Periksa hasil dua startup, ACK, histori, Cardbook, antrean dan XLSX. Pengujian memulihkan dump skema 15 ke database lain setelah dua startup v3.0. Uji ini belum membuktikan rollback seluruh aplikasi dengan image lama.
+3. Periksa hasil dua startup, ACK, histori, Cardbook, antrean dan XLSX. Pengujian memulihkan dump skema 15 ke database lain setelah dua startup kandidat 0.3.0. Uji ini belum membuktikan rollback seluruh aplikasi dengan image lama.
 4. Simpan keluaran p95 enam filter dari log CI. Fixture berisi 68 host sintetis, 1.515 layanan (1.339 OK, 68 WARN, 98 CRIT, 10 UNKNOWN). Ada 44 host dengan data lama. STALE bukan bukti DOWN. Setiap filter diuji 20 kali melalui HTTP lokal, satu permintaan per waktu. Ini uji regresi kecil, bukan benchmark kapasitas.
 5. Uji antarmuka melalui tests/dashboard.cjs dalam Compose sementara. Periksa juga secara visual pada lebar 390, 1024 dan 1440 piksel. Uji keyboard, ringkasan site, tombol kembali dari Hosts, kontras dan pemeliharaan filter. Panel memakai waktu pembaruan dashboard terakhir.
 6. Periksa hasil Chrome headless pada tiga lebar di log tests/dashboard.cjs. Uji ini memakai fixture lokal dan memeriksa posisi, fokus serta navigasi. Tinjauan visual manual, rollback image lama dan pencatatan CPU, RAM serta I/O masih perlu dituntaskan.

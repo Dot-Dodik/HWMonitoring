@@ -5,9 +5,9 @@
 | Identitas | Nilai |
 |---|---|
 | Produk | Sistem monitoring perangkat dan layanan terpusat milik Dot-Dodik |
-| Lokasi kerja | [HWMonitoring PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) · `native-stabilization-v30` |
+| Asal kode | [HWMonitoring PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) · `native-stabilization-v30` |
 | Baseline | [553f5476ef](https://github.com/Dot-Dodik/HWMonitoring/tree/553f5476ef889171de23a6474b742eb389cc13295ace5bcbc858cc045aa92e20) ditambah perubahan preset grafik dan ekspor v8 di cabang ini |
-| Versi | Paket Rust 3.0.0, migrasi database sampai 24. v3.2–v10 adalah penanda roadmap, bukan nomor rilis paket. |
+| Versi | Paket Rust 0.3.0, migrasi database sampai 27. v3.2–v10 adalah penanda roadmap, bukan nomor rilis paket. |
 | Status | Kandidat lab. Belum ada persetujuan produksi atau pembuktian 10.000 host aktif selama 24 jam. |
 | Pemilik keputusan | Pemilik HWMonitoring menetapkan prioritas, kapasitas, toleransi risiko dan izin transisi lingkungan |
 | Acuan | Alur kerja Checkmk Ultimate dan Community, [AddOn-cmk-Rust](https://github.com/Dot-Dodik/AddOn-cmk-Rust) dan [cmkagent-rust](https://github.com/Dot-Dodik/cmkagent-rust) |

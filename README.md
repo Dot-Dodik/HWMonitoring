@@ -1,4 +1,4 @@
-# HWMonitoring · RustMon 3.0.0
+# HWMonitoring · RustMon 0.3.0
 
 Panduan upgrade, kompatibilitas dan batasan kandidat rilis ada di
 [RELEASE.md](RELEASE.md). Untuk pemeriksaan akses serta uji beban
@@ -20,7 +20,7 @@ Formulir token dan LDAP terpisah untuk kompatibilitas. **ADMIN_TOKEN tetap memil
 
 ## Agen pilihan sendiri · cmkagent-rust
 
-Kandidat PR #34 dapat membaca [Dot-Dodik/cmkagent-rust](https://github.com/Dot-Dodik/cmkagent-rust) secara langsung melalui TCP mode plain. Konektor ini membaca keluaran agen. Tidak ada installer agen yang dijalankan, penggantian agen lama, atau sambungan ke server Checkmk. Migrasi 22 menambahkan kolom ringkasan dan perfdata pada tabel checks.
+HWMonitoring dapat membaca [Dot-Dodik/cmkagent-rust](https://github.com/Dot-Dodik/cmkagent-rust) secara langsung melalui TCP mode plain. Konektor ini membaca keluaran agen. Tidak ada installer agen yang dijalankan, penggantian agen lama, atau sambungan ke server Checkmk. Migrasi 22 menambahkan kolom ringkasan dan perfdata pada tabel checks.
 
 ### Syarat lab
 
@@ -110,9 +110,11 @@ cd HWMonitoring
 sh scripts/init.sh
 ```
 
-Selama kandidat v3.0 masih di [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34),
-gunakan `git switch --track origin/native-stabilization-v30` setelah clone
-jika ingin menguji kandidat itu. Untuk instalasi yang sudah berisi data,
+Untuk menguji kandidat **0.3.0** sebelum digabung ke `main`, gunakan
+`git switch --track origin/version-0.3.0` setelah clone dan sebelum inisialisasi.
+Periksa `git rev-parse HEAD` dan simpan SHA build. Nomor 0.3.0 pernah dipakai
+untuk tahap Shared Core. Kandidat ini meneruskan kode PR #34 dan migrasi sampai
+revisi 27. Untuk instalasi yang sudah berisi data,
 ikuti prosedur upgrade di [RELEASE.md](RELEASE.md).
 
 `scripts/init.sh` membuat file `.env` berisi token dan kata sandi acak.
@@ -926,7 +928,7 @@ host, token, sertifikat privat atau kunci bersama paket.
 ### Linux
 
 Di direktori unduhan jalankan `sha256sum -c *.deb.sha256`, kemudian
-`sudo apt install ./hwmonitoring-agent-3.0.0-linux-amd64.deb`.
+`sudo apt install ./hwmonitoring-agent-0.3.0-linux-amd64.deb`.
 Paket menempatkan biner di /usr/bin dan tidak menyalakan layanan otomatis.
 Siapkan /etc/hwmonitoring/agent.env secara privat sesuai bagian agen Linux.
 Jika pernah memasang unit secara manual, periksa lokasi executable di unit

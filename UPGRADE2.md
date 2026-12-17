@@ -1,6 +1,6 @@
 # UPGRADE2 · HWMonitoring Rust
 
-16 Desember 2026 · Rencana v11–v20 · [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) · cabang `native-stabilization-v30`
+16 Desember 2026 · Rencana v11–v20 · [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) · cabang asal `native-stabilization-v30`
 
 ## Progres kandidat · 16 Desember 2026
 
@@ -214,7 +214,7 @@ Batas pengujian mencakup simulator lokal saja. Kunci yang stabil belum menjamin 
 
 **Bukti untuk diperiksa** — [uji dashboard dan navigasi](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49752369391/job/153266655869) dan [uji gabungan termasuk pratinjau](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49752916065). Status di bawah merekam audit awal sebelum perubahan ini.
 
-Angka v11–v20 menyatakan urutan pekerjaan. Paket acuan tetap 3.0.0 pada [e9fd44a737](https://github.com/Dot-Dodik/HWMonitoring/tree/e9fd44a73755d4819de5b5af72343eb1863870e051f2302174abf60bf0befc33). [PRD](PRD.md) dan [catatan Upgrade 1](UPGRADE1-STATUS.md) tetap berlaku. Jangan menutup v8, v9 atau v10 hanya karena pekerjaan desain dimulai.
+Angka v11–v20 menyatakan urutan pekerjaan. Versi paket saat ini 0.3.0. Acuan historis desain berada pada [e9fd44a737](https://github.com/Dot-Dodik/HWMonitoring/tree/e9fd44a73755d4819de5b5af72343eb1863870e051f2302174abf60bf0befc33). [PRD](PRD.md) dan [catatan Upgrade 1](UPGRADE1-STATUS.md) tetap berlaku. Jangan menutup v8, v9 atau v10 hanya karena pekerjaan desain dimulai.
 
 ## Dasar evaluasi
 

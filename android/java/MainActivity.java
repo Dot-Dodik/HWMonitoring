@@ -72,7 +72,7 @@ public final class MainActivity extends Activity {
         panel.setPadding(dp(20), dp(36), dp(20), dp(36));
         view.addView(panel);
         setContentView(view);
-        text("HWMonitoring", 28);
+        text("HWMonitoring v" + BuildConfig.VERSION_NAME, 28);
         text("Android  •  JSON v2", 15);
         site = field("Site", "lab");
         host = field("Nama host unik", "");
