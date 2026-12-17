@@ -47,6 +47,13 @@
 
 [CI 7243b34](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49904284317) lulus setelah pengulangan job Compose pada 17 Desember 2026. Uji riwayat aturan, pembatalan, konflik dua editor, pemulihan serta tampilan sumber aktif lulus di lab sintetis.
 
+### v19 · Waktu sampai nilai baru terbaca · 17 Desember 2026
+
+- [CI 0a8eb8c](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49967500254/job/154017426004) lulus simulasi SMTP, gangguan HTTP dan revisi kontak setelah masa klaim berakhir. Pengukuran berikut ditambahkan sesudahnya.
+- Pada setiap putaran endurance.py, satu host bergilir langsung dicari setelah HTTP 204. Pastikan hanya satu layanan CPU cocok dan nilainya sama dengan yang baru dikirim. Waktu dari awal POST sampai nilai terverifikasi adalah batas atas visibilitas lewat API. Waktu tersebut mencakup respons ingest dan pembacaan API. Render browser tidak diukur.
+- Log cpu-v1 merekam host, ingest_ms, search_ms dan visible_ms. verify-endurance.py memeriksa 720 pengamatan, urutan host dan kesesuaian durasi. Baca probe_to_dashboard_p95_ms terhadap target 30.000 ms, probe_search_p95_ms untuk pencarian dan probe_over_30s untuk jumlah pelampauan. Ini sampel satu laporan per putaran, bukan persentil seluruh 7,2 juta laporan.
+- Log lama tanpa pengukuran menghasilkan probe_count nol dan latensi null. Lima uji parser memakai data buatan. Mode smoke memakai tiga putaran dan tidak memenuhi persyaratan 24 jam.
+
 ### v18–v19 · Gangguan kanal dan pemulihan antrean · 17 Desember 2026
 
 [CI e8adafd](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49965970218) memverifikasi keputusan eskalasi di transaksi yang dibatalkan. Pengujian lanjutan menjalankan worker Rust terhadap dua listener sementara di 127.0.0.1, dengan basis data baru dan kontak fiktif. Setelah build release di lingkungan lab PostgreSQL yang sama dengan CI, jalankan `python3 scripts/delivery_lab.py` atau seluruh `scripts/test-upgrade.py`. Port dipilih saat listener dibuka. Lab tidak menerima URL tujuan dari pengguna.

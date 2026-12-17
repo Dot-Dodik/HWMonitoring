@@ -78,6 +78,29 @@ class Evidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
+    def test_visibility(self):
+        self.assertIsNone(self.check()["probe_to_dashboard_p95_ms"])
+        self.add_identity()
+        self.rows[0].update(visibility_probe="cpu-v1", server_sha256="f"*64, metrics_per_host=3, batch=100)
+        for i, row in enumerate(self.rows[1:-1], 1):
+            read = i if i < 720 else 30000
+            row.update(server_peak_kib=128, free_bytes=2**31,
+                       probe=dict(host=10000-i, ingest_ms=1, search_ms=read, visible_ms=read+1))
+        result = self.check()
+        self.assertEqual(result["probe_count"], 720)
+        self.assertEqual(result["probe_search_p95_ms"], 684)
+        self.assertEqual(result["probe_to_dashboard_p95_ms"], 685)
+        self.assertEqual(result["probe_over_30s"], 1)
+        original = self.rows[1]["probe"]
+        for change in [dict(host=9998), dict(visible_ms=4), dict(search_ms=float("nan")),
+                       dict(ingest_ms=True), dict(ingest_ms=3, visible_ms=4)]:
+            self.rows[1]["probe"] = dict(original, **change)
+            with self.assertRaises(ValueError):
+                self.check()
+        del self.rows[1]["probe"]
+        with self.assertRaises(ValueError):
+            self.check()
+
     def test_rejections(self):
         for index, changes in [(0, dict(mode="smoke")), (5, dict(number=4)),
                                (8, dict(p95_ms=True)), (9, dict(database_bytes=float("inf"))),

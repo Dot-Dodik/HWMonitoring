@@ -37,7 +37,10 @@ def verify(path, server=None):
     peak, minimum_free, peak_db = 0, None, 0
     origin = datetime.fromisoformat(first["utc"])
     require(origin.utcoffset() is not None, "timestamp")
-    p95 = []
+    has_probes = "visibility_probe" in first or any("probe" in r for r in rows)
+    if has_probes:
+        require(first.get("visibility_probe") == "cpu-v1" and run_id and digest, "probe identity")
+    p95, visible, search = [], [], []
     for i, row in enumerate(rows[1:-1], 1):
         require(row["event"] == "round" and row["number"] == i, f"round {i}")
         require(row["accepted"] == 10000 * i, f"accepted {i}")
@@ -56,6 +59,18 @@ def verify(path, server=None):
             minimum_free = free if minimum_free is None else min(minimum_free, free)
         peak_db = max(peak_db, row["database_bytes"])
         p95.append(row["p95_ms"])
+        if has_probes:
+            probe = row.get("probe")
+            require(isinstance(probe, dict) and type(probe.get("host")) is int
+                    and probe["host"] == 10000 - i, f"probe host {i}")
+            values = [probe.get(k) for k in ("ingest_ms", "search_ms", "visible_ms")]
+            require(all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in values),
+                    f"probe timings {i}")
+            ingest, read, total = values
+            require(ingest <= row["max_ms"] + .006 and abs(total - ingest - read) <= .002,
+                    f"probe consistency {i}")
+            visible.append(total)
+            search.append(read)
     duration = (datetime.fromisoformat(last["utc"]) - origin).total_seconds()
     require(last["event"] == "passed" and last["hosts"] == 10000
             and last["rounds"] == 720 and last["accepted"] == 7200000
@@ -67,7 +82,10 @@ def verify(path, server=None):
                 server_sha256=digest, binary_checked=server is not None,
                 server_peak_kib=peak or None, minimum_free_bytes=minimum_free,
                 peak_database_bytes=peak_db, reports=last["accepted"], round_p95_percentile95_ms=sorted(p95)[683],
-                worst_round_p95_ms=max(p95))
+                worst_round_p95_ms=max(p95), probe_count=len(visible),
+                probe_to_dashboard_p95_ms=sorted(visible)[683] if visible else None,
+                probe_search_p95_ms=sorted(search)[683] if search else None,
+                probe_over_30s=sum(t > 30000 for t in visible) if visible else None)
 
 
 if __name__ == "__main__":
