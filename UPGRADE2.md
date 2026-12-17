@@ -40,13 +40,19 @@
 
 [CI 7243b34](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49904284317) lulus setelah pengulangan job Compose pada 17 Desember 2026. Uji riwayat aturan, pembatalan, konflik dua editor, pemulihan serta tampilan sumber aktif lulus di lab sintetis.
 
+### v18 · SLA layanan dalam laporan gabungan · 17 Desember 2026
+
+- [CI f328222](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49956485183) lulus untuk detail layanan, navigasi per jam, rekonsiliasi workbook harian, pembatalan dan pemulihan 17 tabel.
+- Pada scope service_sla dan lembar SLA layanan 24 jam dalam scope full, K–N memuat maintenance, CRIT saat maintenance, waktu terukur di luar maintenance dan persentase ketersediaan pembanding. Kolom A–J tetap. Data host terpisah dari jadwal layanan.
+- Uji comparison_workbooks menggabungkan dua interval tumpang tindih dengan total unik 180 detik CRIT. Sisa 50 detik OK menghasilkan 100% di luar maintenance. Periksa nilai kosong saat penyebut nol dan host lain dengan nama layanan sama. Kalender layanan dan kesetaraan visual masih terbuka.
+
 ### v16 · Maintenance dalam SLA layanan · 17 Desember 2026
 
 - [CI ca1c8dc](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49947870305) memverifikasi simulasi ambang, penggantian draf dan pembatalan aktivasi.
 - Migrasi 27 merekam interval maintenance dan memotong durasi saat pembatalan. Saat upgrade hanya jadwal terakhir yang tersedia di checks bisa dipulihkan. Jangan menafsirkan jadwal yang sudah ditimpa sebelumnya sebagai histori lengkap.
 - Buka detail layanan. Pilih satu dari 24 batang durasi untuk menyorot jam terkait pada tabel lokal. SLA utama tetap menghitung maintenance. Pembanding menghitung waktu OK dan WARN di luar maintenance dibagi waktu terukur di luar maintenance. Penyebut nol menghasilkan nilai kosong. UNKNOWN dan jeda tidak masuk penyebut. Jumlah maintenance dapat mencakup jeda sehingga tidak ditambahkan ke total durasi status.
 - Cocokkan API detail dengan XLSX layanan harian, Ringkasan SLA B15–B18 dan SLA 24 jam J–M. Uji tests/sla.sh dan scripts/test-upgrade.py mencakup pembatalan, interval bertumpuk, lintas jam, pemotongan batas jendela dan nol cakupan. Fixture kedua memiliki 340 detik maintenance, 180 detik CRIT saat maintenance, 50% SLA utama dan 100% di luar maintenance. scripts/benchmark.py membandingkan 17 tabel saat pemulihan.
-- [Referensi Checkmk](https://docs.checkmk.com/latest/images/avail_timeline.png) menunjukkan urutan transisi dan tabel kejadian. Batang kandidat merangkum proporsi per jam, tanpa urutan transisi di dalam jam tersebut. Kalender layanan, ekspor gabungan dengan pembanding dan uji visual Ultimate tetap terbuka.
+- [Referensi Checkmk](https://docs.checkmk.com/latest/images/avail_timeline.png) menunjukkan urutan transisi dan tabel kejadian. Batang kandidat merangkum proporsi per jam, tanpa urutan transisi di dalam jam tersebut. Kalender layanan dan uji visual Ultimate tetap terbuka.
 
 ### v16 · Bandingkan periode sebelumnya · 17 Desember 2026
 

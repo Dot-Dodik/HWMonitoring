@@ -574,6 +574,10 @@ def comparison_workbooks(port, admin, sql):
         FROM checks c CROSS JOIN (VALUES
           (7100,10,'OK'),(7050,20,'CRIT'),(5400,40,'UNKNOWN')) AS d(age,v,s)
         WHERE site='compare' AND service='Loss A';
+        INSERT INTO service_maintenance(check_id,revision,starts,ends)
+        SELECT id,rev,now()-a*interval '1 second',now()-b*interval '1 second'
+        FROM checks CROSS JOIN (VALUES (1,7050,6950),(2,7000,6870)) AS d(rev,a,b)
+        WHERE site='compare' AND service='Loss A';
         COMMIT;""")
     with fetch("service_sla") as book:
         sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
@@ -585,8 +589,10 @@ def comparison_workbooks(port, admin, sql):
             if row.findall(".//{*}t")[2].text == "Loss A":
                 assert values["E"] == 50 and values["F"] == values["G"] == 180
                 assert abs(values["J"] - 5000 / 230) < 1e-6
+                assert [values[col] for col in "KLMN"] == [180, 180, 50, 100]
             else:
                 assert values["H"] == 86400 and "J" not in values
+                assert values["K"] == values["L"] == values["M"] == 0 and "N" not in values
     names = ["Loss B", "Loss A"]
     with fetch("rrd_matrix", names) as book:
         assert book.testzip() is None
@@ -664,6 +670,15 @@ def comparison_workbooks(port, admin, sql):
         with fetch("full", host=None, hosts=group, metric=metric) as book:
             assert book.testzip() is None
             assert int(sheet_rows(1)[8].findtext(".//{*}v")) == 2
+            for row in sheet_rows(4)[1:]:
+                _, host_name, service = [n.text for n in row.findall(".//{*}t")[:3]]
+                expected = 180 if (host_name, service) == ("probe", "Loss A") else 0
+                cells = {c.attrib["r"][0]: float(c.findtext("{*}v")) for c in row.findall("{*}c")
+                         if c.find("{*}v") is not None}
+                assert cells["K"] == cells["L"] == expected
+                if expected:
+                    assert cells["M"] == 50 and cells["N"] == 100
+            print("PASS maintenance SLA isolated across multi-host workbook rows")
             for index, count in [(2, 5), (3, 2), (4, 5)]:
                 rows = sheet_rows(index)[1:]
                 assert len(rows) == count

@@ -56,19 +56,38 @@ const SLA: &str = "WITH targets AS MATERIALIZED (
 SELECT t.site,t.host,t.service,to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),
     up::float8,down::float8,unknown_time::float8,
     (86400-up-down-unknown_time)::float8,((up+down)*100/86400)::float8,
-    (up*100/nullif(up+down,0))::float8
+    (up*100/nullif(up+down,0))::float8,maintenance::float8,muted_down::float8,
+    (up+down-muted_up-muted_down)::float8,
+    ((up-muted_up)*100/nullif(up+down-muted_up-muted_down,0))::float8
 FROM targets t CROSS JOIN LATERAL (
-    SELECT coalesce(sum(duration) FILTER (WHERE state IN ('OK','WARN')),0) AS up,
-           coalesce(sum(duration) FILTER (WHERE state='CRIT'),0) AS down,
-           coalesce(sum(duration) FILTER (WHERE state='UNKNOWN'),0) AS unknown_time
-    FROM (
-        SELECT state,greatest(0,extract(epoch FROM
-          least(lead(ts,1,now()) OVER (ORDER BY ts),ts+interval '180 seconds')
-          - greatest(ts,now()-interval '24 hours'))) AS duration
+    WITH intervals AS MATERIALIZED (
+        SELECT lower(win) AS started,upper(win) AS stopped FROM (
+            SELECT range_agg(tstzrange(greatest(starts,now()-interval '24 hours'),
+                       least(ends,now()),'[)')) AS windows
+            FROM service_maintenance WHERE check_id=t.id AND starts<now()
+              AND ends>now()-interval '24 hours' AND ends>starts
+              AND (SELECT count(*) FROM targets)<=500
+        ) m CROSS JOIN LATERAL unnest(m.windows) AS merged(win)
+    ), spans AS (
+        SELECT state,greatest(ts,now()-interval '24 hours') AS started,
+               least(lead(ts,1,now()) OVER (ORDER BY ts),ts+interval '180 seconds') AS stopped
         FROM samples WHERE check_id=t.id AND state IS NOT NULL
           AND ts BETWEEN now()-interval '24 hours 180 seconds' AND now()
           AND (SELECT count(*) FROM targets)<=500
-    ) spans
+    ), amounts AS (
+        SELECT state,extract(epoch FROM s.stopped-s.started) AS duration,
+               (SELECT sum(extract(epoch FROM least(s.stopped,m.stopped)
+                     - greatest(s.started,m.started)))
+                FROM intervals m WHERE s.started<m.stopped AND s.stopped>m.started) AS muted
+        FROM spans s WHERE s.stopped>s.started
+    )
+    SELECT coalesce(sum(duration) FILTER (WHERE state IN ('OK','WARN')),0) AS up,
+           coalesce(sum(duration) FILTER (WHERE state='CRIT'),0) AS down,
+           coalesce(sum(duration) FILTER (WHERE state='UNKNOWN'),0) AS unknown_time,
+           coalesce(sum(muted) FILTER (WHERE state IN ('OK','WARN')),0) AS muted_up,
+           coalesce(sum(muted) FILTER (WHERE state='CRIT'),0) AS muted_down,
+           coalesce((SELECT sum(extract(epoch FROM stopped-started)) FROM intervals),0) AS maintenance
+    FROM amounts
 ) totals ORDER BY t.host,t.service";
 
 fn sla_sheet(data: Rows, hosts: bool) -> Worksheet {
@@ -83,6 +102,10 @@ fn sla_sheet(data: Rows, hosts: bool) -> Worksheet {
         "Jeda (dtk)",
         "Cakupan (%)",
         "Ketersediaan (%)",
+        "Maintenance (dtk)",
+        "CRIT saat maintenance (dtk)",
+        "Terukur di luar maintenance (dtk)",
+        "Ketersediaan di luar maintenance (%)",
     ];
     let host_headers = [
         "Site",
