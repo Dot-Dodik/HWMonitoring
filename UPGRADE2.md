@@ -62,6 +62,13 @@
 
 [CI 7243b34](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49904284317) lulus setelah pengulangan job Compose pada 17 Desember 2026. Uji riwayat aturan, pembatalan, konflik dua editor, pemulihan serta tampilan sumber aktif lulus di lab sintetis.
 
+### v20 · Baca ulang sesudah restart PostgreSQL · 17 Desember 2026
+
+- [CI ba91178](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/50006607437/job/154145549518) lulus simulasi 53100, replay setelah respons hilang, penolakan dump terpotong dan pemulihan 20 tabel serta 10 sequence.
+- Di scripts/benchmark.py, setelah restore dan satu ingest sintetis, hentikan aplikasi lab dan catat manifest, sequence serta waktu mulai PostgreSQL. Mulai ulang cluster sementara milik uji dengan pg_ctl dalam mode fast. Waktu mulai harus berubah dan manifest serta sequence harus tetap sama sebelum login.
+- Mulai proses Rust baru yang hanya membaca nilai uji tanpa mengirim laporan pengganti. Verifikasi login hwadmin, unduhan XLSX terjadwal, tata letak, CPU 17, memori 28 dan filesystem 39 melalui HTTP. Periksa kembali antrean dan database sumber. restart_probe_seconds mencakup restart, pembandingan, pemeriksaan aplikasi dan penghentian proses uji.
+- Ini restart terkontrol pada satu cluster sintetis. Pengujian kehilangan daya, pemulihan volume dan konfigurasi Ubuntu/OMV serta rollback image masih terbuka.
+
 ### v19–20 · Kegagalan tulis, respons hilang dan backup rusak · 17 Desember 2026
 
 [CI ed92474](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49997405166/job/154115246336) lulus untuk restart worker dan 10 sequence. Uji tambahan menjalankan binary release hanya pada loopback dengan PostgreSQL sementara.

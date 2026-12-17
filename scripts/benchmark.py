@@ -53,7 +53,7 @@ def cycle(port, token, number):
                                       for p in (50, 95, 99)})), flush=True)
 
 
-def candidate_recovery(folder, env, sql):
+def candidate_recovery(folder, env, sql, restart_cluster):
     """Cold restore on an independent database in the disposable loopback cluster."""
     from io import BytesIO
     from zipfile import ZipFile
@@ -266,6 +266,10 @@ def candidate_recovery(folder, env, sql):
                 conn.request("POST", "/api/ingest", body, {"Content-Type": "application/json",
                                                           "Authorization": "Bearer " + agent})
                 assert conn.getresponse().status == 204
+            verify_values(port, admin)
+            readiness["write_visible"] = time.monotonic() - restore_start
+
+        def verify_values(port, admin):
             with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
                 conn.request("GET", "/api/dashboard?site=restorelab&q=write-probe",
                              headers={"Authorization": "Bearer " + admin})
@@ -273,7 +277,10 @@ def candidate_recovery(folder, env, sql):
                 assert res.status == 200
                 values = {row["service"]: row["value"] for row in json.load(res)["rows"]}
                 assert values == {"CPU": 17, "Memory": 28, "Filesystem /": 39}
-            readiness["write_visible"] = time.monotonic() - restore_start
+
+        def cold_read(port, agent, admin, query, server):
+            account(port, agent, admin, query, server)
+            verify_values(port, admin)
 
         launch(env, sql, probe)
         persisted = sql("""SELECT count(*),count(DISTINCT c.id)
@@ -281,6 +288,19 @@ def candidate_recovery(folder, env, sql):
             WHERE c.site='restorelab' AND c.host='write-probe'""")
         assert persisted == "3|3", persisted
         recovered = time.monotonic() - restore_start
+        before_restart = manifest()
+        restored_sequences = sequence_state()
+        startup = sql("SELECT pg_postmaster_start_time()")
+        restart_start = time.monotonic()
+        restart_cluster()
+        if sql("SELECT pg_postmaster_start_time()") == startup:
+            raise RuntimeError("temporary PostgreSQL did not restart")
+        if manifest() != before_restart or sequence_state() != restored_sequences:
+            raise RuntimeError("restored data changed during PostgreSQL restart")
+        launch(env, sql, cold_read)
+        restart_seconds = time.monotonic() - restart_start
+        print(f"PASS lab PostgreSQL restart, {len(before_restart)} tables, sequence state, login, XLSX and HTTP values "
+              f"without re-ingest, restart_probe_seconds={restart_seconds:.3f}")
         after = manifest()
         if any(after[table] != original[table] for table in preserved):
             raise RuntimeError("restored queue, policy or schedule changed after isolated restart")
@@ -321,7 +341,11 @@ def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None, rest
         for _ in range(starts):
             result = launch(env, sql, exercise, local_agent_port, relay_ports)
         if restore_candidate:
-            candidate_recovery(folder, env, sql)
+            def restart_cluster():
+                # Only run() owns this initdb directory. Reuse the loopback-only options.
+                sp.run(ctl + ["-m", "fast", "-l", folder / "log", "restart"], env=env, check=True)
+
+            candidate_recovery(folder, env, sql, restart_cluster)
         if verify_restore:
             # The migrated DB stays intact. Only the disposable cluster is reachable.
             sql("CREATE DATABASE restored TEMPLATE template0")
