@@ -1098,6 +1098,8 @@ def custom_agent_lab():
 
 
 if __name__ == "__main__":
+    from delivery_lab import delivery_lab
+    delivery_lab()
     custom_agent_lab()
     for name, commit, revision in BASELINES:
         with tempfile.TemporaryDirectory() as directory:

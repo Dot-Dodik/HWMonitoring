@@ -47,6 +47,19 @@
 
 [CI 7243b34](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49904284317) lulus setelah pengulangan job Compose pada 17 Desember 2026. Uji riwayat aturan, pembatalan, konflik dua editor, pemulihan serta tampilan sumber aktif lulus di lab sintetis.
 
+### v18–v19 · Gangguan kanal dan pemulihan antrean · 17 Desember 2026
+
+[CI e8adafd](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49965970218) memverifikasi keputusan eskalasi di transaksi yang dibatalkan. Pengujian lanjutan menjalankan worker Rust terhadap dua listener sementara di 127.0.0.1, dengan basis data baru dan kontak fiktif. Setelah build release di lingkungan lab PostgreSQL yang sama dengan CI, jalankan `python3 scripts/delivery_lab.py` atau seluruh `scripts/test-upgrade.py`. Port dipilih saat listener dibuka. Lab tidak menerima URL tujuan dari pengguna.
+
+| Skenario | Kriteria penerimaan |
+|---|---|
+| Satu transisi CRIT | Tiga pekerjaan dengan ID notifikasi sama. Periksa penerima, isi dan nomor pekerjaan SMTP serta isi dan kunci idempotensi HTTP per kanal. |
+| WhatsApp menerima 503 lalu 204 | Dua percobaan dengan kunci sama, satu berhasil. |
+| Telegram selalu 503 | Lima percobaan dengan jeda minimal 2, 4, 8 dan 16 detik, lalu due kosong tanpa waktu sukses. Email tetap diterima sekali. |
+| Revisi Cardbook berubah setelah klaim | Simulasikan masa klaim habis pada tiga pekerjaan WARN. Worker mengambil kembali pekerjaan, menutupnya tanpa menghubungi kontak lama. |
+
+Batas pengujian mencakup simulator lokal saja. Kunci yang stabil belum menjamin penyedia menangani duplikasi. Skenario klaim kedaluwarsa belum menggantikan penghentian worker sebenarnya. Uji gangguan penyimpanan, beban kontinu 24 jam, pemulihan VM dan pembandingan dengan AddOn tetap terbuka.
+
 ### v18 · Eskalasi Cardbook · 17 Desember 2026
 
 - Di lab PostgreSQL terisolasi, scripts/test-upgrade.py memeriksa satu notifikasi pada tiga kanal. PIC dan supervisor memakai email yang sama dan nomor WhatsApp yang berbeda hanya pada tanda tambah. Harus ada dua pekerjaan langsung untuk PIC dan satu eskalasi Telegram untuk supervisor dengan ID notifikasi yang sama.

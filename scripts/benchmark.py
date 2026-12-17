@@ -218,7 +218,7 @@ def candidate_recovery(folder, env, sql):
 
 
 def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None, restore_candidate=False,
-        local_agent_port=None):
+        local_agent_port=None, relay_ports=None):
     env = dict(PATH=os.environ["PATH"], LC_ALL="C", PGUSER="postgres", PGHOST=LOCAL,
                PGDATABASE="postgres", PGPORT=str(free_port()), PGPASSWORD=secrets.token_hex(24))
     password = folder / "pw"
@@ -242,7 +242,7 @@ def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None, rest
             sp.run(["pg_dump", "-Fc", "-f", backup], env=env, check=True)
         result = None
         for _ in range(starts):
-            result = launch(env, sql, exercise, local_agent_port)
+            result = launch(env, sql, exercise, local_agent_port, relay_ports)
         if restore_candidate:
             candidate_recovery(folder, env, sql)
         if verify_restore:
@@ -257,7 +257,15 @@ def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None, rest
         sp.run(ctl + ["-m", "fast", "stop"], env=env, check=True)
 
 
-def launch(env, sql, exercise, local_agent_port=None):
+def launch(env, sql, exercise, local_agent_port=None, relay_ports=None):
+    relays = {}
+    if relay_ports is not None:
+        http, smtp = relay_ports
+        if not all(type(p) is int and 0 < p < 65536 for p in (http, smtp)):
+            raise ValueError("expected local simulator ports")
+        relays = dict(WHATSAPP_URL=f"http://{LOCAL}:{http}/wa",
+                      TELEGRAM_URL=f"http://{LOCAL}:{http}/tg",
+                      SMTP_URL=f"smtp://{LOCAL}:{smtp}", SMTP_FROM="lab@example.invalid")
     targets = ""
     if local_agent_port is not None:
         assert type(local_agent_port) is int and 0 < local_agent_port < 65536
@@ -272,7 +280,7 @@ def launch(env, sql, exercise, local_agent_port=None):
     url = f"postgresql://postgres:{env['PGPASSWORD']}@{LOCAL}:{env['PGPORT']}/{database}"
     with sp.Popen([SERVER], env=dict(DATABASE_URL=url, ADMIN_TOKEN=admin, AGENT_TOKEN=agent,
                                      OPERATOR_TOKEN=operator, MAX_PENDING_PUSH=slots, PULL_TARGETS=targets,
-                                     BIND_ADDR=f"{LOCAL}:{port}", POLL_ROLE="central"),
+                                     BIND_ADDR=f"{LOCAL}:{port}", POLL_ROLE="central", **relays),
                   stdout=sp.DEVNULL, stderr=sp.DEVNULL) as server:
         try:
             for _ in range(150):
