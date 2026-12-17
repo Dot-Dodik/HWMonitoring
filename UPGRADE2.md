@@ -24,6 +24,14 @@
 - Uji penerimaan scripts/test-upgrade.py memeriksa urutan, batas hari, jeda, sampel berulang, hari kosong dan 300 perubahan. tests/dashboard.cjs memeriksa klik, fokus dan baris terpilih. Anotasi, tampilan lintas objek, kalender, uji visual empat lebar dan pembuktian kesetaraan Ultimate masih terbuka.
 - [CI sebelumnya untuk SLA dan pemulihan](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49957482621) pada 3400529 belum mencakup pita ini.
 
+### v14–15 · Tinjauan discovery dan menu Changes · 17 Desember 2026
+
+- Discovery → Daftar untuk Accept All menampilkan semua nama baru yang memenuhi syarat. Cari satu nama dan periksa penanda di luar filter. Jumlah dan cakupan persetujuan harus tetap. Layanan ignored, vanished dan yang absen sekali tidak ikut.
+- [Dokumentasi Checkmk bagian 3](https://docs.checkmk.com/latest/en/wato.html) dan [contoh visual Changes](https://docs.checkmk.com/latest/images/wato_menu_changes.png) memperlihatkan angka kuning di navigasi dan ringkasan perubahan sebelum aktivasi. HWMonitoring memakai penghitung di navigasi dan dialog berisi tabel revisi, nilai sebelumnya dan usulan. Hanya Admin yang melihat menu ini.
+- Dari detail layanan buat draf, tutup detail lalu buka Changes. Pastikan simulasi diperlukan sebelum aktivasi. Batalkan satu baris dan periksa penghitung, hasil simulasi serta revisi server. Uji navigasi untuk tiga peran dan empat lebar di tests/dashboard.cjs.
+- Cakupan hanya draf ambang di memori tab. Muat ulang menghapus draf. Belum mencakup konfigurasi lintas pengguna, prioritas folder, panel aktivasi per site atau kesetaraan visual Ultimate. Simpan langsung dan keputusan discovery tetap terpisah.
+- [CI 64f1f77](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49969620195) memverifikasi pemulihan 20 tabel dan XLSX sebelum perubahan UI ini.
+
 ### v14 · Pencarian discovery dan cakupan Accept All · 17 Desember 2026
 
 - Di Setup → Host management → Discovery, gabungkan pencarian nama layanan dengan filter siklus. Pastikan jumlah terlihat berubah dan kolom pencarian tetap saat kembali dari histori atau selesai Rescan. Hapus filter mengembalikan seluruh daftar. Riwayat layanan aktif dapat dibuka oleh Viewer dan Operator. Keputusan tetap khusus Admin.

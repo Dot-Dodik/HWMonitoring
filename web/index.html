@@ -535,6 +535,8 @@
       background:var(--panel); padding:12px; border-bottom:2px solid var(--green) }
     #wallScope { overflow-wrap:anywhere; flex:1; min-width:120px }
     #rail { overflow:auto }
+    #menuChanges { position:relative }
+    #changeCount { position:absolute; right:3px; top:2px; min-width:16px; line-height:16px; padding:0 2px; font-size:11px; border-radius:12px; background:#ffcf4a; color:#121a20 }
     #rail button { min-height:52px; font-weight:bold }
     #rail button:first-child { font-size:17px; letter-spacing:1px }
     #rail [aria-current] { box-shadow:inset 3px 0 var(--green); color:var(--green); background:#25383b }
@@ -572,6 +574,8 @@
     @media(max-width:820px) {
       #launcher { inset:auto 0 0; width:100%; height:78dvh; border:0; border-top:2px solid var(--green) }
       #rail { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)) }
+      body[data-role="admin"] #rail { grid-template-columns:repeat(8,minmax(0,1fr)) }
+      #menuChanges { padding-top:19px }
       #rail button { min-width:0; font-size:clamp(9px,2.55vw,12px); padding-inline:0; overflow-wrap:anywhere }
     }
     #hostView h3 { flex-wrap:wrap }
@@ -703,6 +707,7 @@
         <button id="menuMonitor" data-group="Monitor"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M4 19v-5h2v5z M11 19V9h2v10z M18 19V4h2v15z"/></svg>Monitor</button>
         <button id="menuSetup" data-group="Setup"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M3 7h18M3 17h18 M7 4v6 M16 14v6"/></svg>Setup</button>
         <button id="menuCustomize" data-group="Customize"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z"/></svg>Customize</button>
+        <button id="menuChanges" class="admin-only" aria-haspopup="dialog"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 4h14v16H5z M8 9l3 3 5-5 M8 16h8"/></svg>Changes<span id="changeCount" hidden></span></button>
         <button id="goNoc" onclick="navigateTo('noc')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>NOC</button>
         <button id="goHosts" onclick="navigateTo('matrix')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M3 4h18v12H3z M12 16v4 M7 20h10"/></svg>Hosts</button>
       </nav>
@@ -1609,7 +1614,7 @@
             }),
         );
         if (ticket !== seq) return;
-        if (viewOwner !== JSON.stringify([r.actor,r.role])) drafts.clear();
+        if (viewOwner !== JSON.stringify([r.actor,r.role])) { drafts.clear(); updateChangeCount(); }
         viewOwner = JSON.stringify([r.actor, r.role]);
         const fields = nocMode ? ["site","host","stale","total","crit","warn","unknowns","service","state","device_class","hardware_critical","hardware_warning"] :
           ["site","host","service","state","value","unit","seen"];
@@ -1839,13 +1844,91 @@
       } catch(e) { $("inbox").textContent = "Notifikasi tidak tersedia"; }
     }
     const drafts = new Map();
+    function updateChangeCount() {
+      $("changeCount").hidden = !drafts.size;
+      $("changeCount").textContent = String(drafts.size);
+      $("menuChanges").setAttribute("aria-label","Changes · " + drafts.size + " draf ambang");
+    }
+    function activationPanel() {
+      return '<div id="ruleQueue"></div><button id="previewRules" type="button" hidden>Simulasikan dampak</button>' +
+        '<div id="ruleImpact" aria-live="polite"></div><button type="button" class="green" id="activateRules" hidden></button>';
+    }
+    $("menuChanges").onclick = () => {
+      if (document.body.dataset.role !== "admin") return;
+      openHostDialog('<h2>Changes</h2><p>Draf ambang di tab ini hilang saat halaman dimuat ulang. ' +
+        'Simulasikan seluruh daftar sebelum aktivasi.</p><div id="changeResult" role="status"></div>' +
+        activationPanel() + '<p id="err" class="err" role="alert"></p>');
+      renderDrafts();
+      bindActivation(null);
+    };
+    function bindActivation(id) {
+      let reviewed = null;
+      $("previewRules").onclick = async e => {
+        const button = e.currentTarget, panel = $("ruleImpact");
+        const batch = [...drafts];
+        if (!batch.length) return;
+        const current = () => button.isConnected && $("modal").open && batch.length === drafts.size &&
+          batch.every(([key,d]) => drafts.get(key) === d);
+        button.disabled = true;
+        reviewed = null;
+        $("activateRules").disabled = true;
+        panel.textContent = "Menghitung dampak…";
+        try {
+          const rows = await api("checks/" + batch[0][0] + "/rule", {
+            preview: batch.map(([id,d]) => ({id,rule:d.rule}))
+          });
+          if (!current()) return;
+          const changed = rows.filter(r => r.pending != null && r.current !== r.pending).length;
+          const waiting = rows.filter(r=>r.pending == null).length;
+          panel.innerHTML = '<h3>Simulasi · ' + changed + ' status berubah · ' + waiting + ' menunggu agen</h3>' +
+            '<p>Berdasarkan sampel terakhir. Nilai hilang atau UNKNOWN tetap UNKNOWN. Aktivasi berlaku pada laporan berikutnya.</p>' +
+            '<div class="scroll"><table><thead><tr><th>Site / Host / Service</th><th>Revisi</th>' +
+            '<th>Sampel · waktu lokal</th><th>Sekarang</th><th>Simulasi</th></tr></thead><tbody>' +
+            rows.map(r => '<tr><td>' + [r.site,r.host,r.service].map(esc).join(" / ") +
+              '</td><td>' + esc(r.revision) + '</td><td>' + measurement(r) + ' · ' +
+              (r.seen ? esc(new Date(r.seen).toLocaleString()) : "—") + '</td><td>' + badge(r.current) +
+              '</td><td>' + (r.pending == null ? "Menunggu agen" : badge(r.pending)) + '</td></tr>').join("") +
+            '</tbody></table></div>';
+          reviewed = batch;
+          $("activateRules").disabled = false;
+        } catch (err) {
+          if (current()) panel.textContent = err.message + " · Periksa revisi dan batas ambang.";
+        } finally { if (current()) button.disabled = false; }
+      };
+      $("activateRules").onclick = async e => {
+        const button = e.currentTarget, batch = reviewed;
+        if (button.disabled || !batch || batch.length !== drafts.size ||
+            batch.some(([key,d])=>drafts.get(key)!==d)) return;
+        if (!confirm("Aktifkan " + batch.length + " perubahan ambang yang sudah disimulasikan?")) return;
+        reviewed = null;
+        button.disabled = true;
+        try {
+          await api("checks/" + batch[0][0] + "/rule", {changes: batch.map(([id,d]) => ({id,rule:d.rule}))});
+          for (const [key,d] of batch) if (drafts.get(key) === d) drafts.delete(key);
+          updateChangeCount();
+          if (button.isConnected && $("modal").open) {
+            if (id != null) { $("modal").close(); await detail(id); }
+            else {
+              renderDrafts();
+              $("changeResult").textContent = batch.length + " perubahan diaktifkan. Berlaku mulai laporan berikutnya.";
+            }
+          }
+        } catch (err) {
+          if (button.isConnected) $("err").textContent = err.message + " · Periksa kembali revisi semua draf.";
+        }
+      };
+    }
     function renderDrafts() {
+      updateChangeCount();
       const root = $("ruleQueue");
       if (!root) return;
-      root.innerHTML = Array.from(drafts, ([id,d]) =>
-        '<p>' + esc(d.label) + ' · r' + d.rule.revision + ' · ' + esc(d.old) + ' → ' +
-        esc(d.rule.warn === null ? "Agen" : d.rule.warn + " / " + d.rule.crit) +
-        ' <button data-drop="' + id + '">Batalkan</button></p>').join("");
+      root.innerHTML = drafts.size ? '<div class="scroll"><table><thead><tr>' +
+        '<th>Site / Host / Service / Unit</th><th>Revisi dasar</th><th>Saat disusun</th><th>Usulan WARN / CRIT</th>' +
+        '<th>Tindakan</th></tr></thead><tbody>' + Array.from(drafts, ([id,d]) =>
+          '<tr><td>' + esc(d.label) + '</td><td>r' + d.rule.revision + '</td><td>' + esc(d.old) +
+          '</td><td>' + esc(d.rule.warn === null ? "Agen" : d.rule.warn + " / " + d.rule.crit) +
+          '</td><td><button type="button" data-drop="' + id + '">Batalkan</button></td></tr>').join("") +
+        '</tbody></table></div>' : '<p>Tidak ada draf ambang.</p>';
       for (const b of root.querySelectorAll("button")) b.onclick = () => {
         drafts.delete(Number(b.dataset.drop));
         renderDrafts();
@@ -1876,8 +1959,7 @@
         (match ? c.rule_crit : '') + '"></label><button class="green">Simpan</button>' +
         '<button id="resetRule" type="button">Gunakan agen</button><button id="stageRule" type="button">Tambah draf</button>' +
         '<button id="stageAgent" type="button">Draf kembali ke agen</button></form>' +
-        '<p>Simpan dan Gunakan agen berlaku langsung. Untuk kelompok, simulasikan draf sebelum aktivasi. Draf hilang saat muat ulang.</p><div id="ruleQueue"></div><button id="previewRules" type="button" hidden>Simulasikan dampak</button>' +
-        '<div id="ruleImpact" aria-live="polite"></div><button id="activateRules" hidden></button>' +
+        '<p>Simpan dan Gunakan agen berlaku langsung. Untuk kelompok, simulasikan draf sebelum aktivasi. Draf hilang saat muat ulang.</p>' + activationPanel() +
         '<button type="button" id="ruleHistory">Riwayat aktivasi</button><div id="ruleVersions" aria-live="polite"></div></details>';
     }
     function slaTimeline(s,zone) {
@@ -2126,6 +2208,7 @@
             }
             await api(path + "/rule", rule);
             drafts.delete(Number(id));
+            updateChangeCount();
             $("modal").close();
             await detail(id);
           } catch(e) { $("err").textContent = e.message; }
@@ -2179,56 +2262,9 @@
           } catch(err) { panel.textContent = err.message; }
           finally { button.disabled = false; }
         };
-        let reviewed = null;
         $("stageAgent").onclick = () => updateRule(true,true);
         $("stageRule").onclick = () => { if ($("rule").reportValidity()) updateRule(false,true); };
-        $("previewRules").onclick = async e => {
-          const button = e.currentTarget, panel = $("ruleImpact");
-          const batch = [...drafts];
-          if (!batch.length) return;
-          const current = () => button.isConnected && $("modal").open && batch.length === drafts.size &&
-            batch.every(([key,d]) => drafts.get(key) === d);
-          button.disabled = true;
-          reviewed = null;
-          $("activateRules").disabled = true;
-          panel.textContent = "Menghitung dampak…";
-          try {
-            const rows = await api("checks/" + batch[0][0] + "/rule", {
-              preview: batch.map(([id,d]) => ({id,rule:d.rule}))
-            });
-            if (!current()) return;
-            const changed = rows.filter(r => r.pending != null && r.current !== r.pending).length;
-            const waiting = rows.filter(r=>r.pending == null).length;
-            panel.innerHTML = '<h3>Simulasi · ' + changed + ' status berubah · ' + waiting + ' menunggu agen</h3>' +
-              '<p>Berdasarkan sampel terakhir. Nilai hilang atau UNKNOWN tetap UNKNOWN. Aktivasi berlaku pada laporan berikutnya.</p>' +
-              '<div class="scroll"><table><thead><tr><th>Site / Host / Service</th><th>Revisi</th>' +
-              '<th>Sampel · waktu lokal</th><th>Sekarang</th><th>Simulasi</th></tr></thead><tbody>' +
-              rows.map(r => '<tr><td>' + [r.site,r.host,r.service].map(esc).join(" / ") +
-                '</td><td>' + esc(r.revision) + '</td><td>' + measurement(r) + ' · ' +
-                (r.seen ? esc(new Date(r.seen).toLocaleString()) : "—") + '</td><td>' + badge(r.current) +
-                '</td><td>' + (r.pending == null ? "Menunggu agen" : badge(r.pending)) + '</td></tr>').join("") +
-              '</tbody></table></div>';
-            reviewed = batch;
-            $("activateRules").disabled = false;
-          } catch (err) {
-            if (current()) panel.textContent = err.message + " · Periksa revisi dan batas ambang.";
-          } finally { if (current()) button.disabled = false; }
-        };
-        $("activateRules").onclick = async e => {
-          const button = e.currentTarget, batch = reviewed;
-          if (button.disabled || !batch || batch.length !== drafts.size ||
-              batch.some(([key,d])=>drafts.get(key)!==d)) return;
-          if (!confirm("Aktifkan " + batch.length + " perubahan ambang yang sudah disimulasikan?")) return;
-          reviewed = null;
-          button.disabled = true;
-          try {
-            await api("checks/" + batch[0][0] + "/rule", {changes: batch.map(([id,d]) => ({id,rule:d.rule}))});
-            for (const [key,d] of batch) if (drafts.get(key) === d) drafts.delete(key);
-            if (button.isConnected && $("modal").open) { $("modal").close(); await detail(id); }
-          } catch (err) {
-            if (button.isConnected) $("err").textContent = err.message + " · Periksa kembali revisi semua draf.";
-          }
-        };
+        bindActivation(id);
         $("rule").onsubmit = e => { e.preventDefault(); updateRule(false); };
         $("resetRule").onclick = () => updateRule(true);
         async function save(note) {
@@ -2440,7 +2476,7 @@
       }
     };
     $("logout").onclick = async () => {
-      drafts.clear();
+      { drafts.clear(); updateChangeCount(); }
       try {
         if (token.startsWith("s.")) await api("logout", {});
       } catch {
@@ -3103,7 +3139,7 @@
  </div>
  <div class="row"><label>Cari layanan <input type="search" id="discoveryQuery" placeholder="Nama layanan"></label>
  <button type="button" id="clearDiscovery">Hapus filter</button><small id="discoveryCount" role="status"></small></div>
- ${canDecide && active && pending.length ? '<small id="acceptScope"></small>' : ""}
+ ${canDecide && active && pending.length ? '<small id="acceptScope"></small><details id="acceptReview"><summary>Daftar untuk Accept All</summary><ul></ul></details>' : ""}
  <p id="discoveryEmpty" hidden>Tidak ada layanan yang cocok.</p>
  <div class="scroll"><table><thead><tr><th>Service</th><th>Discovery</th><th>Last value</th><th>Status · waktu lokal</th><th>Action</th></tr></thead>
  <tbody id="inventory">${services.map((s, i) => `<tr><td>${s.lifecycle === "active" ? `<button type="button" class="chip" data-history="${i}">${esc(s.name)}</button>` : esc(s.name)}</td><td>${esc(s.lifecycle)}</td><td>${measurement(s)}</td><td>${badge(s.state)} · ${s.seen ? esc(new Date(s.seen).toLocaleString()) : "—"}</td><td>${active && canDecide && s.decision !== "active" && !s.misses ? '<button data-i="' + i + '" data-choice="active" class="chip active">Accept</button> ' : ""}${active && canDecide && s.decision !== "ignored" ? '<button data-i="' + i + '" data-choice="ignored" class="chip">Ignore</button>' : ""}</td></tr>`).join("")}</tbody></table></div>${services.length ? "" : "<p>Menunggu laporan agen.</p>"}`);
@@ -3193,10 +3229,17 @@
             b.classList.toggle("green", b.dataset.life === key);
           }
           let shown = 0, eligible = 0;
+          const review = $("acceptReview")?.querySelector("ul");
+          if (review) review.replaceChildren();
           const term = search.trim().toLowerCase();
           Array.from(table.rows).forEach((r,i) => {
             const s = services[i];
             r.hidden = (!!key && s.lifecycle !== key) || !s.name.toLowerCase().includes(term);
+            if (review && s.decision === "new" && s.misses === 0) {
+              const entry = document.createElement("li");
+              entry.textContent = s.name + (r.hidden ? " · di luar filter" : "");
+              review.append(entry);
+            }
             if (r.hidden) return;
             shown++;
             if (s.decision === "new" && s.misses === 0) eligible++;

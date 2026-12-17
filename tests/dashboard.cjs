@@ -384,6 +384,25 @@ async function test() {
   await assert.rejects(w.api(checkPath + "/rule",{changes:[item,item]}),/400/);
   await assert.rejects(w.api(checkPath + "/rule",{changes:[item,{...item,id:9007199254740991}]}),/berubah/);
   assert.equal((await w.api(checkPath)).check.rule_revision,baseRule.rule_revision);
+  assert.equal($("changeCount").hidden,true);
+  $("warn").value = "70";
+  $("crit").value = "90";
+  $("stageRule").click();
+  assert.equal($("changeCount").textContent,"1");
+  assert.equal($("changeCount").hidden,false);
+  $("modal").close();
+  $("menuChanges").click();
+  assert.match($("ruleQueue").textContent,/70 \/ 90/);
+  assert.equal($("activateRules").disabled,true);
+  await $("previewRules").onclick({currentTarget:$("previewRules")});
+  assert.equal($("activateRules").disabled,false);
+  $("ruleQueue").querySelector("[data-drop]").click();
+  assert.equal($("changeCount").hidden,true);
+  assert.equal($("activateRules").hidden,true);
+  assert.equal((await w.api(checkPath)).check.rule_revision,baseRule.rule_revision);
+  $("modal").close();
+  await w.detail(exportId);
+  console.log("PASS Changes menu, shared draft count, simulation and cancellation");
   const oldForm = $("rule");
   $("warn").value = "70";
   $("crit").value = "90";
@@ -790,7 +809,13 @@ async function test() {
   findService("missing-xyz-999");
   assert.equal($("discoveryEmpty").hidden,false);
   assert.match($("acceptScope").textContent,/termasuk [1-9][0-9]* di luar filter/);
+  const acceptItems = () => [...$("acceptReview").querySelectorAll("li")];
+  assert.ok(acceptItems().length && acceptItems().every(li=>li.textContent.endsWith("di luar filter")));
+  const totalPending = acceptItems().length;
   findService("CPU.IOWAIT");
+  assert.equal(acceptItems().length,totalPending);
+  assert.ok(acceptItems().some(li=>li.textContent==="CPU.iowait"));
+  console.log("PASS Accept All review retains hidden services and labels filter scope");
   assert.equal(extra().hidden,false);
   assert.equal($("discoveryEmpty").hidden,true);
   assert.match($("discoveryCount").textContent,/^1 dari /);
@@ -1046,10 +1071,17 @@ function browserLayouts() {
       const width = win.innerWidth;
       check(width === Number(this.width), "viewport");
       check(el("summary").hidden === (width <= 1150), "summary");
-      for (const btn of doc.querySelectorAll("#rail button")) {
-        const rect = btn.getBoundingClientRect();
-        check(rect.width > 0 && rect.left >= 0 && rect.right <= width + 1 &&
-          rect.bottom <= win.innerHeight + 1, "rail " + btn.id);
+      for (const role of ["admin","operator","viewer"]) {
+        doc.body.dataset.role = role;
+        for (const btn of doc.querySelectorAll("#rail button")) {
+          const rect = btn.getBoundingClientRect();
+          if (role !== "admin" && btn.id === "menuChanges") {
+            check(rect.width === 0, "Changes visibility " + role);
+            continue;
+          }
+          check(rect.width > 0 && rect.left >= 0 && rect.right <= width + 1 &&
+            rect.bottom <= win.innerHeight + 1, role + " rail " + btn.id);
+        }
       }
       el("menuSetup").click();
       check(!/Tambah host|Audit perubahan/.test(el("destinations").textContent), "viewer");
