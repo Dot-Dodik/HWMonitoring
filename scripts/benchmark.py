@@ -72,6 +72,12 @@ def candidate_recovery(folder, env, sql):
                 FROM (SELECT to_jsonb(t)::text AS payload FROM public.{table} t) records""")
         return result
 
+    def sequence_state():
+        # Row checksums cannot detect a missing setval during restore.
+        return sql("""SELECT sequencename,start_value,increment_by,min_value,max_value,
+                       cycle,cache_size,coalesce(last_value::text,'unused')
+                       FROM pg_sequences WHERE schemaname='public' ORDER BY sequencename""")
+
     # This account exists only in the disposable cluster. Never log credentials.
     password = secrets.token_hex(32)
 
@@ -176,6 +182,9 @@ def candidate_recovery(folder, env, sql):
     if sql("SELECT count(*) FROM access_audit") == "0":
         raise RuntimeError("missing audit evidence before backup")
     original = manifest()
+    sequences = sequence_state()
+    if not sequences or 'rule_activation_seq|' not in sequences:
+        raise RuntimeError('missing source sequence metadata')
     backup = folder / "candidate.dump"
     sp.run(["pg_dump", "-Fc", "-f", backup], env=env, check=True)
     def checksum():
@@ -196,6 +205,9 @@ def candidate_recovery(folder, env, sql):
     try:
         if manifest() != original:
             raise RuntimeError("candidate restore differs from source")
+        if sequence_state() != sequences:
+            raise RuntimeError("restored sequence values or settings differ from source")
+        print(f"PASS restored PostgreSQL sequence state: {len(sequences.splitlines())} sequences")
         # Invalidate the snapshot's interactive sessions before starting the copy.
         if sql("SELECT count(*) FROM directory_sessions") == "0":
             raise RuntimeError("expected a pre-backup session")
@@ -246,7 +258,7 @@ def candidate_recovery(folder, env, sql):
             raise RuntimeError("restored queue, policy or schedule changed after isolated restart")
     finally:
         env["PGDATABASE"] = "postgres"
-    if manifest() != original:
+    if manifest() != original or sequence_state() != sequences:
         raise RuntimeError("original lab database changed during recovery")
     print(f"PASS candidate recovery: {len(original)} table checksums, sha256={fingerprint}, hwadmin login, cleared sessions, isolated marker, original preserved, queues unchanged, scheduled XLSX verified, "
           f"read_seconds={readiness['read']:.3f}, write_visible_seconds={readiness['write_visible']:.3f}, "

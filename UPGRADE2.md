@@ -62,6 +62,13 @@
 
 [CI 7243b34](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49904284317) lulus setelah pengulangan job Compose pada 17 Desember 2026. Uji riwayat aturan, pembatalan, konflik dua editor, pemulihan serta tampilan sumber aktif lulus di lab sintetis.
 
+### v19–20 · Gangguan worker dan urutan ID · 17 Desember 2026
+
+- [CI f4d87f1](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49996387776) lulus akses Cardbook melalui NOC dan konflik dua editor. Uji berikut dijalankan di proses lab tersendiri.
+- scripts/delivery_lab.py membuat satu notifikasi CRIT dengan tujuan fiktif. Simulator loopback menyimpan POST pertama tanpa mengirim konfirmasi. Hanya proses server sementara yang diluncurkan oleh lab ini yang dihentikan. Jalankan kembali binary pada database sementara yang sama dan tunggu masa klaim 30 detik berakhir secara alami.
+- Kriteria lulus berupa satu notifikasi, satu pekerjaan berstatus terkirim, dua POST dengan kunci dan isi identik, serta satu tindakan di simulator yang mengabaikan duplikat berdasarkan kunci. Penerima yang tidak menangani kunci tersebut masih bisa menggandakan tindakan. Pengujian satu insiden ini belum menguji gangguan pada 10.000 host atau gangguan penyimpanan.
+- scripts/benchmark.py membandingkan pg_sequences skema public sebelum backup dan segera setelah restore, sebelum proses salinan membuat ID baru. Nilai terakhir, nilai awal, batas, langkah, siklus dan ukuran cache harus cocok. Setelah uji salinan, keadaan sumber harus tetap. Perbandingan ini melengkapi pemeriksaan 20 tabel dan unduhan XLSX. Pemulihan VM Ubuntu/OMV dan uji kontinu 24 jam tetap terbuka.
+
 ### v20 · Pemulihan jadwal dan berkas Excel · 17 Desember 2026
 
 - [CI 8108ee3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49968551251/job/154020883694) lulus untuk 17 tabel dan tiga pengamatan dashboard mode smoke. Perluasan berikut menambahkan access_audit, contact_policy dan report_schedule. Jumlah tabel merupakan cakupan pembandingan, bukan jumlah seluruh tabel basis data.

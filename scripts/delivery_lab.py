@@ -63,6 +63,71 @@ def listening(kind, handler, calls):
             worker.join()
 
 
+def restart_lab():
+    """Interrupt only the temporary Rust process, after receipt but before HTTP confirmation."""
+    received, release = threading.Event(), threading.Event()
+    attempts, accepted = [], {}
+    lease = {}
+
+    class Receiver(Gateway):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            key = self.headers.get("Idempotency-Key")
+            accepted.setdefault(key, body)
+            attempts.append((key, body))
+            if len(attempts) == 1:
+                received.set()
+                # First POST is accepted but its response is lost on restart.
+                release.wait(10)
+                self.close_connection = True
+                return
+            self.send_response(204)
+            self.end_headers()
+
+    def exercise(port, token, admin, sql, server):
+        if not lease:
+            sql("""BEGIN;
+                INSERT INTO monitored_hosts(site,host) VALUES('restart','lab-node');
+                INSERT INTO host_cardbook(host_id,contacts)
+                  SELECT id,'{"pic":{"whatsapp":"000003"}}' FROM monitored_hosts WHERE site='restart';
+                INSERT INTO checks(site,host,service,value,state)
+                  VALUES('restart','lab-node','Memory',97,'CRIT');
+                COMMIT;""")
+            try:
+                if not received.wait(12):
+                    raise RuntimeError("no loopback contact received before restart")
+                server.kill()
+                server.wait(timeout=5)
+            finally:
+                release.set()
+            row = sql("""SELECT id,notification,attempts,due>now(),delivered IS NULL
+                         FROM contact_queue""").split("|")
+            assert row[2:] == ["1", "t", "t"], row
+            lease.update(job=row[0], notification=row[1])
+            return
+
+        # Leave the original 30 second lease untouched. Reuse the same database.
+        deadline = time.monotonic() + 45
+        while True:
+            row = sql("""SELECT id,notification,attempts,due IS NULL,delivered IS NOT NULL
+                         FROM contact_queue""").split("|")
+            if row == [lease["job"], lease["notification"], "2", "t", "t"]:
+                break
+            if server.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError(("contact did not recover", row))
+            time.sleep(.25)
+        assert len(attempts) == 2 and attempts[0] == attempts[1] and len(accepted) == 1
+        assert attempts[0][0] == "contact-" + lease["job"]
+        assert json.loads(attempts[0][1]) == {"phone":"000003", "message":"CRIT restart lab-node Memory"}
+        assert sql("SELECT count(*) FROM notifications") == "1"
+        print("PASS Rust restart after loopback receipt, one queue job, two POSTs, one deduplicated action")
+
+    with tempfile.TemporaryDirectory() as folder, \
+            listening(HTTPServer, Receiver, attempts) as http, \
+            listening(socketserver.TCPServer, Mailbox, []) as smtp:
+        run(Path(folder), exercise, starts=2, relay_ports=(http, smtp))
+
+
 def delivery_lab():
     calls, mail = {"/wa": [], "/tg": []}, []
 
@@ -128,6 +193,7 @@ def delivery_lab():
             listening(HTTPServer, Gateway, calls) as http, \
             listening(socketserver.TCPServer, Mailbox, mail) as smtp:
         run(Path(folder), exercise, relay_ports=(http, smtp))
+    restart_lab()
 
 
 if __name__ == "__main__":
