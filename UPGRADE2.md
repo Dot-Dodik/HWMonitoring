@@ -62,6 +62,15 @@
 
 [CI 7243b34](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49904284317) lulus setelah pengulangan job Compose pada 17 Desember 2026. Uji riwayat aturan, pembatalan, konflik dua editor, pemulihan serta tampilan sumber aktif lulus di lab sintetis.
 
+### v19–20 · Kegagalan tulis, respons hilang dan backup rusak · 17 Desember 2026
+
+[CI ed92474](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49997405166/job/154115246336) lulus untuk restart worker dan 10 sequence. Uji tambahan menjalankan binary release hanya pada loopback dengan PostgreSQL sementara.
+
+- scripts/benchmark.py menjalankan storage_lab pada cluster tersendiri. Trigger setelah INSERT sampel menghasilkan SQLSTATE 53100 tanpa memenuhi disk. Ingest dan replay harus memberi HTTP 503, menjaga ACK, status, waktu, jumlah event, antrean dan sampel. Handler db_err Rust mencatat kode SQLSTATE tanpa detail nilai. Setelah trigger dilepas, uji satu laporan langsung dan dua replay identik. Harus ada sembilan sampel unik termasuk tiga sampel histori tanpa status.
+- disconnect_lab menutup koneksi tanpa membaca respons setelah data terlihat di PostgreSQL. Kirim laporan lebih baru lalu replay laporan pertama dengan waktu asli. Pastikan enam sampel unik dan nilai CPU terbaru tetap 35. Skenario ini memeriksa ketidakpastian konfirmasi pada klien, belum mengukur putus jaringan berkepanjangan.
+- scripts/test-upgrade.py memanggil candidate_recovery. Potong salinan dump menjadi separuh dan pastikan verifikasi SHA-256 menolak. Uji kegagalan pg_restore secara terpisah di database kosong. Tidak boleh tersisa relasi public setelah transaksi gagal. Kemudian pulihkan arsip asli yang hash-nya cocok ke database salinan lain.
+- Bukti ini terbatas pada galat sintetis dan pemulihan PostgreSQL. Gangguan disk fisik, kapasitas 24 jam kontinu, pemulihan VM Ubuntu/OMV dan rollback image masih terbuka.
+
 ### v19–20 · Gangguan worker dan urutan ID · 17 Desember 2026
 
 - [CI f4d87f1](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49996387776) lulus akses Cardbook melalui NOC dan konflik dua editor. Uji berikut dijalankan di proses lab tersendiri.

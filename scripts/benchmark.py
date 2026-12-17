@@ -187,17 +187,45 @@ def candidate_recovery(folder, env, sql):
         raise RuntimeError('missing source sequence metadata')
     backup = folder / "candidate.dump"
     sp.run(["pg_dump", "-Fc", "-f", backup], env=env, check=True)
-    def checksum():
-        with backup.open("rb") as stream:
+    def checksum(path):
+        with path.open("rb") as stream:
             digest = hashlib.sha256()
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
             return digest.hexdigest()
 
-    fingerprint = checksum()
+    fingerprint = checksum(backup)
+
+    def verify_archive(path):
+        if checksum(path) != fingerprint:
+            raise ValueError("backup changed before restore")
+
+    # Use a truncated copy for a negative control. Never modify the source dump.
+    truncated = folder / "truncated.dump"
+    with backup.open("rb") as source, truncated.open("wb") as target:
+        target.write(source.read(backup.stat().st_size // 2))
+    try:
+        verify_archive(truncated)
+    except ValueError:
+        pass
+    else:
+        raise RuntimeError("corrupt archive passed checksum verification")
+
+    # Independently test pg_restore rollback in an empty, disposable database.
+    sql("CREATE DATABASE damaged_lab TEMPLATE template0")
+    failed = sp.run(["pg_restore", "--exit-on-error", "--single-transaction",
+                     "-d", "damaged_lab", truncated], env=env, stderr=sp.PIPE, timeout=60)
+    if failed.returncode != 1 or b"pg_restore: error:" not in failed.stderr:
+        raise RuntimeError("expected a controlled pg_restore failure on the truncated copy")
+    env["PGDATABASE"] = "damaged_lab"
+    try:
+        if sql("SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace") != "0":
+            raise RuntimeError("partial relations survived failed restore")
+    finally:
+        env["PGDATABASE"] = "postgres"
+    print("PASS truncated dump rejected by SHA-256 and isolated restore left no public relations")
     sql("CREATE DATABASE candidate_restore TEMPLATE template0")
-    if checksum() != fingerprint:
-        raise RuntimeError("backup changed before restore")
+    verify_archive(backup)
     restore_start = time.monotonic()
     sp.run(["pg_restore", "--exit-on-error", "--single-transaction",
             "-d", "candidate_restore", backup], env=env, check=True)
@@ -330,7 +358,7 @@ def launch(env, sql, exercise, local_agent_port=None, relay_ports=None):
     with sp.Popen([SERVER], env=dict(DATABASE_URL=url, ADMIN_TOKEN=admin, AGENT_TOKEN=agent,
                                      OPERATOR_TOKEN=operator, MAX_PENDING_PUSH=slots, PULL_TARGETS=targets,
                                      BIND_ADDR=f"{LOCAL}:{port}", POLL_ROLE="central", **relays),
-                  stdout=sp.DEVNULL, stderr=sp.DEVNULL) as server:
+                  stdout=sp.DEVNULL, stderr=sp.PIPE if exercise is storage_lab else sp.DEVNULL) as server:
         try:
             for _ in range(150):
                 if server.poll() is not None:
@@ -510,6 +538,84 @@ def mixed_load(port, agent, admin, sql, server):
             previous = count
 
 
+def stamped_push(port, agent, host, stamp, cpu, replay=False, expected=204):
+    payload = dict(site="fault", host=host, cpu=cpu, memory=33, disk=45)
+    headers = {"Authorization": "Bearer " + agent, "Content-Type": "application/json",
+               "x-hw-sample-ms": str(stamp)}
+    with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+        conn.request("POST", "/api/replay" if replay else "/api/ingest", json.dumps(payload), headers)
+        response = conn.getresponse()
+        body = response.read()
+        if response.status != expected or b"private-fixture" in body:
+            raise RuntimeError(f"unexpected lab response HTTP {response.status}")
+
+
+def live_state(sql):
+    return sql("""SELECT jsonb_build_array(
+        (SELECT jsonb_agg(to_jsonb(h) ORDER BY id) FROM monitored_hosts h),
+        (SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM checks c),
+        (SELECT count(*) FROM events), (SELECT count(*) FROM notifications),
+        (SELECT count(*) FROM contact_queue), (SELECT count(*) FROM webhook_queue))""")
+
+
+def storage_lab(port, agent, admin, sql, server):
+    """Inject disk_full at sample insertion only in a separate disposable cluster."""
+    import select
+    now = int(time.time() * 1000)
+    stamped_push(port, agent, "storage", now-10000, 20)
+    sql("UPDATE checks SET ack='fixture' WHERE service='CPU'")
+    before = live_state(sql)
+    sql("""CREATE FUNCTION reject_lab_sample() RETURNS trigger LANGUAGE plpgsql AS $
+           BEGIN
+             RAISE EXCEPTION USING ERRCODE='53100', MESSAGE='private-fixture';
+           END $;
+           CREATE TRIGGER lab_write_fault AFTER INSERT ON samples
+             FOR EACH ROW EXECUTE FUNCTION reject_lab_sample();""")
+    try:
+        stamped_push(port, agent, "storage", now, 99, expected=503)
+        assert live_state(sql) == before and sql("SELECT count(*) FROM samples") == "3"
+        stamped_push(port, agent, "storage", now-20000, 15, replay=True, expected=503)
+        assert live_state(sql) == before and sql("SELECT count(*) FROM samples") == "3"
+        assert select.select([server.stderr], [], [], 3)[0]
+        log = os.read(server.stderr.fileno(), 65536)
+        assert b"SQLSTATE 53100" in log and b"private-fixture" not in log
+    finally:
+        sql("DROP TRIGGER lab_write_fault ON samples; DROP FUNCTION reject_lab_sample()")
+    stamped_push(port, agent, "storage", now, 99)
+    assert sql("SELECT value FROM checks WHERE service='CPU'") == "99"
+    recovered = live_state(sql)
+    for _ in range(2):
+        stamped_push(port, agent, "storage", now-20000, 15, replay=True)
+    assert live_state(sql) == recovered
+    assert sql("""SELECT count(*),count(DISTINCT (check_id,sample_ms)),count(state)
+                  FROM samples""") == "9|9|6"
+    assert server.poll() is None
+    print("PASS simulated SQLSTATE 53100, redacted logs, atomic ingest and replay recovery")
+
+
+def disconnect_lab(port, agent, admin, sql, server):
+    """Discard the response after committing a synthetic report, then replay history."""
+    stamp = int(time.time()*1000)-5000
+    headers = {"Authorization": "Bearer " + agent, "Content-Type": "application/json",
+               "x-hw-sample-ms": str(stamp)}
+    body = dict(site="fault", host="disconnect", cpu=25, memory=33, disk=45)
+    with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+        conn.request("POST", "/api/ingest", json.dumps(body), headers)
+        deadline = time.monotonic()+10
+        while sql("SELECT count(*) FROM samples") != "3":
+            if time.monotonic() >= deadline:
+                raise RuntimeError("initial commit not visible")
+            time.sleep(.05)
+        # Close without reading any HTTP status. The synthetic client has no acknowledgement.
+    stamped_push(port, agent, "disconnect", stamp+1000, 35)
+    current = live_state(sql)
+    stamped_push(port, agent, "disconnect", stamp, 25, replay=True)
+    assert live_state(sql) == current
+    assert sql("SELECT count(*),count(DISTINCT (check_id,sample_ms)) FROM samples") == "6|6"
+    assert sql("SELECT value FROM checks WHERE service='CPU'") == "35"
+    print("PASS discarded HTTP response, replay deduplication and preservation of newer state")
+
+
 def operator_lab(port, agent, operator, sql, server, env):
     """Independent 1k fleet. The server and DB are both created by run() on loopback."""
     import math
@@ -659,6 +765,9 @@ def operator_lab(port, agent, operator, sql, server, env):
 
 
 if __name__ == "__main__":
+    for scenario in (storage_lab, disconnect_lab):
+        with tempfile.TemporaryDirectory() as directory:
+            run(Path(directory), scenario)
     with tempfile.TemporaryDirectory() as directory:
         run(Path(directory), operator_lab)
     with tempfile.TemporaryDirectory() as directory:

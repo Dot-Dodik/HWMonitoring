@@ -75,7 +75,9 @@ fn authorize(h: &HeaderMap, key: &str) -> Result<()> {
     }
 }
 fn db_err(e: tokio_postgres::Error) -> Code {
-    eprintln!("postgres: {e:?}");
+    // Database messages and constraint details may contain submitted values.
+    let state = e.code().map_or("unavailable", |code| code.code());
+    eprintln!("postgres: SQLSTATE {state}");
     Code::SERVICE_UNAVAILABLE
 }
 #[derive(Deserialize)]
