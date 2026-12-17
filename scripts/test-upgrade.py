@@ -335,7 +335,11 @@ def poll_window_check(sql):
 def workbook_sla_check(port, admin, sql):
     # Fixed, expired spans keep totals stable across two independent HTTP reads.
     from math import isclose
-    check = int(sql("SELECT min(id) FROM checks WHERE site='fixture'"))
+    # Bulk-action tests already scheduled and cancelled maintenance on the first check.
+    check = int(sql("""SELECT min(c.id) FROM checks c WHERE c.site='fixture'
+        AND c.downtime_revision=0
+        AND NOT EXISTS (SELECT 1 FROM service_maintenance m WHERE m.check_id=c.id)
+        AND NOT EXISTS (SELECT 1 FROM samples s WHERE s.check_id=c.id)"""))
     def get(suffix, status=200):
         with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
             conn.request("GET", f"/api/checks/{check}{suffix}",
