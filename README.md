@@ -1,4 +1,4 @@
-# HWMonitoring · RustMon 2.8.0
+# HWMonitoring · RustMon 2.9.0
 
 ## Ekspor Excel per layanan
 
@@ -733,7 +733,7 @@ host, token, sertifikat privat atau kunci bersama paket.
 ### Linux
 
 Di direktori unduhan jalankan `sha256sum -c *.deb.sha256`, kemudian
-`sudo apt install ./hwmonitoring-agent-2.8.0-linux-amd64.deb`.
+`sudo apt install ./hwmonitoring-agent-2.9.0-linux-amd64.deb`.
 Paket menempatkan biner di /usr/bin dan tidak menyalakan layanan otomatis.
 Siapkan /etc/hwmonitoring/agent.env secara privat sesuai bagian agen Linux.
 Jika pernah memasang unit secara manual, periksa lokasi executable di unit
