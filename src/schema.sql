@@ -148,17 +148,103 @@ CREATE TABLE IF NOT EXISTS contact_queue(
  attempts integer NOT NULL DEFAULT 0, due timestamptz DEFAULT now(), delivered timestamptz,
  UNIQUE(notification,channel,person));
 CREATE INDEX IF NOT EXISTS contact_due ON contact_queue(channel,due,id) WHERE due IS NOT NULL;
-CREATE OR REPLACE FUNCTION queue_contacts() RETURNS trigger LANGUAGE plpgsql AS $$
+
+-- v2.4. Empty policies retain immediate delivery for all roles.
+CREATE TABLE IF NOT EXISTS contact_policy(
+ person text PRIMARY KEY CHECK(person IN ('pic','it_ops','supervisor')),
+ zone text NOT NULL DEFAULT 'WIB' CHECK(zone IN ('WIB','WITA','WIT')),
+ daily_at time CHECK(daily_at < time '24:00'),
+ weekdays boolean NOT NULL DEFAULT false CHECK(NOT weekdays OR daily_at IS NOT NULL),
+ delay_minutes integer NOT NULL DEFAULT 0 CHECK(delay_minutes BETWEEN 0 AND 10080),
+ cooldown_minutes integer NOT NULL DEFAULT 0 CHECK(cooldown_minutes BETWEEN 0 AND 1440),
+ CHECK(cooldown_minutes=0 OR (daily_at IS NULL AND delay_minutes=0)));
+
+CREATE OR REPLACE FUNCTION contact_slot(ready timestamptz, zone_name text, send_at time, workdays boolean)
+RETURNS timestamptz LANGUAGE plpgsql STABLE AS $$
+DECLARE
+ tz text := CASE zone_name WHEN 'WIT' THEN 'Asia/Jayapura'
+             WHEN 'WITA' THEN 'Asia/Makassar' ELSE 'Asia/Jakarta' END;
+ slot timestamp;
 BEGIN
- INSERT INTO contact_queue(notification,host_id,revision,channel,person)
- SELECT NEW.id,b.host_id,b.revision,k,min(p.key)
- FROM checks c JOIN monitored_hosts h USING(site,host)
+ IF send_at IS NULL THEN RETURN ready; END IF;
+ slot := (ready AT TIME ZONE tz)::date + send_at;
+ IF slot < (ready AT TIME ZONE tz) THEN slot := slot + interval '1 day'; END IF;
+ WHILE workdays AND extract(isodow FROM slot)>5 LOOP
+   slot := slot + interval '1 day';
+ END LOOP;
+ RETURN slot AT TIME ZONE tz;
+END $$;
+
+ALTER TABLE contact_queue ADD COLUMN IF NOT EXISTS digest_at timestamptz;
+ALTER TABLE contact_queue ADD COLUMN IF NOT EXISTS escalation boolean NOT NULL DEFAULT false;
+ALTER TABLE contact_queue ADD COLUMN IF NOT EXISTS items jsonb;
+CREATE UNIQUE INDEX IF NOT EXISTS contact_digest
+ ON contact_queue(host_id,revision,channel,person,digest_at,escalation)
+ WHERE digest_at IS NOT NULL AND attempts=0;
+CREATE INDEX IF NOT EXISTS notification_check_id ON notifications(check_id,id DESC);
+
+CREATE OR REPLACE FUNCTION queue_contacts() RETURNS trigger LANGUAGE plpgsql SET jit=off AS $$
+DECLARE
+ book host_cardbook%ROWTYPE;
+ channels_enabled text[];
+BEGIN
+ SELECT enabled INTO channels_enabled FROM delivery_channels WHERE singleton;
+ IF coalesce(cardinality(channels_enabled),0)=0 THEN RETURN NEW; END IF;
+ SELECT b.* INTO book FROM checks c JOIN monitored_hosts h USING(site,host)
  JOIN host_cardbook b ON b.host_id=h.id
- CROSS JOIN delivery_channels d CROSS JOIN LATERAL unnest(d.enabled) AS channels(k)
- CROSS JOIN LATERAL jsonb_each(b.contacts) p
- WHERE c.id=NEW.check_id AND h.status='enabled' AND p.value->>k <> ''
- GROUP BY b.host_id,b.revision,k,CASE WHEN k='whatsapp' THEN ltrim(p.value->>k,'+') ELSE p.value->>k END;
+ WHERE c.id=NEW.check_id AND h.status='enabled';
+ IF NOT FOUND OR book.contacts='{}'::jsonb THEN RETURN NEW; END IF;
+
+ -- Choose the earliest eligible role when several roles share a destination.
+ WITH targets AS (
+   SELECT book.host_id AS host_id,book.revision AS revision,k,p.key AS person,
+     CASE WHEN k='whatsapp' THEN ltrim(p.value->>k,'+') ELSE p.value->>k END AS dest,
+     coalesce(r.delay_minutes,0)>0 AS delayed, r.daily_at IS NOT NULL AS daily,
+     contact_slot(NEW.ts+make_interval(mins=>coalesce(r.delay_minutes,0)),
+                  r.zone,r.daily_at,r.weekdays) AS slot,
+     coalesce(r.cooldown_minutes,0) AS cooldown
+   FROM unnest(channels_enabled) AS channels(k)
+   CROSS JOIN jsonb_each(book.contacts) p
+   LEFT JOIN contact_policy r ON r.person=p.key
+   WHERE p.value->>k <> ''
+     AND (NEW.state<>'OK' OR coalesce(r.delay_minutes,0)=0)
+ ), chosen AS (
+   SELECT DISTINCT ON (k,dest) * FROM targets ORDER BY k,dest,slot,delayed,person
+ )
+ INSERT INTO contact_queue(notification,host_id,revision,channel,person,due,digest_at,escalation,items)
+ SELECT NEW.id,t.host_id,t.revision,t.k,t.person,t.slot,CASE WHEN daily THEN slot END,delayed,
+        CASE WHEN daily THEN jsonb_build_object(NEW.check_id::text,NEW.id) END
+ FROM chosen t
+ WHERE t.cooldown=0 OR NEW.state='OK' OR NOT EXISTS (
+   SELECT 1 FROM notifications n JOIN contact_queue q ON q.notification=n.id
+   WHERE n.check_id=NEW.check_id AND n.state=NEW.state AND n.ts>NEW.ts-make_interval(mins=>t.cooldown)
+     AND q.host_id=t.host_id AND q.revision=t.revision AND q.channel=t.k AND q.person=t.person
+     AND (q.due IS NOT NULL OR q.delivered IS NOT NULL))
+ ON CONFLICT(host_id,revision,channel,person,digest_at,escalation)
+ WHERE digest_at IS NOT NULL AND attempts=0
+ DO UPDATE SET items=contact_queue.items || excluded.items;
  RETURN NEW;
 END $$;
 DROP TRIGGER IF EXISTS notify_contacts ON notifications;
 CREATE TRIGGER notify_contacts AFTER INSERT ON notifications FOR EACH ROW EXECUTE FUNCTION queue_contacts();
+
+-- Each digest retains only the last transition per check. Recheck delayed incidents
+-- on every lease, including a retry after a server restart.
+CREATE OR REPLACE FUNCTION contact_message(job contact_queue) RETURNS text LANGUAGE sql STABLE AS $$
+ WITH lines AS (
+   SELECT c.id,concat_ws(' ',n.state,c.site,c.host,c.service) AS line
+   FROM jsonb_each_text(coalesce(job.items,jsonb_build_object('single',job.notification))) item
+   JOIN notifications n ON n.id=item.value::bigint JOIN checks c ON c.id=n.check_id
+   WHERE NOT job.escalation OR
+     (c.decision='active' AND c.ack='' AND c.state=n.state AND c.state<>'OK'
+      AND NOT EXISTS (SELECT 1 FROM notifications newer WHERE newer.check_id=c.id AND newer.id>n.id))
+ ), ranked AS (
+   SELECT line,row_number() OVER (ORDER BY id) AS pos FROM lines
+ )
+ SELECT CASE WHEN count(*)=0 THEN NULL
+   WHEN job.digest_at IS NULL THEN max(line)
+   ELSE 'Ringkasan (' || count(*) || '): ' ||
+     string_agg(left(line,300), ' | ' ORDER BY pos) FILTER (WHERE pos<=12) ||
+     CASE WHEN count(*)>12 THEN ' | +' || (count(*)-12) || ' lainnya' ELSE '' END END
+ FROM ranked
+$$;

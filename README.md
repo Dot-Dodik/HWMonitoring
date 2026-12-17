@@ -1,4 +1,4 @@
-# HWMonitoring · RustMon 2.3.0
+# HWMonitoring · RustMon 2.4.0
 
 ## Cardbook
 
@@ -6,7 +6,7 @@ Buka Hosts → detail host → Cardbook. Operator dan Admin dapat membaca
 kontak PIC, IT Ops dan atasan. Hanya Admin dapat mengganti profil.
 Nomor WhatsApp memakai kode negara. Kanal baru nonaktif secara default.
 Adaptasi notifier Dot-Dodik/AddOn-cmk-Rust (MIT, bff7573). Untuk setiap
-transisi baru pada host aktif, semua peran menerima pesan sesuai kontak.
+transisi baru pada host aktif, secara bawaan semua peran menerima pesan sesuai kontak.
 Gunakan konfigurasi yang sama pada semua replika. Simpan URL di luar Git.
 
 - WHATSAPP_URL menerima POST HTTPS JSON phone dan message.
@@ -25,6 +25,37 @@ Model peran mengadaptasi HostContactProfile dari Dot-Dodik/AddOn-cmk-Rust
 GET dan POST /api/hosts/{id}/contacts menggunakan revision dan contacts.
 POST mengganti seluruh profil. Muat ulang bila terjadi konflik revisi (409).
 Lindungi koneksi dan cadangan PostgreSQL karena kontak berisi data pribadi.
+
+### Jadwal dan eskalasi Cardbook
+
+Migrasi 16 membuat tabel PostgreSQL `contact_policy` kosong. Administrator
+basis data dapat menetapkan kebijakan global per peran untuk transisi baru.
+Contoh berikut mengirim ringkasan PIC tiap hari kerja pukul 08.00 WIB,
+memberi jeda 10 menit untuk alarm berulang IT Ops dan menghubungi atasan
+setelah 30 menit bila masalah masih aktif.
+
+```sql
+INSERT INTO contact_policy(person,zone,daily_at,weekdays,delay_minutes,cooldown_minutes)
+VALUES ('pic','WIB','08:00',true,0,0),
+       ('it_ops','WITA',NULL,false,0,10),
+       ('supervisor','WIT',NULL,false,30,0)
+ON CONFLICT(person) DO UPDATE SET zone=excluded.zone,daily_at=excluded.daily_at,
+ weekdays=excluded.weekdays,delay_minutes=excluded.delay_minutes,
+ cooldown_minutes=excluded.cooldown_minutes;
+```
+
+- Zona WIB, WITA dan WIT mengikuti Jakarta, Makassar dan Jayapura.
+  Ringkasan per host dan tujuan memuat transisi terakhir tiap layanan
+  dalam periode itu, maksimal 12 baris dan jumlah sisanya. Tanpa perubahan
+  tidak ada pesan. Jadwal yang terlewat dikirim saat pekerja aktif kembali.
+- Jeda eskalasi 1–10080 menit dihitung sejak transisi. Jika ada jam harian,
+  pilih jadwal pertama setelah jeda. Pemulihan, ACK, perubahan status baru
+  atau layanan nonaktif membatalkan eskalasi lama saat diklaim.
+- Cooldown 1–1440 menit hanya untuk pengiriman langsung. Berlaku per
+  layanan, status, revisi kontak, peran dan kanal. Pemulihan selalu lolos.
+  Jika tujuan dipakai beberapa peran, jadwal paling awal mendapat prioritas.
+- Hapus baris kebijakan peran untuk kembali ke pengiriman langsung.
+  Pekerjaan yang sudah masuk antrean tetap memakai jadwal sebelumnya.
 
 ## NOC Command Center
 
@@ -640,7 +671,7 @@ host, token, sertifikat privat atau kunci bersama paket.
 ### Linux
 
 Di direktori unduhan jalankan `sha256sum -c *.deb.sha256`, kemudian
-`sudo apt install ./hwmonitoring-agent-2.3.0-linux-amd64.deb`.
+`sudo apt install ./hwmonitoring-agent-2.4.0-linux-amd64.deb`.
 Paket menempatkan biner di /usr/bin dan tidak menyalakan layanan otomatis.
 Siapkan /etc/hwmonitoring/agent.env secara privat sesuai bagian agen Linux.
 Jika pernah memasang unit secara manual, periksa lokasi executable di unit
