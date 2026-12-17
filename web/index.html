@@ -953,7 +953,7 @@
           '<p class="row"><select id="xlsxDays" aria-label="Rentang ekspor">' +
           '<option value="1">24 jam</option><option value="30">30 hari</option>' +
           '<option value="365">365 hari</option><option value="1825">1.825 hari</option>' +
-          '</select><button class="green" id="xlsx">Unduh XLSX</button></p>' +
+          '</select><button class="green" id="xlsx">Unduh XLSX</button><button id="scheduled">Hasil terjadwal</button></p>' +
           ruleForm(c) +
           (c.state === "OK"
             ? ""
@@ -976,11 +976,11 @@
             )
             .join("");
         $("modal").showModal();
-        $("xlsx").onclick = async e => {
+        $("xlsx").onclick = $("scheduled").onclick = async e => {
           const button = e.currentTarget, days = $("xlsxDays").value;
           button.disabled = true;
           try {
-            const blob = await api(path + "/xlsx?days=" + days, null, true);
+            const blob = await api(path + "/" + button.id + "?days=" + days, null, true);
             const link = document.createElement("a");
             link.href = URL.createObjectURL(blob);
             link.download = "rustmon-" + id + "-" + days + "d.xlsx";
@@ -988,7 +988,7 @@
             setTimeout(() => URL.revokeObjectURL(link.href), 30000);
           } catch (err) {
             if (button.isConnected) $("err").textContent =
-              err.message === "API error 404" ? "Tidak ada data untuk rentang ini." : err.message;
+              err.message === "API error 404" ? "Belum ada hasil untuk rentang ini." : err.message;
           } finally { button.disabled = false; }
         };
         async function updateRule(reset) {

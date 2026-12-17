@@ -66,11 +66,13 @@ def api(path, report=None):
         with_connection.close()
 
 
-def verify_xlsx(check):
-    for days, expected in [(1, 200), (30, 200), (365, 200), (1825, 200), (0, 400)]:
+def verify_xlsx(check, scheduled=False):
+    path = "scheduled" if scheduled else "xlsx"
+    cases = [(1, 200), (30, 200), (365, 200), (1825, 200), (0, 400)]
+    for days, expected in ([(1, 200), (30, 404)] if scheduled else cases):
         conn = HTTPConnection("127.0.0.1", 18085, timeout=4)
         try:
-            conn.request("GET", f"/api/checks/{check}/xlsx?days={days}",
+            conn.request("GET", f"/api/checks/{check}/{path}?days={days}",
                          headers={"Authorization": "Bearer " + env["ADMIN_TOKEN"]})
             res = conn.getresponse()
             assert res.status == expected, res.status
@@ -145,7 +147,15 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Receiver
                         assert api("delivery") == dict(channel="lab", sent=2, pending=0, failed=0)
                         sql(Path(__file__).with_name("test-policy.sql").read_text())
                         sql(Path(__file__).with_name("test-retention.sql").read_text())
-                        verify_xlsx(sql("SELECT min(id) FROM checks WHERE host='sample'"))
+                        check = sql("SELECT min(id) FROM checks WHERE host='sample'")
+                        verify_xlsx(check)
+                        sql(f"INSERT INTO report_schedule(check_id,days,daily_at) VALUES({int(check)},1,'08:00')")
+                        sql("UPDATE report_schedule SET due=now()")
+                        wait(lambda: sql("SELECT count(workbook) FROM report_schedule") == "1")
+                        verify_xlsx(check, scheduled=True)
+                        assert sql("SELECT due>now() AND failures=0 FROM report_schedule") == "t"
+                        sql("UPDATE report_schedule SET days=30")
+                        assert sql("SELECT count(workbook) FROM report_schedule") == "0"
                 finally:
                     proc.terminate()
         assert len(received) == 3 and received[0] == received[1]

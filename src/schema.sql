@@ -306,3 +306,31 @@ BEGIN
      AND bucket<=now()-interval '5 years'-interval '1 day'
    ORDER BY bucket LIMIT 25000 FOR UPDATE SKIP LOCKED);
 END $$;
+
+-- v2.7. Keep one downloadable workbook per schedule. No automatic recipients.
+CREATE TABLE IF NOT EXISTS report_schedule(
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ check_id bigint NOT NULL REFERENCES checks ON DELETE CASCADE,
+ days integer NOT NULL CHECK(days IN (1,30,365,1825)),
+ zone text NOT NULL DEFAULT 'WIB' CHECK(zone IN ('WIB','WITA','WIT')),
+ daily_at time NOT NULL CHECK(daily_at<time '24:00'),
+ weekdays boolean NOT NULL DEFAULT false,
+ due timestamptz NOT NULL,
+ generation bigint NOT NULL DEFAULT 0,
+ failures integer NOT NULL DEFAULT 0,
+ generated_at timestamptz,
+ workbook bytea,
+ UNIQUE(check_id,days));
+CREATE INDEX IF NOT EXISTS report_due ON report_schedule(due,id);
+CREATE OR REPLACE FUNCTION reset_report() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ NEW.due := contact_slot(now(),NEW.zone,NEW.daily_at,NEW.weekdays);
+ NEW.generation := coalesce(OLD.generation,0)+1;
+ NEW.failures := 0;
+ NEW.generated_at := NULL;
+ NEW.workbook := NULL;
+ RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS reset_schedule ON report_schedule;
+CREATE TRIGGER reset_schedule BEFORE INSERT OR UPDATE OF check_id,days,zone,daily_at,weekdays
+ ON report_schedule FOR EACH ROW EXECUTE FUNCTION reset_report();

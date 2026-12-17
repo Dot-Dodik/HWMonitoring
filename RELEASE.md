@@ -1,10 +1,13 @@
-# HWMonitoring 2.6.0
+# HWMonitoring 2.7.0
+
+Migrasi 18 menambahkan jadwal XLSX harian dan hasil terbaru per layanan
+dan rentang, dengan penyimpanan PostgreSQL dan unduhan terautentikasi.
+Tahap berikutnya v2.8.0 mencakup optimasi dan pengujian HA.
 
 Migrasi 17 mengganti penghapusan sampel mentah dengan agregasi bertingkat.
 Uji pemindahan, penggabungan batch dan kedaluwarsa ada di scripts/test-retention.sql.
 Versi 2.6.0 menambahkan ekspor XLSX bergrafik per layanan melalui API
-dan dashboard. Tidak ada perubahan skema setelah migrasi 17.
-Tahap berikutnya v2.7.0 mencakup laporan terjadwal.
+dan dashboard.
 
 Migrasi 16 menambahkan contact_policy, jadwal WIB/WITA/WIT, eskalasi,
 cooldown dan ringkasan per host. Pengaturan awal mempertahankan perilaku
@@ -41,8 +44,8 @@ Tidak perlu instalasi Checkmk, Livestatus atau RRDTool.
 
 ## Kompatibilitas
 
-Versi `2.6.0` mempertahankan
-format agen JSON v1 dan v2, nama volume Compose, skema migrasi revisi 17,
+Versi `2.7.0` mempertahankan
+format agen JSON v1 dan v2, nama volume Compose, skema migrasi revisi 18,
 serta paket Linux, Windows dan Android dari seri 1.x.
 
 ## Gerbang rilis
@@ -51,7 +54,7 @@ serta paket Linux, Windows dan Android dari seri 1.x.
   LDAP, webhook, upgrade sintetis dan benchmark 10.000 host harus lulus.
 - `scripts/test-upgrade.py` harus berhasil dua kali untuk basis v1.0.0 dan
   v1.8.0 tanpa kehilangan histori, ACK, aturan atau alias host.
-- `scripts/release-check.py 2.6.0` harus memastikan seluruh identitas
+- `scripts/release-check.py 2.7.0` harus memastikan seluruh identitas
   versi sama, container tetap berjalan sebagai UID 10001 dan repositori
   tidak melacak materi kunci atau signing.
 - APK rilis CI biasa tetap tanpa tanda tangan. Workflow `Android signed release`
