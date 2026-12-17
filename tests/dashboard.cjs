@@ -365,6 +365,16 @@ async function test() {
   assert.match(w.slaTimeline({timeline:[span],timeline_truncated:true},"UTC"),/Hanya 256 interval/);
   assert.equal(w.slaTimeline({timeline:[{...span,state:"<img>"}]},"UTC"),"");
   console.log("PASS chronological SLA strip and keyboard drilldown");
+  const zones = [...$("officeHours").querySelectorAll("tbody tr")];
+  assert.deepEqual(zones.map(r=>r.cells[0].textContent),["WIB","WITA","WIT"]);
+  assert.ok(zones.every(r=>r.cells.length===9 && !r.textContent.includes("NaN")));
+  const emptyPeriod = {window_seconds:0,up_seconds:0,down_seconds:0,unknown_state_seconds:0,
+    gap_seconds:0,maintenance_seconds:0,measured_seconds:0,availability_pct:null};
+  const example = w.slaReport({...emptyPeriod,end:0,coverage_pct:0,office_hours:{
+    WIB:emptyPeriod,WITA:{...emptyPeriod,window_seconds:30,gap_seconds:30},
+    WIT:{...emptyPeriod,window_seconds:30,up_seconds:30,measured_seconds:30,availability_pct:100}}});
+  assert.match(example,/Di luar jadwal.*Belum ada data.*100\.000%/s);
+  console.log("PASS service calendars distinguish off-hours, uncovered and measured time");
   console.log("PASS DOM hourly SLA table");
   assert.match(w.slaReport({availability_pct:null, coverage_pct:0, unknown_seconds:86400,
     up_seconds:0, down_seconds:0, end:0}), /Belum ada data/);

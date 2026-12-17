@@ -2037,7 +2037,21 @@
         <p>Di luar maintenance · ${pct(s.outside_availability_pct)} · Terukur ${seconds(s.outside_measured_seconds)}</p>
         <small>SLA utama tetap mencakup maintenance. Pembanding mengecualikan waktu terukur selama maintenance.</small></div>` : ""}
         <small>OK dan WARN dihitung tersedia, CRIT sebagai gangguan. Ketersediaan = waktu tersedia dibagi waktu terukur.
-        UNKNOWN dan jeda tidak dihitung. Setiap sampel berlaku hingga laporan berikutnya atau maksimal 180 detik.</small>${hourly}${slaTimeline(s,zone)}</section>`;
+        UNKNOWN dan jeda tidak dihitung. Setiap sampel berlaku hingga laporan berikutnya atau maksimal 180 detik.</small>${hourly}
+        ${s.office_hours ? `<details id="officeHours"><summary>Jam layanan · Senin–Jumat 08.00–17.00</summary>
+        <p>Contoh jadwal dalam 24 jam terakhir. Hari libur nasional tetap dihitung. Maintenance termasuk dalam SLA.
+        Penyebut hanya waktu terukur pada jam layanan masing-masing zona.</p>
+        <div class="scroll" tabindex="0" role="region" aria-label="Jam layanan menurut zona"><table>
+        <thead><tr><th>Zona</th><th>Jendela</th><th>Tersedia</th><th>Gangguan</th><th>UNKNOWN</th>
+        <th>Jeda data</th><th>Maintenance</th><th>Terukur</th><th>SLA</th></tr></thead>
+        <tbody>${["WIB","WITA","WIT"].map(code => {
+          const p = s.office_hours[code];
+          return '<tr><th scope="row">'+code+'</th>'+[p.window_seconds,p.up_seconds,p.down_seconds,
+            p.unknown_state_seconds,p.gap_seconds,p.maintenance_seconds,p.measured_seconds]
+            .map(v=>'<td>'+seconds(v)+'</td>').join("")+'<td>'+
+            (p.window_seconds ? pct(p.availability_pct) : "Di luar jadwal")+'</td></tr>';
+        }).join("")}</tbody></table></div></details>` : ""}
+        ${slaTimeline(s,zone)}</section>`;
     }
     // Sub-day options carry seconds. Whole-day values preserve old links and saved choices.
     const reportWindows = [

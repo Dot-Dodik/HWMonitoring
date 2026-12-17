@@ -17,6 +17,13 @@
 | v19 parsial | Verifikator menolak metrik tidak valid dan hasil akhir yang mendahului putaran terakhir. Persentil 95 dari p95 tiap putaran berbeda dari persentil semua permintaan. | Fixture sintetis hanya menguji parser. Perlu beban campuran bertahap, gangguan dan bukti 24 jam kontinu. |
 | v20 parsial | Lab membandingkan SHA-256 sebelum restore serta isi 20 tabel termasuk observasi host, notifikasi dan sesi sebelum mencabut sesi salinan. | Perlu VM Ubuntu dan OMV, pemulihan konfigurasi, antrean dan rollback image. |
 
+### v16 · Pembanding jam layanan · 17 Desember 2026
+
+- [CI 1fa3a0a](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49972579376/job/154034175742) lulus untuk daftar Accept All dan menu Changes. Acuan waktu layanan mengikuti konsep [service periods di Checkmk](https://docs.checkmk.com/latest/en/availability.html). HWMonitoring menyediakan tiga contoh tetap dalam tabel detail layanan. Konfigurasi kalender per objek dan perbandingan visual Ultimate masih terbuka.
+- Buka Jam layanan di bawah riwayat per jam. WIB memakai Asia/Jakarta, WITA Asia/Makassar dan WIT Asia/Jayapura. Setiap baris memotong jendela 24 jam terhadap Senin–Jumat pukul 08.00 inklusif sampai 17.00 eksklusif. Jadwal contoh ini tetap memasukkan hari libur nasional. SLA utama dan jadwal pengiriman tidak berubah.
+- GET detail memuat sla.office_hours. Di XLSX satu hari per layanan, periksa Ringkasan SLA A21–I23. Jendela sama dengan tersedia, gangguan, UNKNOWN dan jeda jika dijumlahkan. Maintenance dapat bertumpang tindih dan tidak ditambahkan ke jumlah itu. Persentase memakai OK dan WARN dibagi OK, WARN dan CRIT. Nol penyebut menghasilkan sel kosong. UI membedakan di luar jadwal dari belum ada data.
+- tests/dashboard.cjs menguji tiga kondisi tersebut. scripts/test-upgrade.py menggunakan jam tetap untuk batas Senin, Minggu kosong, jendela lintas dua tanggal dan maintenance sebagian. Permintaan API dan unduhan memakai waktu akhir masing-masing, sehingga uji lintas respons memberi toleransi lima detik untuk durasi.
+
 ### v16 · Urutan status layanan · 17 Desember 2026
 
 - Acuan [Availability §2.2](https://docs.checkmk.com/latest/en/availability.html) dan [gambar timeline](https://docs.checkmk.com/latest/images/avail_timeline.png). Pola yang dibandingkan berupa pita waktu horizontal, warna status dan tabel interval. Di HWMonitoring buka detail satu layanan, pilih segmen untuk membuka tabel, lalu arahkan kursor atau tekan Tab untuk menyorot baris terkait. Buka rincian langsung untuk interval yang terlalu pendek untuk diklik.

@@ -32,6 +32,29 @@ WITH timeline AS (
    SELECT started,lag(stopped,1,now()-interval '24 hours') OVER (ORDER BY started) AS prev_stop
    FROM (SELECT started,stopped FROM runs UNION ALL SELECT now(),now()) r
  ) gaps WHERE started > prev_stop
+), zones(code,tz) AS (
+ VALUES ('WIB','Asia/Jakarta'),('WITA','Asia/Makassar'),('WIT','Asia/Jayapura')
+), service_windows AS (
+ -- Intersect both local dates with the rolling 24h window, independent of DB timezone.
+ SELECT code,greatest((day + time '08:00') AT TIME ZONE tz,now()-interval '24 hours') AS opened,
+        least((day + time '17:00') AT TIME ZONE tz,now()) AS closed
+ FROM (SELECT code,tz,(now() AT TIME ZONE tz)::date - n AS day
+       FROM zones CROSS JOIN generate_series(0,1) AS d(n)) dates
+ WHERE extract(isodow FROM day)<=5
+), service_time AS (
+ SELECT code,state,extract(epoch FROM least(stopped,closed)-greatest(started,opened)) AS seconds
+ FROM service_windows JOIN (
+   SELECT state,started,stopped FROM intervals
+   UNION ALL SELECT 'MAINT',started,stopped FROM maintenance
+ ) periods ON started<closed AND stopped>opened
+ WHERE closed>opened
+), service_totals AS (
+ SELECT code,coalesce(sum(seconds) FILTER (WHERE state IN ('OK','WARN')),0) AS up,
+        coalesce(sum(seconds) FILTER (WHERE state='CRIT'),0) AS down,
+        coalesce(sum(seconds) FILTER (WHERE state='UNKNOWN'),0) AS unknown_state,
+        coalesce(sum(seconds) FILTER (WHERE state='GAP'),0) AS gap,
+        coalesce(sum(seconds) FILTER (WHERE state='MAINT'),0) AS maint
+ FROM zones LEFT JOIN service_time USING(code) GROUP BY code
 ), recent AS (
  -- Retain the newest intervals without changing the full-window totals.
  SELECT * FROM intervals ORDER BY started DESC LIMIT 256
@@ -78,6 +101,11 @@ WITH timeline AS (
 SELECT jsonb_build_object(
  'check', c,
  'sla', jsonb_build_object(
+   'office_hours', (SELECT jsonb_object_agg(code,jsonb_build_object(
+     'window_seconds',up+down+unknown_state+gap,'up_seconds',up,'down_seconds',down,
+     'unknown_state_seconds',unknown_state,'gap_seconds',gap,'maintenance_seconds',maint,
+     'measured_seconds',up+down,'availability_pct',up*100/nullif(up+down,0)))
+     FROM service_totals),
    'timeline', (SELECT jsonb_agg(jsonb_build_object(
       'state',state,'start',started,'end',stopped,
       'seconds',extract(epoch FROM stopped-started)) ORDER BY started) FROM recent),

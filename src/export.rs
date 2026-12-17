@@ -117,7 +117,7 @@ fn summary_sheet(detail: &Value) -> Worksheet {
     let label = |name: &str| StyledText(name.into(), 1);
     let end = sla["end"].as_str().unwrap_or_default();
     let field = |key: &str| Text(check[key].as_str().unwrap_or_default().into());
-    Worksheet {
+    let mut sheet = Worksheet {
         name: "Ringkasan SLA".into(),
         rows: vec![
             vec![label("Site"), field("site")],
@@ -148,8 +148,35 @@ fn summary_sheet(detail: &Value) -> Worksheet {
                 number("outside_availability_pct"),
             ],
             vec![label("SLA utama tetap mencakup maintenance")],
+            vec![
+                label("Sen–Jum 08:00–17:00"),
+                label("Jendela (dtk)"),
+                label("Tersedia (dtk)"),
+                label("Gangguan (dtk)"),
+                label("UNKNOWN (dtk)"),
+                label("Jeda (dtk)"),
+                label("Maintenance (dtk)"),
+                label("Terukur (dtk)"),
+                label("Ketersediaan (%)"),
+            ],
         ],
+    };
+    for zone in ["WIB", "WITA", "WIT"] {
+        let period = &sla["office_hours"][zone];
+        let value = |key: &str| period[key].as_f64().map_or(Empty, Num);
+        sheet.rows.push(vec![
+            label(zone),
+            value("window_seconds"),
+            value("up_seconds"),
+            value("down_seconds"),
+            value("unknown_state_seconds"),
+            value("gap_seconds"),
+            value("maintenance_seconds"),
+            value("measured_seconds"),
+            value("availability_pct"),
+        ]);
     }
+    sheet
 }
 
 fn hourly_sheet(detail: &Value) -> Worksheet {

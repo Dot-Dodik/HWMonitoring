@@ -383,6 +383,17 @@ def workbook_sla_check(port, admin, sql):
                         if c.find("{*}v") is not None and c.get("t") != "s"}
             summary = numbers("Ringkasan SLA")
             hours = numbers("SLA 24 jam")
+            for i, code in enumerate(("WIB", "WITA", "WIT"), 21):
+                period = sla["office_hours"][code]
+                for col, field in zip("BCDEFGH", ("window_seconds", "up_seconds", "down_seconds",
+                                                 "unknown_state_seconds", "gap_seconds",
+                                                 "maintenance_seconds", "measured_seconds")):
+                    # The API and XLSX windows end at different instants.
+                    assert isclose(summary[f"{col}{i}"], period[field], abs_tol=5)
+                assert (f"I{i}" in summary) == (summary[f"H{i}"] > 0)
+                if summary[f"H{i}"] > 0:
+                    assert isclose(summary[f"I{i}"], 100 * summary[f"C{i}"] / summary[f"H{i}"])
+                assert isclose(sum(summary[f"{col}{i}"] for col in "CDEF"), summary[f"B{i}"])
             assert summary["B5"] == 86400
             for col, row, field in [("B", 6, "up_seconds"), ("C", 7, "down_seconds"),
                                     ("G", 8, "unknown_state_seconds"), ("H", 9, "gap_seconds"),
@@ -475,6 +486,35 @@ def hourly_check(sql):
         assert all(a["end"] == b["start"] for a, b in zip(spans, spans[1:]))
         assert sum(i["seconds"] for i in spans) == (256 if report is busy else 86400)
     print("PASS chronological SLA intervals, gaps, merged states and bounded history")
+    def calendar_at(clock):
+        fixed = query.replace("now()", f"timestamptz '{clock}'")
+        rows = sql(f"""BEGIN;
+            SET LOCAL TIME ZONE 'America/New_York';
+            CREATE TEMP TABLE samples (LIKE public.samples INCLUDING DEFAULTS) ON COMMIT DROP;
+            CREATE TEMP TABLE service_maintenance(check_id bigint, starts timestamptz, ends timestamptz);
+            INSERT INTO samples(check_id,ts,value,state) VALUES
+              ({check},'2026-12-21 00:59:30+00',1,'WARN'),
+              ({check},'2026-12-21 08:59:00+00',1,'CRIT');
+            INSERT INTO service_maintenance VALUES
+              ({check},'2026-12-21 08:59:30+00','2026-12-21 09:00:30+00');
+            PREPARE office(bigint) AS {fixed};
+            EXECUTE office({check});
+            ROLLBACK;""")
+        return json.loads(rows)["sla"]["office_hours"]
+
+    monday = calendar_at("2026-12-21 09:02:00+00")
+    for zone, duration, up, down, maint in [
+        ("WIB", 28920, 150, 180, 60), ("WITA", 32400, 180, 60, 30), ("WIT", 32400, 180, 0, 0)
+    ]:
+        entry = monday[zone]
+        assert (entry["window_seconds"], entry["up_seconds"], entry["down_seconds"],
+                entry["maintenance_seconds"]) == (duration, up, down, maint), entry
+        assert entry["gap_seconds"] == duration - up - down
+    sunday = calendar_at("2026-12-20 09:02:00+00")
+    assert all(p["window_seconds"] == 0 and p["availability_pct"] is None for p in sunday.values())
+    tuesday = calendar_at("2026-12-22 05:00:00+00")
+    assert all(p["window_seconds"] == 32400 for p in tuesday.values())
+    print("PASS service calendars WIB WITA WIT, weekend, maintenance and two local dates")
     hours = measured["hours"]
     assert len(hours) == 24 and hours[0]["up_seconds"] == 120
     assert hours[-2]["down_seconds"] == hours[-1]["down_seconds"] == 60
