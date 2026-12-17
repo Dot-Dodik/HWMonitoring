@@ -89,6 +89,12 @@
 
 Batas pengujian mencakup simulator lokal saja. Kunci yang stabil belum menjamin penyedia menangani duplikasi. Skenario klaim kedaluwarsa belum menggantikan penghentian worker sebenarnya. Uji gangguan penyimpanan, beban kontinu 24 jam, pemulihan VM dan pembandingan dengan AddOn tetap terbuka.
 
+### v18 · Cardbook dari kartu NOC · 17 Desember 2026
+
+- [CI 26b4c3f](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49974788356) lulus sebelum perubahan ini. Acuan [AddOn-cmk-Rust](https://github.com/Dot-Dodik/AddOn-cmk-Rust) menyediakan editor kontak di detail kartu host. Di sini tombol Cardbook berada di bawah detail layanan pada kartu. Wallboard menyembunyikan tombol. Aksi kirim manual dan kesetaraan visual belum diverifikasi.
+- Query NOC membedakan host_id dari ID layanan dan tidak memuat isi kontak. Buka Cardbook untuk memuat tiga peran melalui API dengan private, no-store. Viewer tidak memiliki akses, Operator hanya membaca dan Admin dapat menyimpan. Kembali dari NOC mengembalikan fokus. Kembali ke Discovery mempertahankan filter.
+- Uji tests/dashboard.cjs mencakup akses API, fokus dan simulasi konflik. scripts/test-upgrade.py menggunakan dua salinan revisi awal pada host sintetis. Penyimpanan pertama harus berhasil, salinan lama menerima 409, email tidak valid menerima 422. Pengosongan membuat revisi baru dan penulisan lama tetap ditolak. Konflik mempertahankan isian lokal sampai pengguna mengonfirmasi pemuatan ulang.
+
 ### v18 · Eskalasi Cardbook · 17 Desember 2026
 
 - Di lab PostgreSQL terisolasi, scripts/test-upgrade.py memeriksa satu notifikasi pada tiga kanal. PIC dan supervisor memakai email yang sama dan nomor WhatsApp yang berbeda hanya pada tanda tambah. Harus ada dua pekerjaan langsung untuk PIC dan satu eskalasi Telegram untuk supervisor dengan ID notifikasi yang sama.

@@ -427,6 +427,11 @@
     #noc[aria-pressed="true"], #problems[aria-pressed="true"] { background: #ffca72; color: #182227; }
     #cards:not([hidden]) { display:grid; gap:12px; padding:14px; grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr)); }
     #cards button { display:grid; gap:7px; text-align:left; white-space:normal; height:auto; overflow-wrap:anywhere; padding:14px; }
+    #cards article { display:flex; flex-direction:column; min-width:0 }
+    #cards article > button[data-i] { flex:1 }
+    #cards button[data-book] { color:var(--green); padding:7px 14px; border-top:0 }
+    body.light #cards button[data-book] { color:#006044 }
+    body.wallboard #cards button[data-book] { display:none }
     #cards .badge { justify-self:start; }
     #sla { margin: 16px 0; padding: 14px; background: #152126; border-radius: 8px; }
     #sla strong { display: block; font-size: 21px; margin: 8px 0; }
@@ -986,7 +991,7 @@
         cache: "no-store",
       });
       if (!res.ok)
-        throw Error(
+        throw Object.assign(Error(
           res.status === 401
             ? "Token tidak valid"
             : res.status === 409
@@ -996,7 +1001,7 @@
                 : [502, 504].includes(res.status)
                   ? "Agen pull belum merespons. Periksa konfigurasi dan identitas host."
                   : "API error " + res.status,
-        );
+        ), {status:res.status});
       if (binary) return res.blob();
       if (res.status !== 204) return res.json();
     }
@@ -1030,16 +1035,27 @@
     }
     function hostCard(c) {
       const health = c.crit ? "CRIT" : c.warn ? "WARN" : c.unknowns ? "UNKNOWN" : "OK";
-      return `<button type="button" data-i="${Number(c.id)}">
+      const bookName = esc(c.site+" / "+c.host).replaceAll('"',"&quot;");
+      const book = ["admin","operator"].includes(document.body.dataset.role) &&
+        Number.isSafeInteger(c.host_id) && c.host_id > 0;
+      return `<article><button type="button" data-i="${Number(c.id)}">
         <small>${esc(c.site)} · ${c.stale ? "STALE" : "ACTIVE"}</small>
         <strong>${esc(c.host)}</strong>${badge(health)}
         <small>${esc(c.device_class || "UNCLASSIFIED")}</small>
         ${c.hardware_critical || c.hardware_warning ? '<b>Perangkat keras · ' +
           (c.hardware_critical ? 'CRIT' : 'WARN') + (c.stale ? ' · data terakhir' : '') + '</b>' : ''}
         <span>${c.total} layanan · ${c.crit} kritis · ${c.warn} peringatan · ${c.unknowns} tak diketahui</span>
-        <small>${esc(c.service)} · ${esc(c.state)}${c.acked ? " · ✓ ACK" : ""} →</small></button>`;
+        <small>${esc(c.service)} · ${esc(c.state)}${c.acked ? " · ✓ ACK" : ""} →</small></button>
+        ${book ? `<button type="button" data-book="${c.host_id}" data-name="${bookName}"
+          aria-label="Cardbook · ${bookName}">Cardbook</button>` : ""}</article>`;
     }
     $("cards").onclick = (e) => {
+      const book = e.target.closest("button[data-book]");
+      if (book) return cardbook(book.dataset.book,book.dataset.name,() => {
+        $("modal").close();
+        const current = $("cards").querySelector('[data-book="'+book.dataset.book+'"]');
+        (current || $("goNoc")).focus();
+      });
       const card = e.target.closest("button[data-i]");
       if (card) detail(card.dataset.i);
     };
@@ -3012,7 +3028,7 @@
           ).join("") : "<p>Belum ada worker terdaftar.</p>"));
       } catch (e) { hostError(e); }
     }
-    async function cardbook(id, host) {
+    async function cardbook(id, host, back) {
       const path = "hosts/" + id + "/contacts";
       const roles = {pic:"PIC", it_ops:"IT Ops", supervisor:"Atasan"};
       const admin = document.body.dataset.role === "admin";
@@ -3021,7 +3037,8 @@
       try {
         const book = await api(path);
         if (!root.isConnected || !$("modal").open) return;
-        root.innerHTML = `<form autocomplete="off">
+        root.innerHTML = `<p>Revisi ${Number(book.revision)} · ${admin ? "Editor" : "Hanya baca"}</p>
+          <form autocomplete="off">
           ${Object.entries(roles).map(([key,label]) => `<fieldset ${admin ? "" : "disabled"}>
             <legend>${label}</legend>
             <label>Nama<input name="${key}_name" maxlength="120"></label>
@@ -3029,11 +3046,15 @@
             <label>Telegram chat ID<input name="${key}_telegram_chat_id" maxlength="20"></label>
             <label>WhatsApp<input name="${key}_whatsapp" type="tel" placeholder="+628…" maxlength="16"></label>
           </fieldset>`).join("")}
-          <small>Gunakan kode negara. Kosongkan kolom untuk menghapus kontak.</small>
+          ${admin ? "<small>Gunakan kode negara. Kosongkan kolom untuk menghapus kontak.</small>" : ""}
           ${admin ? '<button type="submit">Simpan kontak</button>' : ""}
-          <button type="button">Kembali</button></form>`;
+          <button type="button" id="backBook">Kembali</button>
+          <button type="button" hidden id="reloadBook">Muat ulang kontak</button></form>`;
         const form = root.querySelector("form");
-        form.querySelector('[type="button"]').onclick = () => discover(id);
+        $("backBook").onclick = back;
+        $("reloadBook").onclick = () => {
+          if (confirm("Buang isian lokal dan buka revisi terbaru?")) cardbook(id,host,back);
+        };
         const fields = ["name","email","whatsapp","telegram_chat_id"];
         for (const key of Object.keys(roles)) for (const field of fields)
           form.elements[key+"_"+field].value = book.contacts[key]?.[field] || "";
@@ -3053,10 +3074,16 @@
           save.disabled = true;
           try {
             await api(path, {revision:book.revision, contacts});
-            if (root.isConnected && $("modal").open) await discover(id);
+            if (root.isConnected && $("modal").open) await back();
           } catch (e) {
-            if (root.isConnected) $("hostError").textContent = e.message;
-            save.disabled = false;
+            if (!root.isConnected) return;
+            if (e.status === 409) {
+              $("hostError").textContent = "Kontak sudah diubah editor lain. Isian Anda belum disimpan.";
+              $("reloadBook").hidden = false;
+            } else {
+              $("hostError").textContent = e.status === 422 ? "Periksa format kontak dan kode negara." : e.message;
+              save.disabled = false;
+            }
           }
         };
       } catch (e) {
@@ -3169,7 +3196,7 @@
  <p id="discoveryEmpty" hidden>Tidak ada layanan yang cocok.</p>
  <div class="scroll"><table><thead><tr><th>Service</th><th>Discovery</th><th>Last value</th><th>Status · waktu lokal</th><th>Action</th></tr></thead>
  <tbody id="inventory">${services.map((s, i) => `<tr><td>${s.lifecycle === "active" ? `<button type="button" class="chip" data-history="${i}">${esc(s.name)}</button>` : esc(s.name)}</td><td>${esc(s.lifecycle)}</td><td>${measurement(s)}</td><td>${badge(s.state)} · ${s.seen ? esc(new Date(s.seen).toLocaleString()) : "—"}</td><td>${active && canDecide && s.decision !== "active" && !s.misses ? '<button data-i="' + i + '" data-choice="active" class="chip active">Accept</button> ' : ""}${active && canDecide && s.decision !== "ignored" ? '<button data-i="' + i + '" data-choice="ignored" class="chip">Ignore</button>' : ""}</td></tr>`).join("")}</tbody></table></div>${services.length ? "" : "<p>Menunggu laporan agen.</p>"}`);
-        if ($("bookOpen")) $("bookOpen").onclick = () => cardbook(id,h.host);
+        if ($("bookOpen")) $("bookOpen").onclick = () => cardbook(id,h.site+" / "+h.host,() => discover(id,false,null,filter,search));
         if ($("bake")) $("bake").onsubmit = async e => {
           e.preventDefault();
           try {

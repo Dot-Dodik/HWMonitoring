@@ -304,6 +304,37 @@ async function test() {
   assert.equal($("summarySite").textContent, "ci");
   assert.ok($("serviceTable").hidden);
   assert.ok($("cards").children.length > 0);
+  const openBook = $("cards").querySelector("[data-book]");
+  assert.ok(openBook);
+  const bookUrl = url + "/api/hosts/" + openBook.dataset.book + "/contacts";
+  const contactsAs = (key,save=false) => fetch(bookUrl,{
+    method:save?"POST":"GET",headers:{Authorization:"Bearer "+key,"Content-Type":"application/json"},
+    body:save?JSON.stringify({revision:0,contacts:{}}):undefined
+  });
+  assert.equal((await contactsAs(process.env.VIEWER_TOKEN)).status,403);
+  assert.equal((await contactsAs(process.env.OPERATOR_TOKEN,true)).status,403);
+  const operatorBook = await contactsAs(process.env.OPERATOR_TOKEN);
+  assert.equal(operatorBook.status,200);
+  assert.match(operatorBook.headers.get("cache-control"),/no-store/);
+  await operatorBook.json();
+  openBook.click();
+  await wait(()=>$("backBook"));
+  assert.equal($("book").querySelectorAll("fieldset").length,3);
+  const bookFetch = w.fetch;
+  try {
+    w.fetch = async (path,options) => options?.method==="POST" && path.endsWith("/contacts")
+      ? new Response(null,{status:409}) : bookFetch(path,options);
+    $("book").querySelector('[name="pic_name"]').value = "Local fixture";
+    $("book").querySelector("form").requestSubmit();
+    await wait(()=>!$("reloadBook").hidden);
+    assert.match($("hostError").textContent,/editor lain/);
+    assert.equal($("book").querySelector('[name="pic_name"]').value,"Local fixture");
+    assert.equal($("book").querySelector('[type="submit"]').disabled,true);
+  } finally { w.fetch = bookFetch; }
+  $("backBook").click();
+  assert.equal($("modal").open,false);
+  assert.equal(w.document.activeElement.dataset.book,openBook.dataset.book);
+  console.log("PASS NOC Cardbook role checks, no-store, conflict and focus return");
   $("cards").querySelector("button").click();
   await wait(() => $("modal").open);
   $("modal").close();
@@ -888,6 +919,8 @@ async function test() {
   for (const role of ["viewer","operator"]) {
     w.document.body.dataset.role = role;
     await w.discover(collector.dataset.i);
+    const html = w.hostCard({id:5,host_id:8,site:"ci",host:"example",service:"CPU",state:"OK"});
+    assert.equal(html.includes("data-book="),role==="operator");
     const link = extra().querySelector("[data-history]");
     assert.ok(link && w.getComputedStyle(link).display !== "none");
     assert.equal($("inventory").querySelector("[data-choice]"),null);

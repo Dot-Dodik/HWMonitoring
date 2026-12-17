@@ -1,7 +1,7 @@
 -- Host cards adapted from Dot-Dodik/AddOn-cmk-Rust cmk-noc (MIT, bff7573).
 -- Site totals stay independent of filters. One matching service opens detail/ACK.
 WITH scoped AS (
- SELECT c.id,c.site,c.host,c.service,c.state,c.seen,c.ack<>'' AS acked,
+ SELECT c.id,h.id AS host_id,c.site,c.host,c.service,c.state,c.seen,c.ack<>'' AS acked,
    CASE WHEN lower(c.service) IN ('battery','health_battery','storage_health','health_storage')
      OR lower(c.service) ~ '^(health_storage|storage_health|health_battery) [(]'
      THEN CASE WHEN c.state='UNKNOWN' AND c.seen<now()-interval '180 seconds'
@@ -23,7 +23,7 @@ WITH scoped AS (
    min(priority) AS tier
  FROM scoped GROUP BY site,host
 ), focus AS (
- SELECT DISTINCT ON (site,host) site,host,id,service,state,acked
+ SELECT DISTINCT ON (site,host) site,host,id,host_id,service,state,acked
  FROM scoped
  WHERE ($2='' OR state=$2 OR ($2='ACK' AND acked) OR ($2='PROBLEM' AND state<>'OK'))
    AND strpos(lower(host||' '||service),lower($3))>0

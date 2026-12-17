@@ -388,13 +388,14 @@ pub async fn contacts(
     State(a): Shared,
     Extension(user): Extension<User>,
     Path(id): Path<i64>,
-) -> Result<Json<Value>> {
+) -> Result<impl axum::response::IntoResponse> {
     user.require(Role::Operator)?;
     let sql = "SELECT jsonb_build_object('revision',coalesce(c.revision,0),
         'contacts',coalesce(c.contacts,'{}'::jsonb))
         FROM monitored_hosts h LEFT JOIN host_cardbook c ON c.host_id=h.id WHERE h.id=$1";
     let row = a.db.query_opt(sql, &[&id]).await.map_err(db_err)?;
-    Ok(Json(row.ok_or(Code::NOT_FOUND)?.get(0)))
+    let book: Value = row.ok_or(Code::NOT_FOUND)?.get(0);
+    Ok(([("cache-control", "private, no-store")], Json(book)))
 }
 
 #[derive(Deserialize)]

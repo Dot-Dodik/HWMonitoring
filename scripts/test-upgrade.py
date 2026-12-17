@@ -233,6 +233,22 @@ def setup_check(port, admin, sql):
             if response.status == 200:
                 return json.load(response)
 
+    # No dispatcher or contact URLs in this disposable cluster.
+    path = "hosts/" + sql("SELECT id FROM monitored_hosts WHERE site='fixture' AND host='node-1'") + "/contacts"
+    first, second = call(path), call(path)
+    assert first == second == dict(revision=0, contacts={})
+    first["contacts"] = {"pic": {"name": "Synthetic", "email": "one@example.invalid"}}
+    call(path, first, 204)
+    call(path, second, 409)
+    newer = call(path)
+    assert newer == dict(revision=1, contacts=first["contacts"])
+    call(path, dict(revision=1, contacts={"pic": {"email": "invalid"}}), 422)
+    assert call(path) == newer
+    call(path, dict(revision=1, contacts={}), 204)
+    call(path, newer, 409)
+    assert call(path) == dict(revision=2, contacts={})
+    print("PASS Cardbook competing edits, invalid address, clear and stale revision")
+
     # Insert the owner's copy last, so ID ordering alone would hide it.
     sql("""INSERT INTO dashboard_layouts(owner,site,reader,layout)
         SELECT 'ldap/fixture-'||n,'pages',
@@ -919,6 +935,8 @@ def dashboard_baseline(port, token, admin, sql, server):
     filtered = page("site=noclab&noc=true&q=PC-02")
     assert filtered["health"] == active["health"] and filtered["matches"] == 1
     card = filtered["rows"][0]
+    assert card["host_id"] == int(sql("SELECT id FROM monitored_hosts WHERE site='noclab' AND host='PC-02'"))
+    assert "contacts" not in card
     assert card["device_class"] == "ENDPOINT" and card["hardware_critical"] and card["stale"]
     sql("UPDATE samples SET ts=now()-interval '25 hours' WHERE check_id=" + str(card["id"]))
     assert page("site=noclab&noc=true")["health"]["hardware_critical"] == 0
