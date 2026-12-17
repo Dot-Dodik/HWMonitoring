@@ -15,6 +15,7 @@ pub const MIGRATION: &str = "
 pub struct Filter {
     site: String,
     id: Option<i64>,
+    after: Option<i64>,
 }
 
 fn site_ok(site: &str) -> bool {
@@ -28,7 +29,8 @@ pub async fn list(
     Query(filter): Query<Filter>,
 ) -> Result<Response> {
     user.require(Role::Viewer)?;
-    if !site_ok(&filter.site) {
+    let bad_cursor = filter.after.is_some_and(|id| id <= 0 || filter.id.is_some());
+    if !site_ok(&filter.site) || bad_cursor {
         return Err(Code::BAD_REQUEST);
     }
     let sql = "SELECT jsonb_build_object(
@@ -37,16 +39,14 @@ pub async fn list(
         'layout',CASE WHEN $3::bigint IS NOT NULL THEN layout END)
       FROM dashboard_layouts
       WHERE site=$2 AND (owner=$1 OR reader=$1) AND ($3 IS NULL OR id=$3)
-      ORDER BY (owner=$1) DESC,id LIMIT 101";
+        AND ($4::bigint IS NULL OR (owner<>$1 AND id>$4))
+      ORDER BY (owner=$1) DESC,id LIMIT 100";
     let db = &a.db;
     let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
-        &[&user.actor, &filter.site, &filter.id];
+        &[&user.actor, &filter.site, &filter.id, &filter.after];
     let rows = db.query(sql, params).await.map_err(db_err)?;
     if filter.id.is_some() && rows.is_empty() {
         return Err(Code::NOT_FOUND);
-    }
-    if rows.len() > 100 {
-        return Err(Code::PAYLOAD_TOO_LARGE);
     }
     let data: Vec<Value> = rows.iter().map(|row| row.get(0)).collect();
     let headers = [("cache-control", "private, no-store")];

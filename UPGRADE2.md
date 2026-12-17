@@ -68,6 +68,12 @@
 3. Uji `period_comparison` di scripts/test-upgrade.py memeriksa urutan, nilai nol, celah, satuan berbeda, observasi mentah bercampur ringkasan, batas durasi dan akses anonim. tests/dashboard.cjs memeriksa legenda, zoom dan reset. Interval kosong tidak dihitung. Rerata ini tidak menyatakan SLA.
 4. [Contoh resmi grafik CPU](https://docs.checkmk.com/latest/images/graphing_cpu_utilization.png) menggunakan area bertumpuk, kisi dan statistik per seri. HWMonitoring membandingkan satu metrik lintas waktu. Zoom roda tetikus, geser bebas dan pin serentak seperti [navigasi grafik Checkmk](https://docs.checkmk.com/latest/en/graphing.html) masih terbuka. Belum ada verifikasi kesetaraan visual Ultimate.
 
+### v17 · Daftar tata letak lebih dari 100 entri · 17 Desember 2026
+
+- Periksa server menampilkan salinan sendiri terlebih dahulu. Berikutnya mengambil maksimal 100 salinan bersama setelah ID terakhir dengan parameter after. Periksa server kembali ke halaman awal dan memuat ulang izin. Halaman berikut mempertahankan isian pembaca milik sendiri. Jika tepat 100, permintaan berikutnya bisa kosong dan halaman terakhir tetap tampil.
+- Uji 105 salinan bersama, lima privat dan satu milik sendiri di scripts/test-upgrade.py. Periksa pencabutan izin dari halaman pertama dan penolakan kombinasi after dengan id. Uji dashboard memeriksa perpindahan halaman tanpa kehilangan isian.
+- [Lab v16](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49963184829) lulus untuk perhitungan interval tetapi gagal menyorot baris saat fokus keyboard. Perbaikan menggunakan listener fokus pada fase capture dengan uji yang sama.
+
 ### v17 dan v20 · Salinan server · 17 Desember 2026
 
 1. Dashboard → Atur widget → Periksa server. Admin menyimpan satu tata letak per site atau semua site. Konfirmasi menyalin urutan dan lebar empat kartu. Pilih salinan di perangkat lain dan gunakan Salin ke browser. Perintah ini membuat revisi lokal. Penyimpanan server tidak menghapus revisi lokal.

@@ -233,6 +233,27 @@ def setup_check(port, admin, sql):
             if response.status == 200:
                 return json.load(response)
 
+    # Insert the owner's copy last, so ID ordering alone would hide it.
+    sql("""INSERT INTO dashboard_layouts(owner,site,reader,layout)
+        SELECT 'ldap/fixture-'||n,'pages',
+               CASE WHEN n<=105 THEN 'token/admin' ELSE NULL END,'{}'::jsonb
+        FROM generate_series(1,110) AS n;""")
+    layout = dict(site="pages", revision=0, reader="token/viewer", order=[0,1,2,3], wide=[])
+    saved = call("layouts", layout)
+    path = "layouts?site=pages"
+    first = call(path)
+    assert len(first) == 100 and first[0]["mine"] and first[0]["id"] == saved["id"]
+    cursor = str(first[-1]["id"])
+    second = call(path + "&after=" + cursor)
+    assert len(second) == 6 and len({r["id"] for r in first + second}) == 106
+    assert all(r["layout"] is None and not r["mine"] for r in second)
+    call(path + "&after=0", code=400)
+    call(path + "&after=" + cursor + "&id=" + str(saved["id"]), code=400)
+    layout.update(id=saved["id"], revision=saved["revision"], reader=None)
+    call("layouts", layout)
+    assert call(path)[0]["reader"] is None
+    print("PASS paged layout ACL, owner priority, private rows and revocation")
+
     def config(index):
         return dict(site="fixture", host=f"node-{index}", alias="", status="paused",
                     id=int(sql(f"SELECT id FROM monitored_hosts WHERE host='node-{index}'")),

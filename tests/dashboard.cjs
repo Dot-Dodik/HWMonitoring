@@ -124,6 +124,23 @@ async function test() {
     assert.equal(firstCard(),recent);
     assert.equal(overviewCalls,beforeVersions);
     console.log("PASS local layout restore, revision limit, stale tab and zero extra widget requests");
+    const originalLayouts = w.fetch;
+    try {
+      const page = Array.from({length:100},(_,i)=>({owner:"ldap/test-"+i,id:i+1,revision:1}));
+      w.fetch = async (path,options) => {
+        if (path === "/api/layouts?site=") return Response.json(page);
+        if (path === "/api/layouts?site=&after=100") return Response.json([{owner:"ldap/last",id:101,revision:2}]);
+        return originalLayouts(path,options);
+      };
+      await $("layoutRefresh").onclick();
+      assert.equal($("layoutNext").disabled,false);
+      $("layoutReader").value = "token/operator";
+      await $("layoutNext").onclick();
+      assert.equal($("layoutList").value,"101");
+      assert.equal($("layoutReader").value,"token/operator");
+      assert.equal($("layoutNext").disabled,true);
+      console.log("PASS layout cursor and pending reader preservation");
+    } finally { w.fetch = originalLayouts; }
     await $("layoutRefresh").onclick();
     assert.equal($("layoutSave").disabled,false);
     const confirmLayout = w.confirm;

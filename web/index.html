@@ -744,6 +744,7 @@
               <div class="row">
                 <button id="layoutRefresh" type="button">Periksa server</button>
                 <select id="layoutList" aria-label="Tata letak tersedia" disabled></select>
+                <button id="layoutNext" type="button" disabled>Berikutnya</button>
                 <button id="layoutLoad" type="button" disabled>Salin ke browser</button>
                 <button id="layoutExport" type="button" disabled>Ekspor JSON</button>
               </div>
@@ -1425,6 +1426,9 @@
       const server = $("layoutServer"), list = $("layoutList"), reader = $("layoutReader");
       const message = $("layoutMessage"), save = $("layoutSave");
       const read = $("layoutLoad"), download = $("layoutExport");
+      const nextPage = $("layoutNext");
+      nextPage.disabled = true;
+      let cursor = null;
       const admin = document.body.dataset.role === "admin";
       const endpoint = "layouts?" + new URLSearchParams({site});
       const context = {};
@@ -1444,20 +1448,30 @@
         catch(err) {
           if (!active()) return;
           message.textContent = err.message + " · Periksa server lagi. Salinan lokal tetap tersedia.";
-          save.disabled = read.disabled = download.disabled = true;
+          nextPage.disabled = save.disabled = read.disabled = download.disabled = true;
         } finally { if (active()) server.disabled = false; }
       }
-      async function refresh() {
-        const rows = await api(endpoint);
+      async function refresh(after = null) {
+        const rows = await api(after ? endpoint + "&after=" + encodeURIComponent(after) : endpoint);
         if (!active()) return;
-        own = rows.find(r=>r.mine);
-        reader.value = own?.reader || "";
+        nextPage.disabled = rows.length < 100;
+        cursor = rows.at(-1)?.id;
+        if (!after) {
+          own = rows.find(r=>r.mine);
+          reader.value = own?.reader || "";
+        } else if (!rows.length) {
+          message.textContent = "Halaman terakhir. Periksa server untuk kembali ke awal.";
+          return;
+        }
         list.replaceChildren(...rows.map(r=>new Option(r.owner+" · r"+r.revision,r.id)));
         read.disabled = download.disabled = list.disabled = !rows.length;
         save.disabled = !admin;
         message.textContent = rows.length ? "Pilih tata letak yang akan disalin atau diekspor." : "Belum ada tata letak yang dapat dibaca.";
       }
       $("layoutRefresh").onclick = () => run(refresh);
+      nextPage.onclick = () => {
+        if (cursor && !nextPage.disabled) return run(() => refresh(cursor));
+      };
       save.onclick = () => run(async () => {
         if (!admin || save.disabled) return;
         const body = {site,order:[...order],wide:[...wide],reader:reader.value.trim() || null,
@@ -2030,7 +2044,8 @@
             if (event.type === "click") grid.closest("details").open = true;
             if (grid.closest("details").open) grid.scrollTop = row.offsetTop - rows[0].offsetTop;
           }
-          track.onclick = track.onmouseover = track.onfocusin = highlight;
+          track.onclick = track.onmouseover = highlight;
+          track.addEventListener("focus",highlight,true);
         }
         if ($("slaHours")) $("slaHours").onclick = event => {
           const button = event.target.closest("[data-hour]");
