@@ -85,6 +85,12 @@
 - Mulai proses Rust baru yang hanya membaca nilai uji tanpa mengirim laporan pengganti. Verifikasi login hwadmin, unduhan XLSX terjadwal, tata letak, CPU 17, memori 28 dan filesystem 39 melalui HTTP. Periksa kembali antrean dan database sumber. restart_probe_seconds mencakup restart, pembandingan, pemeriksaan aplikasi dan penghentian proses uji.
 - Ini restart terkontrol pada satu cluster sintetis. Pengujian kehilangan daya, pemulihan volume dan konfigurasi Ubuntu/OMV serta rollback image masih terbuka.
 
+### v19 · Latensi p99 dan RSS server · 17 Desember 2026
+
+- Sesuai PRD, profil `p99-rss-v1` mencatat p99 ingest per putaran (peringkat 9.900 dari 10.000) dan VmRSS proses Rust dalam KiB. Verifikator memeriksa p95 ≤ p99 ≤ maksimum serta 0 < RSS ≤ VmHWM pada setiap putaran. Log lama tetap terbaca dengan nilai null untuk pengukuran yang tidak tersedia.
+- Ringkasan melaporkan p99 terburuk, persentil 95 dari 720 nilai p99, dan RSS awal, akhir serta sampel tertinggi. Angka tersebut tidak mencakup RSS PostgreSQL atau persentil gabungan seluruh permintaan.
+- Uji penerimaan mencakup penurunan RSS yang sah, sampel hilang, tipe salah dan nilai di luar batas. Fixture parser dan smoke CI belum membuktikan kapasitas 24 jam. Validasi visual Ultimate serta pemulihan VM tetap terbuka.
+
 ### v19–20 · Kegagalan tulis, respons hilang dan backup rusak · 17 Desember 2026
 
 [CI ed92474](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49997405166/job/154115246336) lulus untuk restart worker dan 10 sequence. Uji tambahan menjalankan binary release hanya pada loopback dengan PostgreSQL sementara.

@@ -81,7 +81,8 @@ def test(port, token, admin, sql, server, short):
             raise RuntimeError("server stopped")
 
     emit("start", run_id=run_id, mode=mode, hosts=hosts, interval=interval, rounds=rounds,
-         server_sha256=digest.hexdigest(), metrics_per_host=3, batch=batch, visibility_probe="cpu-v1")
+         server_sha256=digest.hexdigest(), metrics_per_host=3, batch=batch, visibility_probe="cpu-v1",
+         telemetry="p99-rss-v1")
     with ThreadPoolExecutor(12) as workers:
         for cycle in range(rounds):
             # Use database time so client clock skew cannot hide missing samples.
@@ -120,7 +121,8 @@ def test(port, token, admin, sql, server, short):
                 raise RuntimeError("low space on disposable volume")
             status = Path(f"/proc/{server.pid}/status").read_text().splitlines()
             peak = int(next(line.split()[1] for line in status if line.startswith("VmHWM:")))
-            emit("round", run_id=run_id, probe=probes[0], verified_samples=accepted*3, server_peak_kib=peak, free_bytes=free, mode=mode, number=cycle+1, accepted=accepted,
+            rss = int(next(line.split()[1] for line in status if line.startswith("VmRSS:")))
+            emit("round", server_rss_kib=rss, p99_ms=round(times[hosts*99//100-1], 2), run_id=run_id, probe=probes[0], verified_samples=accepted*3, server_peak_kib=peak, free_bytes=free, mode=mode, number=cycle+1, accepted=accepted,
                  elapsed=round(time.monotonic()-start, 3), p95_ms=round(times[hosts*95//100-1], 2),
                  max_ms=round(times[-1], 2), database_bytes=int(sql("SELECT pg_database_size(current_database())")))
     wait(start + interval * rounds)

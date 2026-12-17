@@ -40,6 +40,10 @@ def verify(path, server=None):
     has_probes = "visibility_probe" in first or any("probe" in r for r in rows)
     if has_probes:
         require(first.get("visibility_probe") == "cpu-v1" and run_id and digest, "probe identity")
+    telemetry = "telemetry" in first or any("p99_ms" in r or "server_rss_kib" in r for r in rows)
+    if telemetry:
+        require(first.get("telemetry") == "p99-rss-v1" and has_probes, "telemetry identity")
+    p99, rss = [], []
     p95, visible, search = [], [], []
     for i, row in enumerate(rows[1:-1], 1):
         require(row["event"] == "round" and row["number"] == i, f"round {i}")
@@ -57,6 +61,13 @@ def verify(path, server=None):
                     type(free) is int and free >= 1024 ** 3, f"resources {i}")
             peak = memory
             minimum_free = free if minimum_free is None else min(minimum_free, free)
+        if telemetry:
+            tail, resident = row.get("p99_ms"), row.get("server_rss_kib")
+            require(type(tail) in (int, float) and row["p95_ms"] <= tail <= row["max_ms"],
+                    f"p99 {i}")
+            require(type(resident) is int and 0 < resident <= peak, f"rss {i}")
+            p99.append(tail)
+            rss.append(resident)
         peak_db = max(peak_db, row["database_bytes"])
         p95.append(row["p95_ms"])
         if has_probes:
@@ -82,6 +93,11 @@ def verify(path, server=None):
                 server_sha256=digest, binary_checked=server is not None,
                 server_peak_kib=peak or None, minimum_free_bytes=minimum_free,
                 peak_database_bytes=peak_db, reports=last["accepted"], round_p95_percentile95_ms=sorted(p95)[683],
+                worst_round_p99_ms=max(p99) if p99 else None,
+                round_p99_percentile95_ms=sorted(p99)[683] if p99 else None,
+                server_rss_first_kib=rss[0] if rss else None,
+                server_rss_last_kib=rss[-1] if rss else None,
+                server_rss_max_sample_kib=max(rss) if rss else None,
                 worst_round_p95_ms=max(p95), probe_count=len(visible),
                 probe_to_dashboard_p95_ms=sorted(visible)[683] if visible else None,
                 probe_search_p95_ms=sorted(search)[683] if search else None,
