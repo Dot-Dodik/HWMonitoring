@@ -29,8 +29,19 @@ def main():
             require(versions == [expected], f'{path}: {name} version mismatch')
     require(f"versionName '{expected}'" in gradle, 'Android versionName mismatch')
     for name in ('compose.yaml', 'compose.ha.yaml'):
-        require(f'rustmon:{expected}' in (ROOT / name).read_text(), f'{name} image mismatch')
-    require(expected in (ROOT / 'README.md').read_text(), 'README version mismatch')
+        tags = re.findall(r'image:\s*rustmon:([^\s]+)', (ROOT / name).read_text())
+        require(set(tags) == {expected}, f'{name} image mismatch')
+    for path, title in [('README.md', 'HWMonitoring · RustMon '),
+                        ('RELEASE.md', 'HWMonitoring '),
+                        ('android/README.md', 'HWMonitoring Android v')]:
+        require((ROOT / path).read_text().splitlines()[0] == f'# {title}{expected}',
+                f'{path} version mismatch')
+    html = (ROOT / 'web/index.html').read_text()
+    require(f'<title>HWMonitoring v{expected}</title>' in html and
+            f'id="appVersion">v{expected}</small>' in html, 'Dashboard version mismatch')
+    workflow = (ROOT / '.github/workflows/android-release.yml').read_text()
+    signed = re.findall(r'hwmonitoring-agent-([^\s/*]+?)-android-arm64-signed\.apk', workflow)
+    require(set(signed) == {expected}, 'Signed APK version mismatch')
     tracked = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).split(b'\0')
     bad = [p.decode() for p in tracked if p and p.decode().lower().endswith(FORBIDDEN)]
     require(not bad, 'tracked signing material: ' + ', '.join(bad))
