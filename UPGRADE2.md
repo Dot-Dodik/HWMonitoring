@@ -24,6 +24,12 @@
 - Uji DOM di tests/dashboard.cjs memeriksa pencarian, navigasi dan visibilitas kontrol. scripts/test-upgrade.py mengirim sebagian daftar saat tiga layanan menunggu. Harus 409 tanpa perubahan baris. Gunakan keputusan individual untuk satu layanan. Penerimaan lengkap tetap memerlukan revisi host, ID dan waktu pengamatan yang sesuai.
 - [Baseline kapasitas a0c20c5](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49937811397/job/153917753426) mencatat p95 495,691 ms dari pengiriman hingga nilai terlihat untuk 20 pengamatan pada 10.000 host dan 200.000 layanan. Kontinuitas 24 jam belum dibuktikan.
 
+### v15 · Persetujuan draf ambang · 17 Desember 2026
+
+- [CI 234fc36](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/49946921608) lulus uji daftar discovery parsial, filter pencarian, navigasi kembali dan kontrol histori.
+- Di detail layanan, Admin memilih Tambah draf atau Draf kembali ke agen. Klik Simulasikan dampak. Reset ambang menunggu laporan agen sehingga tidak dihitung sebagai perubahan status yang sudah diketahui. Periksa seluruh baris, tekan Activate Changes dan konfirmasi jumlah layanan.
+- Uji DOM memastikan penggantian draf menonaktifkan aktivasi sampai simulasi baru berhasil. Membatalkan konfirmasi tidak mengubah revisi. Persetujuan ini berlaku pada alur kelompok di browser. API tetap memeriksa peran, revisi dan satuan pada saat menulis. Sampel bisa berubah setelah simulasi. Simpan dan Gunakan agen tetap langsung berlaku. Draf persisten lintas sesi, persetujuan editor terpisah dan pewarisan folder belum tersedia.
+
 ### v15 dan v20 · Riwayat aktivasi · 17 Desember 2026
 
 1. Buka detail layanan sebagai Admin → Aturan ambang → Riwayat aktivasi. Periksa hingga 20 kelompok terbaru, aktor, waktu lokal, revisi dan nilai sebelum/sesudah. Riwayat dimulai dari perubahan setelah migrasi 25. Batas tampilan tidak menghapus catatan lama.

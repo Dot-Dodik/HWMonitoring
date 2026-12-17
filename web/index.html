@@ -1828,6 +1828,7 @@
       $("previewRules").hidden = !drafts.size;
       $("previewRules").disabled = false;
       $("activateRules").hidden = !drafts.size;
+      $("activateRules").disabled = true;
       $("activateRules").textContent = "Activate Changes (" + drafts.size + ")";
     }
     function ruleForm(c) {
@@ -1847,8 +1848,9 @@
         '<input required type="number" step="any" id="warn" value="' + (match ? c.rule_warn : '') +
         '"></label><label>CRIT ' + esc(c.unit) + '<input required type="number" step="any" id="crit" value="' +
         (match ? c.rule_crit : '') + '"></label><button class="green">Simpan</button>' +
-        '<button id="resetRule" type="button">Gunakan agen</button><button id="stageRule" type="button">Tambah draf</button></form>' +
-        '<p>Draf ambang sementara · WARN / CRIT · per layanan · hilang saat muat ulang</p><div id="ruleQueue"></div><button id="previewRules" type="button" hidden>Simulasikan dampak</button>' +
+        '<button id="resetRule" type="button">Gunakan agen</button><button id="stageRule" type="button">Tambah draf</button>' +
+        '<button id="stageAgent" type="button">Draf kembali ke agen</button></form>' +
+        '<p>Simpan dan Gunakan agen berlaku langsung. Untuk kelompok, simulasikan draf sebelum aktivasi. Draf hilang saat muat ulang.</p><div id="ruleQueue"></div><button id="previewRules" type="button" hidden>Simulasikan dampak</button>' +
         '<div id="ruleImpact" aria-live="polite"></div><button id="activateRules" hidden></button>' +
         '<button type="button" id="ruleHistory">Riwayat aktivasi</button><div id="ruleVersions" aria-live="polite"></div></details>';
     }
@@ -2082,6 +2084,8 @@
           } catch(err) { panel.textContent = err.message; }
           finally { button.disabled = false; }
         };
+        let reviewed = null;
+        $("stageAgent").onclick = () => updateRule(true,true);
         $("stageRule").onclick = () => { if ($("rule").reportValidity()) updateRule(false,true); };
         $("previewRules").onclick = async e => {
           const button = e.currentTarget, panel = $("ruleImpact");
@@ -2090,6 +2094,8 @@
           const current = () => button.isConnected && $("modal").open && batch.length === drafts.size &&
             batch.every(([key,d]) => drafts.get(key) === d);
           button.disabled = true;
+          reviewed = null;
+          $("activateRules").disabled = true;
           panel.textContent = "Menghitung dampak…";
           try {
             const rows = await api("checks/" + batch[0][0] + "/rule", {
@@ -2097,7 +2103,8 @@
             });
             if (!current()) return;
             const changed = rows.filter(r => r.pending != null && r.current !== r.pending).length;
-            panel.innerHTML = '<h3>Simulasi · ' + changed + ' dari ' + rows.length + ' status berubah</h3>' +
+            const waiting = rows.filter(r=>r.pending == null).length;
+            panel.innerHTML = '<h3>Simulasi · ' + changed + ' status berubah · ' + waiting + ' menunggu agen</h3>' +
               '<p>Berdasarkan sampel terakhir. Nilai hilang atau UNKNOWN tetap UNKNOWN. Aktivasi berlaku pada laporan berikutnya.</p>' +
               '<div class="scroll"><table><thead><tr><th>Site / Host / Service</th><th>Revisi</th>' +
               '<th>Sampel · waktu lokal</th><th>Sekarang</th><th>Simulasi</th></tr></thead><tbody>' +
@@ -2106,14 +2113,18 @@
                 (r.seen ? esc(new Date(r.seen).toLocaleString()) : "—") + '</td><td>' + badge(r.current) +
                 '</td><td>' + (r.pending == null ? "Menunggu agen" : badge(r.pending)) + '</td></tr>').join("") +
               '</tbody></table></div>';
+            reviewed = batch;
+            $("activateRules").disabled = false;
           } catch (err) {
             if (current()) panel.textContent = err.message + " · Periksa revisi dan batas ambang.";
           } finally { if (current()) button.disabled = false; }
         };
         $("activateRules").onclick = async e => {
-          const batch = [...drafts];
-          if (!batch.length) return;
-          const button = e.currentTarget;
+          const button = e.currentTarget, batch = reviewed;
+          if (button.disabled || !batch || batch.length !== drafts.size ||
+              batch.some(([key,d])=>drafts.get(key)!==d)) return;
+          if (!confirm("Aktifkan " + batch.length + " perubahan ambang yang sudah disimulasikan?")) return;
+          reviewed = null;
           button.disabled = true;
           try {
             await api("checks/" + batch[0][0] + "/rule", {changes: batch.map(([id,d]) => ({id,rule:d.rule}))});
@@ -2121,7 +2132,7 @@
             if (button.isConnected && $("modal").open) { $("modal").close(); await detail(id); }
           } catch (err) {
             if (button.isConnected) $("err").textContent = err.message + " · Periksa kembali revisi semua draf.";
-          } finally { button.disabled = false; }
+          }
         };
         $("rule").onsubmit = e => { e.preventDefault(); updateRule(false); };
         $("resetRule").onclick = () => updateRule(true);
