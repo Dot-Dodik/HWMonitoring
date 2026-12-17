@@ -15,6 +15,7 @@ import time
 from benchmark import run, LOCAL
 
 BASELINES = (
+    ("v2.4.0", "41a5ac6e10fd0abfbd6bc5ee5d6bd0444aa0cfe75bb0058e1b53052d1f466a1d", 16),
     ("v2.3.0", "1c4660d544b114964c07e3bef1a1b55e445c87293d01e341b8a45accda8ae4ce", 15),
     ("v1.0.0", "9a8b276c60d2448a520697a2e4bcf55540e15d9af4468f3d7aa89c029af68598", 9),
     ("v1.8.0", "a80d0e0e020cef0aae1be8d44215cf51072ddfd5504f87fae3055444020a4228", 13),
@@ -30,6 +31,11 @@ def seed(sql, commit, revision):
         VALUES ('lab','legacy','CPU',95,'CRIT','investigating',70,90,'%');
         INSERT INTO samples(check_id,value,state) SELECT id,value,state FROM checks;
         COMMIT;""")
+    if revision == 16:
+        sql("""INSERT INTO contact_policy(person,zone,daily_at,weekdays,delay_minutes,cooldown_minutes)
+            VALUES ('pic','WITA','08:30',true,0,0),
+                   ('supervisor','WIT',NULL,false,45,0),
+                   ('it_ops','WIB',NULL,false,0,15)""")
     if revision == 15:
         # A real v2.3 queue row has neither digest metadata nor a policy.
         sql("""BEGIN;
@@ -112,8 +118,21 @@ def verify(port, token, admin, sql, server, revision):
             raise RuntimeError("legacy contact delivery changed")
     elif sql("SELECT count(*) FROM host_cardbook") != "0":
         raise RuntimeError("unexpected contacts")
-    if sql("SELECT (SELECT count(*) FROM contact_policy)+(SELECT count(*) FROM report_schedule)") != "0":
-        raise RuntimeError("upgrade enabled scheduling")
+    expected_policies = 3 if revision == 16 else 0
+    if sql("SELECT count(*) FROM report_schedule") != "0" or (
+            sql("SELECT count(*) FROM contact_policy") != str(expected_policies)):
+        raise RuntimeError("upgrade changed scheduling")
+    if revision == 16:
+        preserved = sql("""SELECT count(*) FROM contact_policy WHERE
+            (person='pic' AND zone='WITA' AND daily_at=time '08:30' AND weekdays
+             AND delay_minutes=0 AND cooldown_minutes=0) OR
+            (person='supervisor' AND zone='WIT' AND daily_at IS NULL AND NOT weekdays
+             AND delay_minutes=45 AND cooldown_minutes=0) OR
+            (person='it_ops' AND zone='WIB' AND daily_at IS NULL AND NOT weekdays
+             AND delay_minutes=0 AND cooldown_minutes=15)""")
+        if preserved != "3":
+            raise RuntimeError("v2.4 Cardbook policies changed")
+        print("PASS v2.4 digest schedule, escalation and cooldown")
     if sql("SELECT count(*) FROM webhook_queue") != "0":
         raise RuntimeError("unexpected notification")
     if len(item["history"]) == 1:

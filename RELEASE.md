@@ -1,18 +1,20 @@
 # HWMonitoring 3.0.0
 
-## Kandidat 3.0 dan upgrade dari 2.3
+## Kandidat 3.0 dan upgrade dari 2.3 atau 2.4
 
 Integrasi memakai server Axum yang sama, satu PostgreSQL dan dashboard
 internal. Tidak ada proses cmk-noc atau CGI tambahan. Protokol agen v1
 dan v2, identitas Android, port dan volume Compose tetap dipertahankan.
 Uji upgrade menyalakan server dua kali untuk setiap baseline. Untuk 2.3
 uji juga memeriksa revisi Cardbook, jumlah upaya antrean dan teks pesan.
+Untuk 2.4, uji memeriksa jadwal ringkasan hari kerja, zona waktu, jeda
+eskalasi dan cooldown per peran pada kedua proses startup.
 
 1. Verifikasi cadangan PostgreSQL dapat dipulihkan di lingkungan terpisah.
    Simpan konfigurasi kanal dan image sebelumnya. Jangan hapus volume.
 2. Uji upgrade salinan data di staging tanpa URL pengiriman eksternal.
    Hentikan pekerja lama sebelum menjalankan server baru. Satu server
-   menjalankan migrasi 18 kumulatif dari revisi 15 dengan kunci migrasi.
+   menjalankan migrasi 18 kumulatif dari revisi 15 atau 16 dengan kunci migrasi.
 3. Cek healthz, histori layanan, ACK, Cardbook, ekspor XLSX dan antrean.
    Gunakan versi dan konfigurasi yang sama untuk semua replika.
    Kebijakan dan jadwal baru kosong sampai diisi administrator.
