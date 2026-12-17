@@ -120,6 +120,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Receiver
                         wait(lambda: api("delivery")["sent"] == 2)
                         assert api("delivery") == dict(channel="lab", sent=2, pending=0, failed=0)
                         sql(Path(__file__).with_name("test-policy.sql").read_text())
+                        sql(Path(__file__).with_name("test-retention.sql").read_text())
                 finally:
                     proc.terminate()
         assert len(received) == 3 and received[0] == received[1]
