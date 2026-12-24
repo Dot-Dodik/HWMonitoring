@@ -1005,7 +1005,9 @@ async fn server_issues_enrollment_only_to_admin_and_audits_without_token() {
     let leaf = data_encoding::HEXLOWER.encode(digest(&SHA256, marker).as_ref());
     let request = json!({"revision": 1, "leaf_pin": leaf}).to_string();
     assert_eq!(
-        admin_api(addr, &revoke_path, VIEWER, Some(&request)).await.0,
+        admin_api(addr, &revoke_path, VIEWER, Some(&request))
+            .await
+            .0,
         StatusCode::FORBIDDEN
     );
     let stale = json!({"revision": 2, "leaf_pin": leaf}).to_string();
