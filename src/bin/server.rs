@@ -769,6 +769,17 @@ async fn main() {
                 .await
                 .expect("local and LDAP session policy");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (39) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("Google second-factor migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../google-totp.sql"))
+                .await
+                .expect("Google TOTP session verification");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();

@@ -79,16 +79,29 @@ def test():
     print("PASS local LDAPS bind, role, logout, audit access and redaction")
 
 
-def google_request(method, path, expected, headers=None):
+def google_request(method, path, expected, headers=None, payload=None):
     conn = http.client.HTTPConnection("127.0.0.1", 18084, timeout=10)
     try:
-        conn.request(method, "/api/auth/google/" + path, headers=headers or {})
+        headers = dict(headers or {})
+        if method == "POST":
+            headers["Content-Type"] = "application/json"
+        body = json.dumps(payload or {}) if method == "POST" else None
+        conn.request(method, "/api/auth/google/" + path, body, headers)
         res = conn.getresponse()
         assert res.status == expected, (path, res.status, expected)
         output = res.read()
         return res.headers, json.loads(output) if output else None
     finally:
         conn.close()
+
+
+def totp_code(secret, offset=0):
+    raw = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    step = int(time.time()) // 30 + offset
+    signed = hmac.digest(raw, struct.pack(">Q", step), "sha1")
+    start = signed[-1] & 15
+    value = int.from_bytes(signed[start:start + 4], "big") & 0x7FFFFFFF
+    return f"{value % 1000000:06d}"
 
 
 def test_google(database):
@@ -112,15 +125,19 @@ def test_google(database):
     assert headers["Cache-Control"] == "no-store" and headers["Referrer-Policy"] == "no-referrer"
     browser_cookie = headers["Set-Cookie"]
     assert all(flag in browser_cookie for flag in ("Secure", "HttpOnly", "SameSite=Lax", "Path=/"))
-    browser_pair = browser_cookie.split(";", 1)[0]
-    browser = browser_pair.split("=", 1)[1]
-    grant = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
-    grant_digest = hashlib.sha256(grant.encode()).hexdigest()
-    browser_digest = hashlib.sha256(browser.encode()).hexdigest()
-    assert sql(f"""SELECT stage_google_grant(decode('{grant_digest}','hex'),
-        decode('{browser_digest}','hex'),'https://accounts.google.com','loopback-subject',1)""") == "t"
-    cookies = browser_pair + "; __Host-hwmon-grant=" + grant
-    trusted = {"Cookie": cookies, "Origin": "https://monitor.test"}
+    def handoff(browser_cookie, revision):
+        browser_pair = browser_cookie.split(";", 1)[0]
+        browser = browser_pair.split("=", 1)[1]
+        grant = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+        grant_digest = hashlib.sha256(grant.encode()).hexdigest()
+        browser_digest = hashlib.sha256(browser.encode()).hexdigest()
+        assert sql(f"""SELECT stage_google_grant(decode('{grant_digest}','hex'),
+            decode('{browser_digest}','hex'),'https://accounts.google.com','loopback-subject',{revision})""") == "t"
+        cookies = browser_pair + "; __Host-hwmon-grant=" + grant
+        return browser_pair, {"Cookie": cookies, "Origin": "https://monitor.test"}
+
+    browser_pair, trusted = handoff(browser_cookie, 1)
+    cookies = trusted["Cookie"]
     google_request("POST", "finish", 403, dict(trusted, Origin="https://other.test"))
     google_request("POST", "finish", 401, dict(trusted, Cookie=cookies + "; " + browser_pair))
     headers, response = google_request("POST", "finish", 200, trusted)
@@ -137,10 +154,31 @@ def test_google(database):
            VALUES(decode('{logout_digest}','hex'),'https://accounts.google.com','loopback-subject',1)""")
     api("logout", "g." + logout_token, {}, 204)
     api("dashboard", "g." + logout_token, expected=401)
+    enrollment = api("auth/totp/enroll", key, {})
+    codes = api("auth/totp/confirm", key, dict(enrollment=enrollment["enrollment"],
+                                               code=totp_code(enrollment["secret"])))["recovery_codes"]
     sql("UPDATE authentication_policy SET totp_enabled=true,revision=revision+1")
-    assert api("auth/google") == {"enabled": False}
+    assert api("auth/google") == {"enabled": True}
+    assert api("auth/options") == {"totp_enabled": True}
     api("dashboard", key, expected=401)
+    headers, _ = google_request("GET", "start", 303)
+    _, mfa = handoff(headers["Set-Cookie"], 2)
+    google_request("POST", "finish", 428, mfa)
+    _, response = google_request("POST", "finish", 200, mfa, {"second_factor": codes[0]})
+    verified = response["token"]
+    assert api("dashboard", verified)["actor"] == "google/loopback-subject"
+    assert sql("SELECT count(*) FROM google_oidc_sessions WHERE totp_verified") == "1"
+    headers, _ = google_request("GET", "start", 303)
+    _, retry = handoff(headers["Set-Cookie"], 2)
+    google_request("POST", "finish", 401, retry, {"second_factor": codes[0]})
+    google_request("POST", "finish", 200, retry, {"second_factor": codes[1]})
+
+    sql("UPDATE authentication_policy SET google_oidc_enabled=false,revision=revision+1")
+    assert api("auth/google") == {"enabled": False}
+    assert api("auth/options") == {"totp_enabled": True}
+    api("dashboard", verified, expected=401)
     print("PASS Google browser start, same-origin handoff, cookie clearing and bearer policy")
+    print("PASS Google plus TOTP handoff, policy independence and replay rejection")
 
 
 def test_totp_enrollment(database):
@@ -148,28 +186,20 @@ def test_totp_enrollment(database):
         return sp.check_output(["psql", database, "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", statement],
                                text=True).strip()
 
-    def otp(secret, offset=0):
-        raw = base64.b32decode(secret + "=" * (-len(secret) % 8))
-        step = int(time.time()) // 30 + offset
-        signed = hmac.digest(raw, struct.pack(">Q", step), "sha1")
-        start = signed[-1] & 15
-        value = int.from_bytes(signed[start:start + 4], "big") & 0x7FFFFFFF
-        return f"{value % 1000000:06d}"
-
     api("auth/totp/enroll", ADMIN, {}, 403)
     local_password = secrets.token_hex(16)
     local = api("local-admin", ADMIN,
                 dict(username="hwadmin", password=local_password, confirmation=local_password))["token"]
     initial = api("auth/totp/enroll", local, {})
     other = api("local-admin", payload=dict(username="hwadmin", password=local_password))["token"]
-    valid = dict(enrollment=initial["enrollment"], code=otp(initial["secret"]))
+    valid = dict(enrollment=initial["enrollment"], code=totp_code(initial["secret"]))
     api("auth/totp/confirm", other, valid, 401)
     wrong = str((int(valid["code"]) + 1) % 1000000).zfill(6)
-    recent = {otp(initial["secret"]), otp(initial["secret"], -1), otp(initial["secret"], 1)}
+    recent = {totp_code(initial["secret"]), totp_code(initial["secret"], -1), totp_code(initial["secret"], 1)}
     while wrong in recent:
         wrong = str((int(wrong) + 1) % 1000000).zfill(6)
     api("auth/totp/confirm", local, dict(valid, code=wrong), 401)
-    valid["code"] = otp(initial["secret"])
+    valid["code"] = totp_code(initial["secret"])
     codes = api("auth/totp/confirm", local, valid)["recovery_codes"]
     assert len(set(codes)) == 8 and all(len(code) == 26 for code in codes)
     api("auth/totp/confirm", local, valid, 401)
@@ -185,7 +215,7 @@ def test_totp_enrollment(database):
     ldap = api("login", payload=dict(username="localtest", password=PASSWORD))["token"]
     ldap_enrollment = api("auth/totp/enroll", ldap, {})
     api("auth/totp/confirm", ldap, dict(enrollment=ldap_enrollment["enrollment"],
-                                       code=otp(ldap_enrollment["secret"])))
+                                       code=totp_code(ldap_enrollment["secret"])))
     sql("""UPDATE authentication_policy SET totp_enabled=true,revision=revision+1;
            UPDATE totp_factors SET last_step=NULL WHERE provider='ldap'""")
     api("dashboard", local, expected=401)
@@ -199,7 +229,7 @@ def test_totp_enrollment(database):
 
     directory = dict(username="localtest", password=PASSWORD)
     api("login", payload=directory, expected=428)
-    current = otp(ldap_enrollment["secret"])
+    current = totp_code(ldap_enrollment["secret"])
     ldap_mfa = api("login", payload=dict(directory, second_factor=current))["token"]
     assert api("dashboard", ldap_mfa)["actor"] == "ldap/localtest"
     api("login", payload=dict(directory, second_factor=current), expected=401)

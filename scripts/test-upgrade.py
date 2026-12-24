@@ -116,9 +116,9 @@ def verify_google_session(sql):
     sql(f"INSERT INTO google_oidc_identities(issuer,subject,role) VALUES ({issuer},{subject},'viewer')")
     assert sql(stage) == "f"
     sql("UPDATE authentication_policy SET google_oidc_enabled=true,totp_enabled=true")
-    assert sql(stage) == "f"
-    sql("UPDATE authentication_policy SET totp_enabled=false")
     assert sql(stage) == "t"
+    assert sql(consume) == "f"
+    sql("UPDATE authentication_policy SET totp_enabled=false")
     assert sql(stage) == "f"
     assert sql(f"SELECT consume_google_grant({grant},{wrong},{session})") == "f"
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -235,7 +235,7 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38)") != "22":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39)") != "23":
         raise RuntimeError("missing migrations")
     if request("auth-policy", admin) != {
         "revision": 1, "google_oidc_enabled": False, "totp_enabled": False

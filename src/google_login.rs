@@ -120,10 +120,10 @@ async fn enabled(a: &App) -> Result<bool> {
         return Ok(false);
     }
     let row = a.db.query_one(
-        "SELECT google_oidc_enabled AND NOT totp_enabled FROM authentication_policy WHERE singleton",
+        "SELECT google_oidc_enabled,totp_enabled FROM authentication_policy WHERE singleton",
         &[],
     ).await.map_err(db_err)?;
-    Ok(row.get(0))
+    Ok(row.get::<_, bool>(0) && (!row.get::<_, bool>(1) || a.totp.is_some()))
 }
 
 pub async fn status(State(a): Shared) -> Result<impl IntoResponse> {
@@ -243,7 +243,17 @@ pub async fn callback(
     Ok((Code::SEE_OTHER, headers))
 }
 
-pub async fn finish(State(a): Shared, headers: HeaderMap) -> Result<impl IntoResponse> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoogleFinish {
+    second_factor: Option<String>,
+}
+
+pub async fn finish(
+    State(a): Shared,
+    headers: HeaderMap,
+    answer: Option<Json<GoogleFinish>>,
+) -> Result<impl IntoResponse> {
     let login = a.google.as_ref().ok_or(Code::NOT_FOUND)?;
     if headers
         .get(header::ORIGIN)
@@ -255,15 +265,35 @@ pub async fn finish(State(a): Shared, headers: HeaderMap) -> Result<impl IntoRes
     let browser = cookie(&headers, BROWSER_COOKIE)?;
     let grant = cookie(&headers, GRANT_COOKIE)?;
     let binding = OidcBinding::new(&grant, &browser).map_err(|_| Code::UNAUTHORIZED)?;
+    let row = a.db.query_opt(
+        "SELECT g.subject,g.policy_revision,p.totp_enabled FROM google_oidc_grants g
+         JOIN authentication_policy p ON p.singleton AND p.revision=g.policy_revision
+         JOIN google_oidc_identities i USING (issuer,subject)
+         WHERE g.digest=$1 AND g.browser_digest=$2 AND g.expires_at>clock_timestamp()
+           AND p.google_oidc_enabled AND i.enabled",
+        &[&binding.state_digest.as_slice(), &binding.browser_digest.as_slice()],
+    ).await.map_err(db_err)?.ok_or(Code::UNAUTHORIZED)?;
+    let (generation, step, recovery) = if row.get::<_, bool>(2) {
+        let subject: String = row.get(0);
+        let revision: i64 = row.get(1);
+        let answer = answer.as_ref().and_then(|Json(body)| body.second_factor.as_deref());
+        let proof = totp_login::prove(&a, "google", &subject, answer, revision).await?;
+        (Some(proof.generation), proof.step, proof.recovery)
+    } else {
+        (None, None, None)
+    };
     let session = new_opaque_secret().map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let digest = opaque_digest(&session).map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let row =
         a.db.query_one(
-            "SELECT consume_google_grant($1,$2,$3)",
+            "SELECT consume_google_grant($1,$2,$3,$4,$5,$6)",
             &[
                 &binding.state_digest.as_slice(),
                 &binding.browser_digest.as_slice(),
                 &digest.as_slice(),
+                &generation,
+                &step,
+                &recovery,
             ],
         )
         .await
