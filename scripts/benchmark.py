@@ -61,7 +61,8 @@ def candidate_recovery(folder, env, sql, restart_cluster):
     queues = ("host_cardbook", "contact_queue", "webhook_queue")
     preserved = (*queues, "contact_policy", "report_schedule",
                  "agent_registrations", "agent_retired_leaves", "agent_revocation_archive",
-                 "authentication_policy", "google_oidc_identities")
+                 "authentication_policy", "google_oidc_identities",
+                 "totp_factors", "totp_recovery_codes")
     report = {}
 
     def manifest():
@@ -196,6 +197,10 @@ def candidate_recovery(folder, env, sql, restart_cluster):
         INSERT INTO google_oidc_sessions(digest,issuer,subject,policy_revision)
         SELECT decode(repeat('dd',32),'hex'),issuer,subject,1
         FROM google_oidc_identities WHERE subject='backup-fixture'""")
+    sql("""INSERT INTO totp_factors(provider,subject,generation,sealed,last_step)
+        VALUES ('local','hwadmin',decode(repeat('ee',32),'hex'),decode(repeat('ab',48),'hex'),1);
+        INSERT INTO totp_recovery_codes(generation,digest)
+        VALUES (decode(repeat('ee',32),'hex'),decode(repeat('aa',32),'hex'))""")
     started = time.monotonic()
     if sql("SELECT count(*) FROM access_audit") == "0":
         raise RuntimeError("missing audit evidence before backup")

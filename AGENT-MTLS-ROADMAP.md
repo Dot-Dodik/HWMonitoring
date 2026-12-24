@@ -324,3 +324,9 @@ Rute Google menyiapkan PKCE, memvalidasi callback, lalu menukar handoff melalui 
 Fixture loopback tidak mengikuti redirect Google. Fixture menguji kebijakan OFF, pembuatan redirect, penolakan Origin lain, cookie duplikat, handoff sekali pakai, izin Viewer, logout dan pencabutan sesi. Pertukaran kode dengan penyedia tiruan dalam alur browser penuh, pengaturan operator, dan 2FA pada semua metode login masih terbuka. Paket tetap 0.3.0.
 
 [Rust push `d086b13`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51659765177/job/159685848248) meminta penyesuaian format pada rute dan konfigurasi. Koreksi mengikuti seluruh perubahan yang dilaporkan rustfmt. Verifikasi perilaku rute masih menunggu CI.
+
+Checkpoint `af9e001` lulus [regresi login loopback dan pemulihan](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51659936312/job/159686411216), [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51659929928), [registrasi agen](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51659929987), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51659936304) dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51659936326).
+
+### Material TOTP dan kode pemulihan
+
+Migrasi 36 menyiapkan faktor terenkripsi yang terikat metode login, subject, dan generasi enrollment. Verifikator menyimpan langkah TOTP terakhir dan menolak langkah yang sudah dipakai atau di luar dua jendela yang diizinkan. Kode pemulihan 128-bit disimpan sebagai digest dan dikonsumsi atomik per generasi. Fungsi konsumsi memeriksa toggle TOTP dan revisi kebijakan. Salinan pemulihan sintetis mempertahankan ciphertext, penanda langkah, dan digest. Modul penyimpanan menerima kunci khusus TOTP. Pendaftaran, sambungan faktor ke sesi, pemisahan kunci pada konfigurasi server, kebijakan Admin, dan matriks empat kombinasi belum terintegrasi. Toggle tetap default OFF dan paket 0.3.0.

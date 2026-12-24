@@ -731,6 +731,17 @@ async fn main() {
                 .await
                 .expect("Google login grants and sessions");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (36) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("TOTP factor migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../totp-factor.sql"))
+                .await
+                .expect("TOTP factor and recovery storage");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();

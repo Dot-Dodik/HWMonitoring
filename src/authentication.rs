@@ -10,6 +10,7 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 pub mod google;
+pub mod totp;
 
 pub struct OidcAttempt {
     state: String,

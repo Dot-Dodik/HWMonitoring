@@ -143,6 +143,41 @@ def verify_google_session(sql):
     print("PASS Google session handoff binding, single use, expiry and policy revocation")
 
 
+def verify_totp_storage(sql):
+    from concurrent.futures import ThreadPoolExecutor
+
+    generation = "decode(repeat('ee',32),'hex')"
+    wrong_generation = "decode(repeat('ff',32),'hex')"
+    digest = "decode(repeat('aa',32),'hex')"
+    current = "floor(extract(epoch FROM clock_timestamp())/30)::bigint"
+    sql(f"""INSERT INTO totp_factors(provider,subject,generation,sealed)
+          VALUES ('local','hwadmin',{generation},decode(repeat('12',48),'hex'));
+        INSERT INTO totp_recovery_codes(generation,digest) VALUES ({generation},{digest})""")
+    use_code = f"SELECT consume_totp_recovery('local','hwadmin',{generation},{digest},1)"
+    sql("UPDATE authentication_policy SET google_oidc_enabled=true")
+    assert sql(use_code) == "f"
+    sql("UPDATE authentication_policy SET google_oidc_enabled=false,totp_enabled=true")
+    assert sql(f"SELECT consume_totp_step('local','hwadmin',{wrong_generation},{current},1)") == "f"
+    assert sql(f"SELECT consume_totp_step('local','hwadmin',{generation},{current}-3,1)") == "f"
+    assert sql(f"SELECT consume_totp_step('local','hwadmin',{generation},{current}+3,1)") == "f"
+    step = sql(f"SELECT {current}")
+    use_step = f"SELECT consume_totp_step('local','hwadmin',{generation},{step},1)"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(sql, [use_step, use_step])) == ["f", "t"]
+    assert sql(use_step) == "f"
+    assert sql(f"SELECT consume_totp_recovery('ldap','hwadmin',{generation},{digest},1)") == "f"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(sql, [use_code, use_code])) == ["f", "t"]
+    sql(f"INSERT INTO totp_recovery_codes(generation,digest) VALUES ({generation},{digest})")
+    sql("UPDATE authentication_policy SET revision=2")
+    assert sql(use_step) == "f"
+    assert sql(use_code) == "f"
+    assert sql(f"SELECT consume_totp_recovery('local','hwadmin',{generation},{digest},2)") == "t"
+    sql("DELETE FROM totp_factors")
+    sql("UPDATE authentication_policy SET totp_enabled=false,revision=1")
+    print("PASS TOTP enrollment binding, accepted window, replay and one-time recovery codes")
+
+
 def verify_restore(sql):
     result = sql("""SELECT (SELECT max(revision) FROM rustmon_migrations),
         h.alias,c.ack,c.rule_warn,c.rule_crit,s.value,b.revision,
@@ -200,7 +235,7 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35)") != "19":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36)") != "20":
         raise RuntimeError("missing migrations")
     if request("auth-policy", admin) != {
         "revision": 1, "google_oidc_enabled": False, "totp_enabled": False
@@ -212,6 +247,7 @@ def verify(port, token, admin, sql, server, revision):
         verify_oidc_attempts(sql)
         verify_google_identity(sql)
         verify_google_session(sql)
+        verify_totp_storage(sql)
         verify_export(request("checks/1/xlsx?days=1", admin))
         saved = sql("""SELECT b.revision,b.contacts->'pic'->>'email',q.attempts,
             q.digest_at IS NULL AND q.items IS NULL AND NOT q.escalation,
