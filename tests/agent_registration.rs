@@ -485,6 +485,7 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
         &lab.dir,
         "site-a/lab-node=cmkagent-mtls:127.0.0.1:6556",
         &setup,
+        None,
         false,
     )
     .await;
@@ -536,68 +537,7 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
         ),
     )
     .unwrap();
-    let fingerprint = leaf_pin
-        .iter()
-        .map(|byte| format!("{byte:02X}"))
-        .collect::<Vec<_>>()
-        .join(":");
-
-    tokio::time::timeout(Duration::from_secs(30), async {
-        let mut child = tokio::process::Command::new("/input/cmkagent")
-            .args([
-                "register",
-                "--server",
-                &addr.to_string(),
-                "--site",
-                "site-a",
-            ])
-            .args(["--hostname", "lab-node", "--config"])
-            .arg(&cfg)
-            .current_dir(&agent_dir)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", &agent_dir)
-            .env("TMPDIR", &agent_dir)
-            .env(
-                "CMKAGENT_TLS_OTT",
-                token.strip_prefix("CMK-TOKEN ").unwrap(),
-            )
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("pinned binary");
-        let mut output = child.stdout.take().unwrap();
-        let mut input = child.stdin.take().unwrap();
-        let mut seen = Vec::new();
-        let mut chunk = [0_u8; 1024];
-        loop {
-            let n = output.read(&mut chunk).await.unwrap();
-            assert!(n > 0, "binary ended before certificate confirmation");
-            seen.extend_from_slice(&chunk[..n]);
-            assert!(seen.len() <= 16 * 1024, "unexpected agent output");
-            let text = String::from_utf8_lossy(&seen);
-            if text.contains("Percayai sertifikat server ini untuk registrasi TLS?") {
-                assert!(
-                    text.contains(&format!("SHA-256    : {fingerprint}")),
-                    "receiver pin mismatch; refuse confirmation"
-                );
-                break;
-            }
-        }
-        input.write_all(b"y\n").await.unwrap();
-        drop(input);
-        // Do not log stdout, registry, token or agent key.
-        let mut tail = Vec::new();
-        output.take(16 * 1024).read_to_end(&mut tail).await.unwrap();
-        assert!(
-            child.wait().await.unwrap().success(),
-            "agent registration failed"
-        );
-    })
-    .await
-    .expect("binary registration deadline");
+    register_pinned_binary(&agent_dir, &cfg, addr, "site-a", leaf_pin, &token).await;
 
     let registry: serde_json::Value =
         serde_json::from_slice(&fs::read(agent_dir.join("registered_connections.json")).unwrap())
@@ -677,6 +617,80 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
     receiver_task.await.unwrap().unwrap();
     drop(db);
     db_task.await.unwrap().unwrap();
+}
+
+async fn register_pinned_binary(
+    agent_dir: &std::path::Path,
+    cfg: &std::path::Path,
+    addr: SocketAddr,
+    site: &str,
+    leaf_pin: Fingerprint,
+    token: &str,
+) {
+    use std::{process::Stdio, time::Duration};
+
+    let fingerprint = leaf_pin
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut child = tokio::process::Command::new("/input/cmkagent")
+            .args([
+                "register",
+                "--server",
+                &addr.to_string(),
+                "--site",
+                site,
+            ])
+            .args(["--hostname", "lab-node", "--config"])
+            .arg(cfg)
+            .current_dir(agent_dir)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", agent_dir)
+            .env("TMPDIR", agent_dir)
+            .env(
+                "CMKAGENT_TLS_OTT",
+                token.strip_prefix("CMK-TOKEN ").unwrap(),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("pinned binary");
+        let mut output = child.stdout.take().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut seen = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        loop {
+            let n = output.read(&mut chunk).await.unwrap();
+            assert!(n > 0, "binary ended before certificate confirmation");
+            seen.extend_from_slice(&chunk[..n]);
+            assert!(seen.len() <= 16 * 1024, "unexpected agent output");
+            let text = String::from_utf8_lossy(&seen);
+            if text.contains("Percayai sertifikat server ini untuk registrasi TLS?") {
+                assert!(
+                    text.contains(&format!("SHA-256    : {fingerprint}")),
+                    "receiver pin mismatch; refuse confirmation"
+                );
+                break;
+            }
+        }
+        input.write_all(b"y\n").await.unwrap();
+        drop(input);
+        // Do not log stdout, registry, token or agent key.
+        let mut tail = Vec::new();
+        output.take(16 * 1024).read_to_end(&mut tail).await.unwrap();
+        assert!(
+            child.wait().await.unwrap().success(),
+            "agent registration failed"
+        );
+    })
+    .await
+    .expect("binary registration deadline");
 }
 
 async fn verify_binary_pull(
@@ -771,7 +785,7 @@ async fn verify_binary_pull(
     });
     let target = format!("site-a/lab-node=cmkagent-mtls:{address}");
     let (mut scheduler, admin_addr) =
-        candidate_server(ca.parent().unwrap(), &target, &settings, true).await;
+        candidate_server(ca.parent().unwrap(), &target, &settings, None, true).await;
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let stored: bool = db
@@ -890,6 +904,7 @@ async fn candidate_server(
     directory: &std::path::Path,
     target: &str,
     config: &serde_json::Value,
+    receiver: Option<&serde_json::Value>,
     embedded: bool,
 ) -> (tokio::process::Child, SocketAddr) {
     use std::{process::Stdio, time::Duration};
@@ -913,6 +928,9 @@ async fn candidate_server(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    if let Some(config) = receiver {
+        command.env("HWMON_AGENT_RECEIVER_LAB", config.to_string());
+    }
     drop(reserve);
     let mut server = command.spawn().expect("candidate server");
     let mut stdout = tokio::io::BufReader::new(server.stdout.take().unwrap());
@@ -931,6 +949,221 @@ async fn candidate_server(
     // Keep the stdout pipe open for the lifetime of the server.
     server.stdout = Some(stdout.into_inner());
     (server, address)
+}
+
+struct SiteProbe {
+    server: tokio::process::Child,
+    api: SocketAddr,
+    receiver: SocketAddr,
+    id: i64,
+    ca: PathBuf,
+    ca_pin: Fingerprint,
+    receiver_pin: Fingerprint,
+}
+
+async fn build_isolation_site(lab: &Lab, site: &str, agent: SocketAddr) -> SiteProbe {
+    let ca = lab.dir.join(format!("{site}-ca"));
+    let leaf = lab.dir.join(format!("{site}-receiver"));
+    let poller = lab.dir.join(format!("{site}-poller"));
+    let ca_pin = provision(&ca, site).unwrap();
+    let receiver_pin = issue_local(
+        &ca,
+        &leaf,
+        site,
+        ca_pin,
+        LocalRole::Receiver("127.0.0.1"),
+    )
+    .unwrap();
+    let poller_pin = issue_local(&ca, &poller, site, ca_pin, LocalRole::Poller).unwrap();
+    let reserve = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let receiver = reserve.local_addr().unwrap();
+    let receiver_config = json!({
+        "bind":receiver.to_string(), "site":site, "ca":ca, "leaf":leaf,
+        "ca_pin":data_encoding::HEXLOWER.encode(&ca_pin),
+        "leaf_pin":data_encoding::HEXLOWER.encode(&receiver_pin)
+    });
+    let pull_config = json!({
+        "site":site, "ca":ca, "poller":poller,
+        "ca_pin":data_encoding::HEXLOWER.encode(&ca_pin),
+        "poller_pin":data_encoding::HEXLOWER.encode(&poller_pin)
+    });
+    let target = format!("{site}/lab-node=cmkagent-mtls:{agent}");
+    drop(reserve);
+    let (server, api) =
+        candidate_server(&lab.dir, &target, &pull_config, Some(&receiver_config), false).await;
+    let host = json!({
+        "site":site, "host":"lab-node", "mode":"pull", "status":"enabled", "alias":"Isolation lab"
+    })
+    .to_string();
+    let (status, data, _) = admin_api(api, "/api/hosts", LAB_ADMIN, Some(&host)).await;
+    assert_eq!(status, StatusCode::OK);
+    let id = data["id"].as_i64().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while TcpStream::connect(receiver).await.is_err() {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("site receiver startup deadline");
+    SiteProbe {
+        server,
+        api,
+        receiver,
+        id,
+        ca,
+        ca_pin,
+        receiver_pin,
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires pinned binary and networkless disposable lab"]
+async fn m_tls_site_revocation_isolated_in_networkless_lab() {
+    use std::{process::Stdio, time::Duration};
+
+    require_binary_lab();
+    let lab = Lab::new();
+    let (db, db_task) = lab.connect().await;
+    let reserve = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = reserve.local_addr().unwrap();
+    let mut a = build_isolation_site(&lab, "site-a", address).await;
+    let mut b = build_isolation_site(&lab, "site-b", address).await;
+    assert_ne!(a.ca_pin, b.ca_pin);
+
+    let directory = lab.dir.join("isolated-agent");
+    DirBuilder::new().mode(0o700).create(&directory).unwrap();
+    let cfg = directory.join("agent.toml");
+    let mut settings = format!(
+        "[agent]\nhostname = \"lab-node\"\nport = {}\n[network]\nallowed_servers = \"127.0.0.1\"\nallow_all_private = false\n[ping]\nenabled = false\n[push]\nenabled = false\n[update]\nenabled = false\nallow_restart = false\n[tls]\nmode = \"required\"\nauto_import_legacy = false\nauto_renew = false\n[paths]\ndata_dir = \"{}\"\n",
+        address.port(),
+        directory.display()
+    );
+    settings.push_str("\n[sections]\nagent_status = true\n");
+    for name in "uptime cpu_load cpu_util memory win_license hw_sw_inventory transport_status cpu_info fan_health battery_health ram_usage ram_health storage_usage storage_health network_info os_office_info remote_support".split_whitespace() {
+        settings.push_str(name);
+        settings.push_str(" = false\n");
+    }
+    fs::write(&cfg, settings).unwrap();
+    let token_a = stage(&db, "site-a", "lab-node", a.ca_pin).await;
+    let token_b = stage(&db, "site-b", "lab-node", b.ca_pin).await;
+    let tls_b = client_tls(fs::read(b.ca.join("ca.der")).unwrap());
+    let (status, _) = request(
+        b.receiver,
+        tls_b,
+        "/site-b/agent-receiver/register_existing_token",
+        &token_a,
+        body("lab-node", CSR),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    register_pinned_binary(&directory, &cfg, a.receiver, "site-a", a.receiver_pin, &token_a).await;
+    register_pinned_binary(&directory, &cfg, b.receiver, "site-b", b.receiver_pin, &token_b).await;
+    let registry: serde_json::Value =
+        serde_json::from_slice(&fs::read(directory.join("registered_connections.json")).unwrap())
+            .unwrap();
+    let uuid_a = registry["pull"]["127.0.0.1/site-a"]["uuid"].as_str().unwrap();
+    let uuid_b = registry["pull"]["127.0.0.1/site-b"]["uuid"].as_str().unwrap();
+    assert_ne!(uuid_a, uuid_b);
+
+    drop(reserve);
+    let mut agent = tokio::process::Command::new("/input/cmkagent")
+        .args(["run", "--config"])
+        .arg(&cfg)
+        .current_dir(&directory)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &directory)
+        .env("TMPDIR", &directory)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while TcpStream::connect(address).await.is_err() {
+            assert!(agent.try_wait().unwrap().is_none());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("dual-site agent startup deadline");
+
+    let path_a = format!("/api/hosts/{}/poll", a.id);
+    let path_b = format!("/api/hosts/{}/poll", b.id);
+    for (site, path) in [(&a, &path_a), (&b, &path_b)] {
+        assert_eq!(
+            admin_api(site.api, path, LAB_ADMIN, Some("{}")).await.0,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let saved: String = db
+        .query_one(
+            "SELECT last_seen::text FROM monitored_hosts WHERE id=$1",
+            &[&a.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let b_pin: String = db
+        .query_one(
+            "SELECT encode(leaf_pin,'hex') FROM agent_registrations WHERE host_id=$1",
+            &[&b.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let wrong_site = format!("/api/hosts/{}/agent-enrollment", b.id);
+    assert_eq!(
+        admin_api(a.api, &wrong_site, LAB_ADMIN, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let revoke = format!("/api/hosts/{}/agent-enrollment/revoke", a.id);
+    let pin: String = db
+        .query_one(
+            "SELECT encode(leaf_pin,'hex') FROM agent_registrations WHERE host_id=$1",
+            &[&a.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let input = json!({"revision":1, "leaf_pin":pin}).to_string();
+    assert_eq!(
+        admin_api(a.api, &revoke, LAB_ADMIN, Some(&input)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        admin_api(a.api, &path_a, LAB_ADMIN, Some("{}")).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        admin_api(b.api, &path_b, LAB_ADMIN, Some("{}")).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let unchanged: String = db
+        .query_one(
+            "SELECT last_seen::text FROM monitored_hosts WHERE id=$1",
+            &[&a.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(saved, unchanged);
+    let isolated: bool = db
+        .query_one(
+            "SELECT revoked_at IS NULL AND leaf_pin=decode($2,'hex')
+             FROM agent_registrations WHERE host_id=$1",
+            &[&b.id, &b_pin],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(isolated);
+
+    agent.kill().await.unwrap();
+    a.server.kill().await.unwrap();
+    b.server.kill().await.unwrap();
+    drop(db);
+    db_task.await.unwrap().unwrap();
 }
 
 async fn admin_api(

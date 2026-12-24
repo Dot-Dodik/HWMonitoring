@@ -81,4 +81,4 @@ jobs:
             --env HOME=/tmp --env TMPDIR=/tmp --env PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin \
             --mount "type=bind,src=$RUNNER_TEMP/registration-lab,dst=/input,readonly" \
             --entrypoint /input/registration-test "$image" \
-            --ignored --exact receiver_registers_pinned_binary_in_networkless_lab
+            --ignored --test-threads=1 networkless_lab

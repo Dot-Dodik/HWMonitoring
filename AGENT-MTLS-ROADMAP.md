@@ -35,8 +35,8 @@ Jalankan `python3 tests/test-cmkagent-wire.py` untuk fixture sintetis. Fixture m
 | D | Pull mTLS 6556 dengan SNI UUID, verifikasi rantai dan identitas kedua sisi, batas waktu menyeluruh dan batas ukuran dekompresi; gagal tertutup pada sertifikat palsu, kedaluwarsa, frame rusak | Lulus di lab pada 2af6975 |
 | E | Renewal, revocation dan pemulihan; audit aman tanpa rahasia | Lulus di lab pada a58c00d |
 | F | Manajemen agen melalui API dan UI sesuai RBAC; operator hanya melihat status, Admin mengubah identitas | Lulus di lab pada 3264afd |
-| G | Add Host, Rescan dua kali, Accept All; layanan tidak diduplikasi, Ignore tetap berlaku | Parsial: probe API binary asli menunggu CI |
-| H | Dua site sintetis, dua identitas; pencabutan satu tidak memutus yang lain | Terbuka |
+| G | Add Host, Rescan dua kali, Accept All; layanan tidak diduplikasi, Ignore tetap berlaku | Lulus di lab pada 9e30a63 |
+| H | Dua site sintetis, dua identitas; pencabutan satu tidak memutus yang lain | Probe dua site menunggu CI |
 
 Implementasi B memerlukan pemilihan pustaka PKI Rust yang terawat dan kompatibel dengan MSRV 1.88 serta Cargo.lock. Desain minimal: CA agen terpisah dari CA HTTPS UI, kunci signer tidak tersedia bagi sesi browser, peran sertifikat receiver/poller/agen dibatasi, prosedur backup dan restore menguji fingerprint sebelum pemakaian kembali. Jangan menjalankan receiver atau mengubah konfigurasi default sebelum B dan C lolos uji. Pertahankan versi paket 0.3.0 selama cabang kandidat belum siap.
 
@@ -256,3 +256,9 @@ Checkpoint `3264afd`: tahap F lulus di lab. [Rust push dan tes DOM](https://gith
 Probe membuat host melalui API, mendaftarkan agen nyata, lalu menjalankan dua rescan, Ignore pada check status agen, dan Accept All untuk layanan baru yang tersisa. Uji memeriksa satu baris per ID dan nama, keputusan Ignore yang bertahan setelah rescan, dan status akhir di API. Tempat pengujian tetap container tanpa jaringan eksternal. Menunggu CI.
 
 Checkpoint `e3bc7a0`: [uji binary asli](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51608588656/job/159514862176) lulus penambahan host, dua rescan, Ignore, dan Accept All. [Benchmark lab](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51608597759/job/159514892595) lulus. [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51608588658/job/159514862356) berhenti pada tiga penyesuaian rustfmt. Koreksi hanya menyentuh format tes dan menunggu CI ulang sebelum tahap H.
+
+Checkpoint `9e30a63`: tahap G lulus di lab. [Binary asli dan discovery](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51610205072), [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51610205060), [Rust PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51610216191), Windows dan Android lulus.
+
+### Tahap H: isolasi dua site
+
+Probe membuat dua server kandidat pada loopback dengan PostgreSQL sementara bersama, CA, receiver, poller dan UUID berbeda. Agen Linux yang sama memakai hostname yang sama dan dua entri registry. Site B menolak token milik site A. Keduanya harus berhasil menarik data sebelum revocation. Setelah Admin mencabut A, pull A harus menghasilkan 409 dan tidak memperbarui last_seen. Pull B harus tetap berhasil dengan pin yang sama. API status A juga harus menolak ID host B. Tes dijalankan serial di container tanpa jaringan eksternal. Implementasi tetap satu site per proses server. Hasil menunggu CI.
