@@ -16,11 +16,7 @@ const RECOVERY_CHARS: usize = 26;
 /// This key is dedicated to TOTP and is separate from the OIDC attempt key.
 pub struct TotpStorageKey(LessSafeKey);
 
-fn binding(
-    provider: &str,
-    subject: &str,
-    generation: &[u8; 32],
-) -> Result<Vec<u8>, Unspecified> {
+fn binding(provider: &str, subject: &str, generation: &[u8; 32]) -> Result<Vec<u8>, Unspecified> {
     if !matches!(provider, "local" | "ldap" | "google")
         || !(1..=255).contains(&subject.len())
         || !subject.bytes().all(|byte| byte.is_ascii_graphic())
@@ -101,7 +97,11 @@ pub fn recovery_digest(code: &str) -> Result<[u8; 32], Unspecified> {
         return Err(Unspecified);
     }
     let canonical = Zeroizing::new(code.to_ascii_uppercase());
-    let raw = Zeroizing::new(BASE32_NOPAD.decode(canonical.as_bytes()).map_err(|_| Unspecified)?);
+    let raw = Zeroizing::new(
+        BASE32_NOPAD
+            .decode(canonical.as_bytes())
+            .map_err(|_| Unspecified)?,
+    );
     digest(&SHA256, raw.as_ref())
         .as_ref()
         .try_into()
@@ -121,11 +121,16 @@ mod tests {
         let sealed = key.seal("ldap", "fixture", &generation, &secret).unwrap();
         let same = key.open("ldap", "fixture", &generation, &sealed).unwrap();
         assert_eq!(same.verify("287082", 59, None), Some(1));
-        assert_ne!(key.seal("ldap", "fixture", &generation, &secret).unwrap(), sealed);
+        assert_ne!(
+            key.seal("ldap", "fixture", &generation, &secret).unwrap(),
+            sealed
+        );
         assert!(key.open("google", "fixture", &generation, &sealed).is_err());
         assert!(key.open("ldap", "Fixture", &generation, &sealed).is_err());
         assert!(key.open("ldap", "fixture", &[6; 32], &sealed).is_err());
-        assert!(wrong_key.open("ldap", "fixture", &generation, &sealed).is_err());
+        assert!(wrong_key
+            .open("ldap", "fixture", &generation, &sealed)
+            .is_err());
         let mut tampered = sealed;
         tampered[NONCE_LEN] ^= 1;
         assert!(key.open("ldap", "fixture", &generation, &tampered).is_err());
@@ -137,7 +142,10 @@ mod tests {
         let code = new_recovery_code().unwrap();
         let other = new_recovery_code().unwrap();
         assert_eq!(code.len(), RECOVERY_CHARS);
-        assert_ne!(recovery_digest(&code).unwrap(), recovery_digest(&other).unwrap());
+        assert_ne!(
+            recovery_digest(&code).unwrap(),
+            recovery_digest(&other).unwrap()
+        );
         assert_eq!(
             recovery_digest(&code).unwrap(),
             recovery_digest(&code.to_ascii_lowercase()).unwrap()

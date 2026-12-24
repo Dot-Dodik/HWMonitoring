@@ -330,3 +330,5 @@ Checkpoint `af9e001` lulus [regresi login loopback dan pemulihan](https://github
 ### Material TOTP dan kode pemulihan
 
 Migrasi 36 menyiapkan faktor terenkripsi yang terikat metode login, subject, dan generasi enrollment. Verifikator menyimpan langkah TOTP terakhir dan menolak langkah yang sudah dipakai atau di luar dua jendela yang diizinkan. Kode pemulihan 128-bit disimpan sebagai digest dan dikonsumsi atomik per generasi. Fungsi konsumsi memeriksa toggle TOTP dan revisi kebijakan. Salinan pemulihan sintetis mempertahankan ciphertext, penanda langkah, dan digest. Modul penyimpanan menerima kunci khusus TOTP. Pendaftaran, sambungan faktor ke sesi, pemisahan kunci pada konfigurasi server, kebijakan Admin, dan matriks empat kombinasi belum terintegrasi. Toggle tetap default OFF dan paket 0.3.0.
+
+[Rust push `6c83b79`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51661075519/job/159690175805) meminta penyesuaian format modul TOTP. Koreksi mengikuti keluaran rustfmt. Uji faktor, replay, dan pemulihan tetap menunggu CI lengkap.
