@@ -30,7 +30,7 @@ Jalankan `python3 tests/test-cmkagent-wire.py` untuk fixture sintetis. Fixture m
 | Tahap | Batas dan hasil yang harus dibuktikan | Status |
 |---|---|---|
 | A | Audit sumber terkunci, fixture wire dan identitas; verifikasi terhadap agen asli di lab tanpa koneksi luar | Lulus audit wire dan binary asli; isolasi antarsite tetap terbuka di H |
-| B | CA independen; kunci privat di penyimpanan terbatas, rotasi dan restore teruji. Jangan salin CA Caddy atau Checkmk. | Parsial: fondasi CA offline, menunggu CI dan uji peran |
+| B | CA independen; kunci privat di penyimpanan terbatas, rotasi dan restore teruji. Jangan salin CA Caddy atau Checkmk. | Parsial: CA offline lulus CI, sertifikat peran lokal menunggu CI |
 | C | Receiver HTTPS port 8001 dapat dikonfigurasi; token sekali pakai yang terikat site/host, TTL, validasi CSR dan transaksi konflik | Terbuka |
 | D | Pull mTLS 6556 dengan SNI UUID, verifikasi rantai dan identitas kedua sisi, batas waktu menyeluruh dan batas ukuran dekompresi; gagal tertutup pada sertifikat palsu, kedaluwarsa, frame rusak | Terbuka |
 | E | Renewal, revocation dan pemulihan; audit aman tanpa rahasia | Terbuka |
@@ -102,3 +102,11 @@ Modul `src/agent_pki.rs` menggunakan rcgen 0.13.2 (ring), dengan versi dan check
 - Pengujian Rust menyiapkan direktori sementara, dua CA independen, backup dan restore setelah penghapusan sumber, rotasi staged, serta penolakan pin/site/kunci/izin/symlink yang salah. Tidak ada listener, database, penggunaan data produksi atau perubahan Compose. Validasi manifest dan referensi lockfile lulus secara statis; kompilasi MSRV, Clippy, unit test dan CI regresi masih menunggu Actions.
 
 Checkpoint `f7c964b`: [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51514349545/job/159203021196) dan [Rust PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51514356551) gagal kompilasi E0639 karena `CertificateParams` non-exhaustive di rcgen 0.13.2; lockfile dan format telah diterima. [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51514356606) serta [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51514356545) lulus. Perbaikan memakai konstruktor `CertificateParams::new` dan pengaturan field publik, tanpa mengubah kontrak CA. CI ulang diperlukan.
+
+Checkpoint `fae76a4`: [Rust PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51514922100/job/159204870236), [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51514915253), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51514922096) dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51514922106) lulus. Kedua unit test CA (restore/rotasi staged dan penolakan izin, symlink, pin serta kunci yang salah) lulus.
+
+### Tahap B: sertifikat peran lokal
+
+Penerbitan offline receiver dan poller memakai CA site yang sudah dipin. Receiver hanya serverAuth, SAN DNS/IP dari konfigurasi tepercaya dan CN yang sesuai SAN. Poller hanya clientAuth, CN non-UUID khusus site tanpa SAN. Keduanya ECDSA P-256, CA:FALSE, hanya digitalSignature, berlaku paling lama 90 hari dengan toleransi jam 5 menit dan tidak melewati kedaluwarsa CA. File generasi baru `leaf.der` dan `leaf.pkcs8` mode 0600 di direktori 0700; pin disimpan terpisah. Verifikasi memakai root publik yang dipin, identitas peran, fingerprint leaf, signature, validity, EKU dan kecocokan key. Tidak perlu membaca kunci CA saat memverifikasi leaf.
+
+Rcgen 0.13.2 membutuhkan objek issuer untuk signing; parameter CA yang sudah dipin direkonstruksi dari site dan waktu berlaku, lalu signature leaf diperiksa terhadap DER CA asli sebelum disimpan. Tidak ada dependensi baru atau perubahan port. Unit test mencakup penerbitan setelah restore, nama DNS/IP, pertukaran peran, CA/site salah, pin salah, nama wildcard/UUID, larangan overwrite dan penolakan leaf lama oleh CA baru. CI perubahan baru belum diketahui. Penerbitan CSR agen RSA dan pengujian HTTPS/mTLS native tetap terbuka. Aktivasi pin, distribusi leaf, pembatasan trust serta revocation tidak diaktifkan.
