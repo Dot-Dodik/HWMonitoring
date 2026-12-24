@@ -776,7 +776,9 @@ async fn main() {
         views: Default::default(),
         directory: identity::Directory::load(),
         #[cfg(unix)]
-        google: (role != "worker").then(google_login::GoogleLogin::load).flatten(),
+        google: (role != "worker")
+            .then(google_login::GoogleLogin::load)
+            .flatten(),
         viewer,
         operator,
         writers: ingestion::Writers::open().await,

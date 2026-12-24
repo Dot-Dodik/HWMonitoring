@@ -46,7 +46,10 @@ impl GoogleLogin {
                 .decode(encoded.as_bytes())
                 .expect("invalid GOOGLE_OIDC_STATE_KEY"),
         );
-        let key = key.as_slice().try_into().expect("invalid GOOGLE_OIDC_STATE_KEY length");
+        let key = key
+            .as_slice()
+            .try_into()
+            .expect("invalid GOOGLE_OIDC_STATE_KEY length");
         Some(Self {
             provider: GoogleClient::new(client_id, secret, redirect)
                 .expect("invalid Google OIDC configuration"),
@@ -73,7 +76,10 @@ impl GoogleLogin {
 fn no_store() -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
     headers
 }
 
@@ -121,7 +127,10 @@ async fn enabled(a: &App) -> Result<bool> {
 }
 
 pub async fn status(State(a): Shared) -> Result<impl IntoResponse> {
-    Ok((no_store(), Json(serde_json::json!({ "enabled": enabled(&a).await? }))))
+    Ok((
+        no_store(),
+        Json(serde_json::json!({ "enabled": enabled(&a).await? })),
+    ))
 }
 
 pub async fn start(State(a): Shared) -> Result<impl IntoResponse> {
@@ -132,17 +141,30 @@ pub async fn start(State(a): Shared) -> Result<impl IntoResponse> {
     login.limit_start()?;
     let attempt = OidcAttempt::new().map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let browser = new_opaque_secret().map_err(|_| Code::SERVICE_UNAVAILABLE)?;
-    let (binding, sealed) = login.cipher.seal(&attempt, &browser)
+    let (binding, sealed) = login
+        .cipher
+        .seal(&attempt, &browser)
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
-    let row = a.db.query_one(
-        "SELECT stage_oidc_attempt($1,$2,$3,$4)",
-        &[&binding.state_digest.as_slice(), &binding.browser_digest.as_slice(), &sealed, &ATTEMPT_TTL],
-    ).await.map_err(db_err)?;
+    let row =
+        a.db.query_one(
+            "SELECT stage_oidc_attempt($1,$2,$3,$4)",
+            &[
+                &binding.state_digest.as_slice(),
+                &binding.browser_digest.as_slice(),
+                &sealed,
+                &ATTEMPT_TTL,
+            ],
+        )
+        .await
+        .map_err(db_err)?;
     if !row.get::<_, bool>(0) {
         return Err(Code::NOT_FOUND);
     }
     let mut headers = no_store();
-    redirect(&mut headers, login.provider.authorization_url(&attempt).as_str())?;
+    redirect(
+        &mut headers,
+        login.provider.authorization_url(&attempt).as_str(),
+    )?;
     set_cookie(&mut headers, BROWSER_COOKIE, &browser, ATTEMPT_TTL)?;
     Ok((Code::SEE_OTHER, headers))
 }
@@ -164,25 +186,53 @@ pub async fn callback(
     }
     let browser = cookie(&headers, BROWSER_COOKIE)?;
     let binding = OidcBinding::new(&query.state, &browser).map_err(|_| Code::UNAUTHORIZED)?;
-    let _permit = login.exchanges.try_acquire().map_err(|_| Code::TOO_MANY_REQUESTS)?;
-    let row = a.db.query_opt(
-        "SELECT sealed,policy_revision FROM consume_oidc_attempt($1,$2)",
-        &[&binding.state_digest.as_slice(), &binding.browser_digest.as_slice()],
-    ).await.map_err(db_err)?.ok_or(Code::UNAUTHORIZED)?;
+    let _permit = login
+        .exchanges
+        .try_acquire()
+        .map_err(|_| Code::TOO_MANY_REQUESTS)?;
+    let row =
+        a.db.query_opt(
+            "SELECT sealed,policy_revision FROM consume_oidc_attempt($1,$2)",
+            &[
+                &binding.state_digest.as_slice(),
+                &binding.browser_digest.as_slice(),
+            ],
+        )
+        .await
+        .map_err(db_err)?
+        .ok_or(Code::UNAUTHORIZED)?;
     let sealed: Vec<u8> = row.get(0);
     let revision: i64 = row.get(1);
-    let secrets = login.cipher.open(&binding, &sealed).map_err(|_| Code::UNAUTHORIZED)?;
+    let secrets = login
+        .cipher
+        .open(&binding, &sealed)
+        .map_err(|_| Code::UNAUTHORIZED)?;
     let code = Zeroizing::new(query.code);
-    let identity = login.provider.exchange(&code, &secrets).await.map_err(|error| match error {
-        GoogleClientError::Token => Code::UNAUTHORIZED,
-        GoogleClientError::Configuration | GoogleClientError::Provider => Code::SERVICE_UNAVAILABLE,
-    })?;
+    let identity = login
+        .provider
+        .exchange(&code, &secrets)
+        .await
+        .map_err(|error| match error {
+            GoogleClientError::Token => Code::UNAUTHORIZED,
+            GoogleClientError::Configuration | GoogleClientError::Provider => {
+                Code::SERVICE_UNAVAILABLE
+            }
+        })?;
     let grant = new_opaque_secret().map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let digest = opaque_digest(&grant).map_err(|_| Code::SERVICE_UNAVAILABLE)?;
-    let row = a.db.query_one(
-        "SELECT stage_google_grant($1,$2,$3,$4,$5)",
-        &[&digest.as_slice(), &binding.browser_digest.as_slice(), &identity.issuer(), &identity.subject(), &revision],
-    ).await.map_err(db_err)?;
+    let row =
+        a.db.query_one(
+            "SELECT stage_google_grant($1,$2,$3,$4,$5)",
+            &[
+                &digest.as_slice(),
+                &binding.browser_digest.as_slice(),
+                &identity.issuer(),
+                &identity.subject(),
+                &revision,
+            ],
+        )
+        .await
+        .map_err(db_err)?;
     if !row.get::<_, bool>(0) {
         return Err(Code::UNAUTHORIZED);
     }
@@ -195,7 +245,11 @@ pub async fn callback(
 
 pub async fn finish(State(a): Shared, headers: HeaderMap) -> Result<impl IntoResponse> {
     let login = a.google.as_ref().ok_or(Code::NOT_FOUND)?;
-    if headers.get(header::ORIGIN).and_then(|value| value.to_str().ok()) != Some(login.origin.as_str()) {
+    if headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        != Some(login.origin.as_str())
+    {
         return Err(Code::FORBIDDEN);
     }
     let browser = cookie(&headers, BROWSER_COOKIE)?;
@@ -203,17 +257,27 @@ pub async fn finish(State(a): Shared, headers: HeaderMap) -> Result<impl IntoRes
     let binding = OidcBinding::new(&grant, &browser).map_err(|_| Code::UNAUTHORIZED)?;
     let session = new_opaque_secret().map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let digest = opaque_digest(&session).map_err(|_| Code::SERVICE_UNAVAILABLE)?;
-    let row = a.db.query_one(
-        "SELECT consume_google_grant($1,$2,$3)",
-        &[&binding.state_digest.as_slice(), &binding.browser_digest.as_slice(), &digest.as_slice()],
-    ).await.map_err(db_err)?;
+    let row =
+        a.db.query_one(
+            "SELECT consume_google_grant($1,$2,$3)",
+            &[
+                &binding.state_digest.as_slice(),
+                &binding.browser_digest.as_slice(),
+                &digest.as_slice(),
+            ],
+        )
+        .await
+        .map_err(db_err)?;
     if !row.get::<_, bool>(0) {
         return Err(Code::UNAUTHORIZED);
     }
     let mut headers = no_store();
     set_cookie(&mut headers, BROWSER_COOKIE, "", 0)?;
     set_cookie(&mut headers, GRANT_COOKIE, "", 0)?;
-    Ok((headers, Json(serde_json::json!({ "token": format!("g.{}", session.as_str()) }))))
+    Ok((
+        headers,
+        Json(serde_json::json!({ "token": format!("g.{}", session.as_str()) })),
+    ))
 }
 
 pub async fn identify(a: &App, key: &str) -> Result<User> {
@@ -222,22 +286,34 @@ pub async fn identify(a: &App, key: &str) -> Result<User> {
     }
     let value = key.strip_prefix("g.").ok_or(Code::UNAUTHORIZED)?;
     let digest = opaque_digest(value).map_err(|_| Code::UNAUTHORIZED)?;
-    let row = a.db.query_opt(
-        "SELECT subject,role FROM google_session_identity($1)", &[&digest.as_slice()],
-    ).await.map_err(db_err)?.ok_or(Code::UNAUTHORIZED)?;
+    let row =
+        a.db.query_opt(
+            "SELECT subject,role FROM google_session_identity($1)",
+            &[&digest.as_slice()],
+        )
+        .await
+        .map_err(db_err)?
+        .ok_or(Code::UNAUTHORIZED)?;
     let subject: String = row.get(0);
     let role = match row.get::<_, &str>(1) {
         "operator" => Role::Operator,
         "viewer" => Role::Viewer,
         _ => return Err(Code::FORBIDDEN),
     };
-    Ok(User { actor: format!("google/{subject}"), role })
+    Ok(User {
+        actor: format!("google/{subject}"),
+        role,
+    })
 }
 
 pub async fn logout(a: &App, key: &str) -> Result<Code> {
     let value = key.strip_prefix("g.").ok_or(Code::UNAUTHORIZED)?;
     let digest = opaque_digest(value).map_err(|_| Code::UNAUTHORIZED)?;
-    a.db.execute("DELETE FROM google_oidc_sessions WHERE digest=$1", &[&digest.as_slice()])
-        .await.map_err(db_err)?;
+    a.db.execute(
+        "DELETE FROM google_oidc_sessions WHERE digest=$1",
+        &[&digest.as_slice()],
+    )
+    .await
+    .map_err(db_err)?;
     Ok(Code::NO_CONTENT)
 }
