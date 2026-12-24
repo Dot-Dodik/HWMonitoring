@@ -32,8 +32,8 @@ Jalankan `python3 tests/test-cmkagent-wire.py` untuk fixture sintetis. Fixture m
 | A | Audit sumber terkunci, fixture wire dan identitas; verifikasi terhadap agen asli di lab tanpa koneksi luar | Lulus audit wire dan binary asli; isolasi antarsite tetap terbuka di H |
 | B | CA independen; kunci privat di penyimpanan terbatas, rotasi dan restore teruji. Jangan salin CA Caddy atau Checkmk. | Lulus offline; aktivasi rotasi/restore operasional di E |
 | C | Receiver HTTPS port 8001 dapat dikonfigurasi; token sekali pakai yang terikat site/host, TTL, validasi CSR dan transaksi konflik | Lulus di lab pada 74e8cfa |
-| D | Pull mTLS 6556 dengan SNI UUID, verifikasi rantai dan identitas kedua sisi, batas waktu menyeluruh dan batas ukuran dekompresi; gagal tertutup pada sertifikat palsu, kedaluwarsa, frame rusak | Parsial: integrasi scheduler lab pada pengujian |
-| E | Renewal, revocation dan pemulihan; audit aman tanpa rahasia | Terbuka |
+| D | Pull mTLS 6556 dengan SNI UUID, verifikasi rantai dan identitas kedua sisi, batas waktu menyeluruh dan batas ukuran dekompresi; gagal tertutup pada sertifikat palsu, kedaluwarsa, frame rusak | Lulus di lab pada 2af6975 |
+| E | Renewal, revocation dan pemulihan; audit aman tanpa rahasia | Parsial: transaksi rotasi internal pada pengujian |
 | F | Manajemen agen melalui API dan UI sesuai RBAC; operator hanya melihat status, Admin mengubah identitas | Terbuka |
 | G | Add Host, Rescan dua kali, Accept All; layanan tidak diduplikasi, Ignore tetap berlaku | Terbuka untuk mTLS |
 | H | Dua site sintetis, dua identitas; pencabutan satu tidak memutus yang lain | Terbuka |
@@ -208,3 +208,9 @@ Probe timbal balik binary kini menjalankan migrasi melalui server kandidat, mend
 Checkpoint `7fd21f2`: [penerimaan scheduler](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51573486955) berhenti selama menunggu check. Fixture baru mewarisi `next_poll` 60 detik ke depan, sedangkan batas uji 20 detik. Fixture kini langsung jatuh tempo dan memeriksa layanan `Agent_Status` secara spesifik. Jadwal default aplikasi tetap berlaku.
 
 Checkpoint `c4b323b`: [uji binary asli dan scheduler](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51574504258/job/159401048858) lulus 1/1 dalam 3,15 detik dengan check `Agent_Status` tersimpan. [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51574504435), [Rust PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51574513356), Windows dan Android lulus. Tambahan uji WebPKI memeriksa penolakan sertifikat kedaluwarsa dan CA asing meski pin leaf cocok. Tahap D tetap terbatas ke lab dan menunggu hasil uji tambahan.
+
+Checkpoint `2af6975`: tahap D lulus untuk konfigurasi loopback opt-in. [Binary asli dan scheduler](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51575654470), [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51575654526), [Rust PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51575661993), Windows dan Android lulus. Tes verifier mengonfirmasi penolakan rantai CA asing dan sertifikat kedaluwarsa dengan pin leaf yang cocok.
+
+### Tahap E: transaksi rotasi leaf
+
+Migrasi 29 menambahkan fungsi rotasi internal yang mengunci host dan mencocokkan site, CA, UUID, revisi dan pin aktif. Pergantian DER dan catatan pin lama dipersistenkan dalam satu transaksi. Audit rotasi mencatat fingerprint publik dan waktu, tanpa token atau kunci privat. Uji PostgreSQL memakai penanda DER sintetis untuk konflik lintas site, CA dan revisi, persaingan dua renewal, replay dan penolakan pin lama. Uji pemulihan membandingkan riwayat pin yang terisi. Pemanggil kelak wajib mengautentikasi leaf TLS dan memvalidasi CSR serta sertifikat yang diterbitkan. Endpoint renewal, revocation Admin, kebijakan pemulihan perangkat, dan uji binary renewal masih terbuka.

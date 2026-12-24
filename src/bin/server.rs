@@ -649,6 +649,17 @@ async fn main() {
                 .await
                 .expect("agent enrollment registry");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (29) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("agent rotation migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../agent-rotation.sql"))
+                .await
+                .expect("agent leaf rotation");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();

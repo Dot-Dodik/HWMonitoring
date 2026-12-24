@@ -77,6 +77,33 @@ def exercise(sql):
     assert sql("SELECT encode(leaf_pin,'hex') FROM agent_registrations "
                "WHERE agent_uuid='" + uuid_a + "'") == hashlib.sha256(b"cert-a").hexdigest()
 
+    def rotate(site, uuid, old, new, pin=root_a):
+        return sql(f"SELECT rotate_agent_leaf('{site}','{uuid}',"
+                   f"decode('{pin}','hex'),decode('{old}','hex'),"
+                   f"decode('{new.encode().hex()}','hex'))")
+
+    first_pin = hashlib.sha256(b"cert-a").hexdigest()
+    assert rotate("enroll-b", uuid_a, first_pin, "cert-next", root_b) == "f"
+    assert rotate("enroll-a", uuid_a, first_pin, "cert-next", root_b) == "f"
+    assert rotate("enroll-a", uuid_a, "33" * 32, "cert-next") == "f"
+    assert rotate("enroll-a", uuid_a, first_pin, "cert-a") == "f"
+    assert sorted(race(
+        lambda: rotate("enroll-a", uuid_a, first_pin, "cert-next-a"),
+        lambda: rotate("enroll-a", uuid_a, first_pin, "cert-next-b")
+    )) == ["f", "t"]
+    next_pin = sql("SELECT encode(leaf_pin,'hex') FROM agent_registrations "
+                   "WHERE agent_uuid='" + uuid_a + "'")
+    assert next_pin != first_pin
+    assert rotate("enroll-a", uuid_a, first_pin, "cert-late") == "f"
+    assert rotate("enroll-a", uuid_a, next_pin, "cert-a") == "f"
+    assert sql("SELECT count(*) FROM agent_retired_leaves WHERE site='enroll-a' "
+               f"AND agent_uuid='{uuid_a}' AND previous_pin=decode('{first_pin}','hex') "
+               f"AND next_pin=decode('{next_pin}','hex')") == "1"
+    sql("UPDATE monitored_hosts SET revision=revision+1 WHERE site='enroll-a' AND host='fixture'")
+    assert rotate("enroll-a", uuid_a, next_pin, "cert-stale") == "f"
+    sql("UPDATE monitored_hosts SET revision=revision-1 WHERE site='enroll-a' AND host='fixture'")
+    print("PASS agent leaf rotation: site, CA, current pin, revision, race and retired pin")
+
     expired = stage("enroll-a", "expired", ttl=30)
     sql("""UPDATE agent_enrollments SET created_at=now()-interval '2 minutes',
         expires_at=now()-interval '1 minute' WHERE host='expired'""")
