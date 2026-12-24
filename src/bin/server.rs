@@ -682,6 +682,17 @@ async fn main() {
                 .await
                 .expect("agent identity recovery");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (32) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("authentication policy migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../authentication-policy.sql"))
+                .await
+                .expect("authentication policy");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -831,6 +842,7 @@ async fn main() {
         .route("/api/notifications/{id}/read", post(rules::read))
         .route("/api/delivery", get(delivery::summary))
         .route("/api/audit", get(identity::audit))
+        .route("/api/auth-policy", get(identity::authentication_policy))
         .route("/api/logout", post(identity::logout))
         .route_layer(axum::middleware::from_fn_with_state(
             a.clone(),

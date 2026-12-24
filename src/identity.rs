@@ -208,6 +208,29 @@ pub async fn guard(State(a): Shared, mut req: Request, next: Next) -> Result<Res
     }
     Ok(response)
 }
+pub async fn authentication_policy(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+) -> Result<impl axum::response::IntoResponse> {
+    user.require(Role::Admin)?;
+    let row = a
+        .db
+        .query_one(
+            "SELECT revision,google_oidc_enabled,totp_enabled FROM authentication_policy",
+            &[],
+        )
+        .await
+        .map_err(db_err)?;
+    Ok((
+        [("cache-control", "no-store")],
+        Json(serde_json::json!({
+            "revision": row.get::<_, i64>(0),
+            "google_oidc_enabled": row.get::<_, bool>(1),
+            "totp_enabled": row.get::<_, bool>(2)
+        })),
+    ))
+}
+
 pub async fn audit(State(a): Shared, Extension(user): Extension<User>) -> Result<Json<Value>> {
     user.require(Role::Admin)?;
     let row=a.db.query_one("SELECT coalesce(jsonb_agg(e ORDER BY id DESC),'[]') FROM (SELECT * FROM access_audit ORDER BY id DESC LIMIT 100)e",&[]).await.map_err(db_err)?;

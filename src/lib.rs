@@ -6,6 +6,8 @@ pub mod agent_pull;
 pub mod agent_receiver;
 #[cfg(all(feature = "runtime", unix))]
 pub mod agent_registration;
+#[cfg(all(feature = "runtime", unix))]
+pub mod authentication;
 pub mod bakery;
 pub mod protocol;
 use serde::{Deserialize, Serialize};

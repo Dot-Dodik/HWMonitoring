@@ -60,7 +60,8 @@ def candidate_recovery(folder, env, sql, restart_cluster):
 
     queues = ("host_cardbook", "contact_queue", "webhook_queue")
     preserved = (*queues, "contact_policy", "report_schedule",
-                 "agent_registrations", "agent_retired_leaves", "agent_revocation_archive")
+                 "agent_registrations", "agent_retired_leaves", "agent_revocation_archive",
+                 "authentication_policy")
     report = {}
 
     def manifest():
