@@ -71,7 +71,7 @@ def candidate_recovery(folder, env, sql, restart_cluster):
                       "checks", "samples", "host_inventory", "events", "local_admin",
                       "notifications", "directory_sessions", "host_observations", "rule_history", "dashboard_layouts", "service_maintenance",
                       "access_audit", "agent_enrollments", "oidc_login_attempts",
-                      "google_oidc_grants", "google_oidc_sessions", *preserved):
+                      "google_oidc_grants", "google_oidc_sessions", "totp_enrollment_requests", *preserved):
             result[table] = sql(f"""SELECT count(*),md5(string_agg(payload, ',' ORDER BY payload))
                 FROM (SELECT to_jsonb(t)::text AS payload FROM public.{table} t) records""")
         return result
@@ -200,7 +200,10 @@ def candidate_recovery(folder, env, sql, restart_cluster):
     sql("""INSERT INTO totp_factors(provider,subject,generation,sealed,last_step)
         VALUES ('local','hwadmin',decode(repeat('ee',32),'hex'),decode(repeat('ab',48),'hex'),1);
         INSERT INTO totp_recovery_codes(generation,digest)
-        VALUES (decode(repeat('ee',32),'hex'),decode(repeat('aa',32),'hex'))""")
+        VALUES (decode(repeat('ee',32),'hex'),decode(repeat('aa',32),'hex'));
+        INSERT INTO totp_enrollment_requests
+        VALUES ('ldap','pending-fixture',decode(repeat('aa',32),'hex'),decode(repeat('bb',32),'hex'),
+                decode(repeat('cd',48),'hex'),1,now()+interval '10 minutes')""")
     started = time.monotonic()
     if sql("SELECT count(*) FROM access_audit") == "0":
         raise RuntimeError("missing audit evidence before backup")
@@ -267,7 +270,8 @@ def candidate_recovery(folder, env, sql, restart_cluster):
         if sql("SELECT count(*) FROM directory_sessions") != "0":
             raise RuntimeError("restored sessions were not cleared")
         assert sql("SELECT count(*) FROM agent_enrollments") == "3"
-        for table in ("oidc_login_attempts", "google_oidc_grants", "google_oidc_sessions"):
+        for table in ("oidc_login_attempts", "google_oidc_grants", "google_oidc_sessions",
+                      "totp_enrollment_requests"):
             assert sql(f"SELECT count(*) FROM {table}") == "1"
             sql(f"DELETE FROM {table}")
             assert sql(f"SELECT count(*) FROM {table}") == "0"

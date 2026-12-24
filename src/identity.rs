@@ -94,7 +94,7 @@ impl User {
     }
 }
 
-fn bearer(h: &HeaderMap) -> Option<&str> {
+pub(super) fn bearer(h: &HeaderMap) -> Option<&str> {
     h.get("authorization")?
         .to_str()
         .ok()?
@@ -245,7 +245,7 @@ pub async fn audit(State(a): Shared, Extension(user): Extension<User>) -> Result
 }
 
 /* The slash keeps this principal outside the directory UID namespace. */
-const LOCAL_ACCOUNT: &str = "local/hwadmin";
+pub(super) const LOCAL_ACCOUNT: &str = "local/hwadmin";
 static HASH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 #[derive(Deserialize)]

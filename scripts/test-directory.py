@@ -1,6 +1,7 @@
 """Local-only LDAPS simple bind fixture and role/session/audit integration."""
 import base64
 import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import secrets
 import socketserver
 import ssl
+import struct
 import subprocess as sp
 import tempfile
 import threading
@@ -141,6 +143,47 @@ def test_google(database):
     print("PASS Google browser start, same-origin handoff, cookie clearing and bearer policy")
 
 
+def test_totp_enrollment(database):
+    def sql(statement):
+        return sp.check_output(["psql", database, "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", statement],
+                               text=True).strip()
+
+    def otp(secret, offset=0):
+        raw = base64.b32decode(secret + "=" * (-len(secret) % 8))
+        step = int(time.time()) // 30 + offset
+        signed = hmac.digest(raw, struct.pack(">Q", step), "sha1")
+        start = signed[-1] & 15
+        value = int.from_bytes(signed[start:start + 4], "big") & 0x7FFFFFFF
+        return f"{value % 1000000:06d}"
+
+    api("auth/totp/enroll", ADMIN, {}, 403)
+    local_password = secrets.token_hex(16)
+    local = api("local-admin", ADMIN,
+                dict(username="hwadmin", password=local_password, confirmation=local_password))["token"]
+    initial = api("auth/totp/enroll", local, {})
+    other = api("local-admin", payload=dict(username="hwadmin", password=local_password))["token"]
+    valid = dict(enrollment=initial["enrollment"], code=otp(initial["secret"]))
+    api("auth/totp/confirm", other, valid, 401)
+    wrong = str((int(valid["code"]) + 1) % 1000000).zfill(6)
+    recent = {otp(initial["secret"]), otp(initial["secret"], -1), otp(initial["secret"], 1)}
+    while wrong in recent:
+        wrong = str((int(wrong) + 1) % 1000000).zfill(6)
+    api("auth/totp/confirm", local, dict(valid, code=wrong), 401)
+    valid["code"] = otp(initial["secret"])
+    codes = api("auth/totp/confirm", local, valid)["recovery_codes"]
+    assert len(set(codes)) == 8 and all(len(code) == 26 for code in codes)
+    api("auth/totp/confirm", local, valid, 401)
+    api("auth/totp/enroll", local, {}, 409)
+    assert sql("SELECT provider,subject,octet_length(sealed) FROM totp_factors") == "local|hwadmin|48"
+    digests = set(sql("SELECT encode(digest,'hex') FROM totp_recovery_codes").splitlines())
+    for code in codes:
+        unpadded = code + "=" * (-len(code) % 8)
+        assert hashlib.sha256(base64.b32decode(unpadded)).hexdigest() in digests
+    sql("UPDATE directory_sessions SET expires=now()+interval '20 minutes'")
+    api("auth/totp/enroll", other, {}, 403)
+    print("PASS TOTP enrollment proof, session binding, encrypted storage and recovery digests")
+
+
 with tempfile.TemporaryDirectory() as td, socketserver.TCPServer(("127.0.0.1", 0), Bind) as fixture:
     cert, key, data = [Path(td) / name for name in ("cert", "key", "db")]
     sp.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -163,10 +206,12 @@ with tempfile.TemporaryDirectory() as td, socketserver.TCPServer(("127.0.0.1", 0
                    GOOGLE_OIDC_CLIENT_ID="fixture-client", GOOGLE_OIDC_CLIENT_SECRET="fixture-secret",
                    GOOGLE_OIDC_REDIRECT_URI="https://monitor.test/api/auth/google/callback",
                    GOOGLE_OIDC_STATE_KEY=base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("="),
+                   TOTP_STORAGE_KEY=base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("="),
                    BIND_ADDR="127.0.0.1:18084", POLL_ROLE="central")
         with sp.Popen(["target/debug/server"], env=env) as proc:
             try:
                 test()
+                test_totp_enrollment(env["DATABASE_URL"])
                 test_google(env["DATABASE_URL"])
             finally:
                 proc.terminate()

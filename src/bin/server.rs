@@ -33,12 +33,17 @@ mod receiver_lab;
 mod rules;
 #[path = "../snmp.rs"]
 mod snmp;
+#[cfg(unix)]
+#[path = "../totp_login.rs"]
+mod totp_login;
 struct App {
     #[cfg(unix)]
     enrollment: Option<receiver_lab::EnrollmentSite>,
     directory: Option<identity::Directory>,
     #[cfg(unix)]
     google: Option<google_login::GoogleLogin>,
+    #[cfg(unix)]
+    totp: Option<rustmon::authentication::totp::TotpStorageKey>,
     pull: management::Pull,
     db: Client,
     writers: ingestion::Writers,
@@ -742,6 +747,17 @@ async fn main() {
                 .await
                 .expect("TOTP factor and recovery storage");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (37) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("TOTP enrollment migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../totp-enrollment.sql"))
+                .await
+                .expect("TOTP enrollment requests");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -792,6 +808,8 @@ async fn main() {
             .flatten(),
         viewer,
         operator,
+        #[cfg(unix)]
+        totp: (role != "worker").then(totp_login::load_key).flatten(),
         writers: ingestion::Writers::open().await,
         db,
         agent,
@@ -835,7 +853,7 @@ async fn main() {
                 db_err(e);
             }
             if ticks == 0 {
-                if let Err(e)=maintenance.batch_execute("DELETE FROM directory_sessions WHERE expires<=now(); DELETE FROM oidc_login_attempts WHERE expires_at<=now(); DELETE FROM google_oidc_grants WHERE expires_at<=now(); DELETE FROM google_oidc_sessions WHERE expires_at<=now(); DELETE FROM access_audit WHERE ts<now()-interval '90 days'; DELETE FROM events WHERE ts<now()-interval '30 days'; DELETE FROM notifications WHERE ts<now()-interval '30 days'").await{db_err(e);}
+                if let Err(e)=maintenance.batch_execute("DELETE FROM directory_sessions WHERE expires<=now(); DELETE FROM oidc_login_attempts WHERE expires_at<=now(); DELETE FROM google_oidc_grants WHERE expires_at<=now(); DELETE FROM google_oidc_sessions WHERE expires_at<=now(); DELETE FROM totp_enrollment_requests WHERE expires_at<=now(); DELETE FROM access_audit WHERE ts<now()-interval '90 days'; DELETE FROM events WHERE ts<now()-interval '30 days'; DELETE FROM notifications WHERE ts<now()-interval '30 days'").await{db_err(e);}
             }
             ticks = (ticks + 1) % 240;
             tokio::time::sleep(Duration::from_secs(15)).await;
@@ -844,6 +862,8 @@ async fn main() {
     let router = Router::new();
     #[cfg(unix)]
     let router = router
+        .route("/api/auth/totp/enroll", post(totp_login::enroll))
+        .route("/api/auth/totp/confirm", post(totp_login::confirm))
         .route(
             "/api/hosts/{id}/agent-enrollment",
             get(receiver_lab::enrollment_status).post(receiver_lab::issue_enrollment),
