@@ -29,8 +29,8 @@ Jalankan `python3 tests/test-cmkagent-wire.py` untuk fixture sintetis. Fixture m
 
 | Tahap | Batas dan hasil yang harus dibuktikan | Status |
 |---|---|---|
-| A | Audit sumber terkunci, fixture wire dan identitas; verifikasi terhadap agen asli di lab tanpa koneksi luar | Parsial: fixture sintetis tersedia |
-| B | CA independen; kunci privat di penyimpanan terbatas, rotasi dan restore teruji. Jangan salin CA Caddy atau Checkmk. | Terbuka |
+| A | Audit sumber terkunci, fixture wire dan identitas; verifikasi terhadap agen asli di lab tanpa koneksi luar | Lulus audit wire dan binary asli; isolasi antarsite tetap terbuka di H |
+| B | CA independen; kunci privat di penyimpanan terbatas, rotasi dan restore teruji. Jangan salin CA Caddy atau Checkmk. | Parsial: fondasi CA offline, menunggu CI dan uji peran |
 | C | Receiver HTTPS port 8001 dapat dikonfigurasi; token sekali pakai yang terikat site/host, TTL, validasi CSR dan transaksi konflik | Terbuka |
 | D | Pull mTLS 6556 dengan SNI UUID, verifikasi rantai dan identitas kedua sisi, batas waktu menyeluruh dan batas ukuran dekompresi; gagal tertutup pada sertifikat palsu, kedaluwarsa, frame rusak | Terbuka |
 | E | Renewal, revocation dan pemulihan; audit aman tanpa rahasia | Terbuka |
@@ -85,3 +85,18 @@ Workflow kandidat `cmkagent-acceptance.yml` melakukan unduhan publik tanpa krede
 [Job acceptance](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51505416480/job/159173812055) mengonfirmasi checkout SHA lengkap `0720c6cb3dc371ab134060a79e59997395ce29da981f97a882ed90439272f950`, checksum file cocok, image lab Ubuntu base `sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09`, image hasil build `sha256:9914735f66ce3d133670e7f1fd9660ca75353ddce1d104464dc7e7957786d3c0` dan enam hasil probe: transfer sah, penolakan SNI salah, tanpa sertifikat klien, CA klien asing dan CN UUID klien, serta transfer sah setelah penolakan. CI [Rust PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51505424187), [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51505416383), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51505424044) dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51505424031) lulus.
 
 Probe berikutnya menambahkan dua registrasi site dengan CA dan UUID berbeda, memeriksa sertifikat server dari CA yang keliru, lalu merekam apakah sertifikat klien site kedua dapat mengakses SNI site pertama dan sebaliknya. Akses silang yang diterima adalah temuan trust store upstream, bukan keberhasilan isolasi. Kedua koneksi sah wajib tetap berfungsi setelah uji negatif. Base image dipin ke digest yang teruji. Hasil cross-site masih menunggu CI, tahap A belum ditutup.
+
+### Checkpoint `bc339a0`: tahap A selesai
+
+[Acceptance binary asli](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51506405639/job/159177047007) lulus dengan hash agen yang dipin di atas. Dua site, dua UUID dan dua CA bekerja untuk koneksi yang sah. CA server asing ditolak. Agen menerima sertifikat klien lintas site pada kedua arah ketika kedua CA berada dalam trust store yang sama. Temuan ini mengharuskan pembatasan CA dan identitas target pada poller HWMonitoring. Tahap H tidak boleh ditutup hanya berdasarkan audit ini.
+
+CI [Rust PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51506411296), [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51506405704), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51506411286) dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51506411291) lulus untuk HEAD `bc339a06d6112540b9c814df6361ec8f63196e8212a058edfcca334a3be14183`. Audit tahap A selesai; receiver dan pull native belum diuji.
+
+### Tahap B: fondasi CA offline
+
+Modul `src/agent_pki.rs` menggunakan rcgen 0.13.2 (ring), dengan versi dan checksum rcgen/yasna dari lockfile sumber agen yang telah dipin. CA ECDSA P-256 per site dibatasi untuk menandatangani sertifikat dan CRL, path length 0, masa berlaku 10 tahun. Identitas site diikat ke CN SHA-256 dan organisasi HWMonitoring Agent CA. Sertifikat UI/Caddy dan Checkmk tidak dipakai.
+
+- Untuk lab Linux, parent direktori harus telah dibuat dengan mode 0700 dan dimiliki akun layanan; seluruh ancestor harus berada di bawah kendali administrator. Path tidak boleh bersumber dari permintaan browser. Setiap generasi adalah direktori baru mode 0700 berisi DER dan PKCS#8 mode 0600, bukan file yang ditimpa. Key tidak diserialisasi melalui API. Penyimpanan memakai izin Unix; enkripsi backup dan pengelolaan kunci operasional masih perlu diuji.
+- `provision` mengembalikan SHA-256 sertifikat; catat pin terpisah di penyimpanan konfigurasi tepercaya. `verify` memeriksa pin, identitas, waktu berlaku, self-signature, constraint, key usage, kecocokan public key dan izin file. Symlink, hardlink, data berlebih, generasi parsial dan pin yang salah ditolak.
+- `restore` memeriksa backup terhadap pin yang sudah diketahui lalu menulis generasi baru. `stage_rotation` membuat CA baru setelah memverifikasi generasi lama. Fungsi ini tidak mengubah CA aktif, tidak mempercayai dua root secara otomatis, dan tidak memutus koneksi. Pergantian pin aktif, penerbitan sertifikat per peran, kebijakan trust transisi dan uji restore melalui instalasi nyata tetap terbuka.
+- Pengujian Rust menyiapkan direktori sementara, dua CA independen, backup dan restore setelah penghapusan sumber, rotasi staged, serta penolakan pin/site/kunci/izin/symlink yang salah. Tidak ada listener, database, penggunaan data produksi atau perubahan Compose. Validasi manifest dan referensi lockfile lulus secara statis; kompilasi MSRV, Clippy, unit test dan CI regresi masih menunggu Actions.
