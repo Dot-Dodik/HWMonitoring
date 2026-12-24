@@ -16,6 +16,7 @@ import zlib
 WIRE = runpy.run_path(str(Path(__file__).with_name("test-cmkagent-wire.py")))
 UUID = WIRE["UUID"]
 OTHER_UUID = WIRE["OTHER_UUID"]
+UNREGISTERED_UUID = "00000000-0000-4000-8000-000000000003"
 MAX_BYTES = 2 * 1024 * 1024
 
 
@@ -134,16 +135,26 @@ def main():
         directory = Path(temp)
         WIRE["make_ca"](temp, "lab")
         WIRE["make_ca"](temp, "foreign")
+        WIRE["make_ca"](temp, "second")
         WIRE["make_leaf"](temp, "agent", "lab", UUID, "serverAuth",
                           f"subjectAltName=DNS:{UUID}\n")
         WIRE["make_leaf"](temp, "poller", "lab", "lab-poller", "clientAuth")
+        WIRE["make_leaf"](temp, "agent-second", "second", OTHER_UUID, "serverAuth",
+                          f"subjectAltName=DNS:{OTHER_UUID}\n")
+        WIRE["make_leaf"](temp, "poller-second", "second", "second-poller", "clientAuth")
         WIRE["make_leaf"](temp, "foreign-poller", "foreign", "lab-poller", "clientAuth")
         WIRE["make_leaf"](temp, "uuid-poller", "lab", OTHER_UUID, "clientAuth")
-        registry = {"pull": {"127.0.0.1/lab": {
-            "uuid": UUID, "private_key": (directory / "agent.key").read_text(),
-            "certificate": (directory / "agent.crt").read_text(),
-            "root_cert": (directory / "lab.crt").read_text(), "receiver_port": 8001,
-        }}}
+        def registration(uuid, leaf, ca):
+            return {
+                "uuid": uuid, "private_key": (directory / (leaf + ".key")).read_text(),
+                "certificate": (directory / (leaf + ".crt")).read_text(),
+                "root_cert": (directory / (ca + ".crt")).read_text(), "receiver_port": 8001,
+            }
+
+        registry = {"pull": {
+            "127.0.0.1/lab": registration(UUID, "agent", "lab"),
+            "127.0.0.1/second": registration(OTHER_UUID, "agent-second", "second"),
+        }}
         (directory / "registered_connections.json").write_text(json.dumps(registry))
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -152,6 +163,7 @@ def main():
         cfg.write_text(config(temp, port))
         context = WIRE["context"]
         good = context(temp, ssl.PROTOCOL_TLS_CLIENT, "poller")
+        second = context(temp, ssl.PROTOCOL_TLS_CLIENT, "poller-second", "second")
         with (directory / "agent.log").open("wb") as log:
             process = subprocess.Popen(
                 [str(binary), "run", "--config", str(cfg)], cwd=temp,
@@ -173,7 +185,8 @@ def main():
                 print("PASS: actual binary, UUID SNI, valid client, bounded zlib payload")
 
                 cases = [
-                    ("wrong SNI", good, OTHER_UUID),
+                    ("wrong SNI", good, UNREGISTERED_UUID),
+                    ("wrong server CA", good, OTHER_UUID),
                     ("missing client certificate", context(temp, ssl.PROTOCOL_TLS_CLIENT), UUID),
                     ("foreign client CA", context(temp, ssl.PROTOCOL_TLS_CLIENT, "foreign-poller"), UUID),
                     ("UUID client CN", context(temp, ssl.PROTOCOL_TLS_CLIENT, "uuid-poller"), UUID),
@@ -187,8 +200,29 @@ def main():
                         else:
                             raise AssertionError(f"accepted {label}")
                 with connect(port) as raw:
-                    decode(receive(raw, good, UUID))
-                print("PASS: authorized pull after rejections; SHA256=" + digest)
+                    decode(receive(raw, second, OTHER_UUID))
+                print("PASS: second site, distinct UUID and CA")
+
+                # The upstream trust store aggregates registered CAs. Record the
+                # actual behavior, but never treat cross-site acceptance as a
+                # security success or evidence of site isolation in HWMonitoring.
+                cross_cases = [
+                    ("second client -> first agent", "poller-second", "lab", UUID),
+                    ("first client -> second agent", "poller", "second", OTHER_UUID),
+                ]
+                for label, leaf, ca, sni in cross_cases:
+                    cross = context(temp, ssl.PROTOCOL_TLS_CLIENT, leaf, ca)
+                    with connect(port) as raw:
+                        try:
+                            decode(receive(raw, cross, sni))
+                        except ssl.SSLError:
+                            print("OBSERVED: cross-site rejected:", label)
+                        else:
+                            print("OBSERVED: cross-site accepted:", label)
+                for ctx, sni in ((good, UUID), (second, OTHER_UUID)):
+                    with connect(port) as raw:
+                        decode(receive(raw, ctx, sni))
+                print("PASS: both authorized pulls after rejections; SHA256=" + digest)
             finally:
                 if process.poll() is None:
                     process.terminate()
