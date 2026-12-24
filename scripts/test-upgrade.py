@@ -80,13 +80,13 @@ def verify_google_identity(sql):
     subject = "'Fixture-01'"
     lookup = f"SELECT coalesce(google_oidc_role({issuer},{subject},1),'denied')"
     assert sql(lookup) == "denied"
-    sql(f"""DO $
+    sql(f"""DO $check$
         BEGIN
             INSERT INTO google_oidc_identities(issuer,subject,role)
             VALUES ({issuer},'forbidden-admin','admin');
             RAISE EXCEPTION 'OIDC allowlist accepted administrative role';
         EXCEPTION WHEN check_violation THEN NULL;
-        END $""")
+        END $check$""")
     sql(f"INSERT INTO google_oidc_identities(issuer,subject,role) VALUES ({issuer},{subject},'operator')")
     assert sql(lookup) == "denied"
     sql("UPDATE authentication_policy SET google_oidc_enabled=true")
