@@ -8,6 +8,7 @@ on:
       - 'src/agent_receiver.rs'
       - 'src/agent_registration.rs'
       - 'src/agent_pki.rs'
+      - 'src/agent_pull.rs'
       - 'src/agent-enrollment.sql'
       - 'Cargo.toml'
       - 'Cargo.lock'

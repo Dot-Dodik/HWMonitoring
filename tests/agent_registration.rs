@@ -656,22 +656,38 @@ async fn verify_binary_pull(
     .await
     .expect("pinned agent startup deadline");
 
-    let connect = |pin| {
+    let connect = |pin, expected_uuid, host| {
         AgentPull::new(PullConfig {
             site: "site-a",
             ca,
             ca_pin,
             poller: &poller,
             poller_pin,
-            uuid,
+            uuid: expected_uuid,
+            host,
             agent_pin: pin,
         })
         .unwrap()
     };
     let mut wrong_pin = agent_pin;
     wrong_pin[0] ^= 1;
-    assert!(connect(wrong_pin).fetch(address).await.is_err());
-    let payload = connect(agent_pin).fetch(address).await.unwrap();
+    assert!(connect(wrong_pin, uuid, "lab-node")
+        .fetch(address)
+        .await
+        .is_err());
+    assert!(connect(agent_pin, uuid, "other-node")
+        .fetch(address)
+        .await
+        .is_err());
+    let wrong_uuid = "00000000-0000-4000-8000-000000000003";
+    assert!(connect(agent_pin, wrong_uuid, "lab-node")
+        .fetch(address)
+        .await
+        .is_err());
+    let payload = connect(agent_pin, uuid, "lab-node")
+        .fetch(address)
+        .await
+        .unwrap();
     assert!(payload.lines().any(|line| line == "Hostname: lab-node"));
     agent.kill().await.unwrap();
 }

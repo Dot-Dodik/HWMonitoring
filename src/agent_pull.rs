@@ -62,6 +62,7 @@ pub struct PullConfig<'a> {
     pub poller: &'a Path,
     pub poller_pin: Fingerprint,
     pub uuid: &'a str,
+    pub host: &'a str,
     pub agent_pin: Fingerprint,
 }
 
@@ -117,6 +118,7 @@ impl ServerCertVerifier for PinnedVerifier {
 pub struct AgentPull {
     connector: TlsConnector,
     name: ServerName<'static>,
+    host: String,
 }
 
 fn invalid_identity() -> io::Error {
@@ -125,7 +127,7 @@ fn invalid_identity() -> io::Error {
 
 impl AgentPull {
     pub fn new(config: PullConfig<'_>) -> io::Result<Self> {
-        if !agent_pki::valid_agent_uuid(config.uuid) {
+        if !agent_pki::valid_agent_uuid(config.uuid) || !crate::valid_id(config.host) {
             return Err(invalid_identity());
         }
         let name = ServerName::try_from(config.uuid.to_owned()).map_err(|_| invalid_identity())?;
@@ -163,6 +165,7 @@ impl AgentPull {
         Ok(Self {
             connector: TlsConnector::from(Arc::new(tls)),
             name,
+            host: config.host.to_owned(),
         })
     }
 
@@ -194,8 +197,24 @@ impl AgentPull {
         })
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "agent pull deadline exceeded"))??;
-        decode_frame(&frame)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid agent frame"))
+        let text = decode_frame(&frame)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid agent frame"))?;
+        let mut host_names = text
+            .lines()
+            .skip(1)
+            .take_while(|line| !line.starts_with("<<<"))
+            .filter_map(|line| line.strip_prefix("Hostname:"));
+        if !host_names
+            .next()
+            .is_some_and(|name| name.trim().eq_ignore_ascii_case(&self.host))
+            || host_names.next().is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "agent hostname does not match the target",
+            ));
+        }
+        Ok(text)
     }
 }
 
