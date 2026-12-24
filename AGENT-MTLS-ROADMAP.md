@@ -254,3 +254,5 @@ Checkpoint `3264afd`: tahap F lulus di lab. [Rust push dan tes DOM](https://gith
 ### Tahap G: Discovery dari binary asli
 
 Probe membuat host melalui API, mendaftarkan agen nyata, lalu menjalankan dua rescan, Ignore pada check status agen, dan Accept All untuk layanan baru yang tersisa. Uji memeriksa satu baris per ID dan nama, keputusan Ignore yang bertahan setelah rescan, dan status akhir di API. Tempat pengujian tetap container tanpa jaringan eksternal. Menunggu CI.
+
+Checkpoint `e3bc7a0`: [uji binary asli](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51608588656/job/159514862176) lulus penambahan host, dua rescan, Ignore, dan Accept All. [Benchmark lab](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51608597759/job/159514892595) lulus. [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51608588658/job/159514862356) berhenti pada tiga penyesuaian rustfmt. Koreksi hanya menyentuh format tes dan menunggu CI ulang sebelum tahap H.

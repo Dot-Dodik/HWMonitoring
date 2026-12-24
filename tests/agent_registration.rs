@@ -481,14 +481,13 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
         "ca_pin":data_encoding::HEXLOWER.encode(&ca_pin),
         "poller_pin":"ab".repeat(32)
     });
-    let (mut bootstrap, admin_addr) =
-        candidate_server(
-            &lab.dir,
-            "site-a/lab-node=cmkagent-mtls:127.0.0.1:6556",
-            &setup,
-            false,
-        )
-        .await;
+    let (mut bootstrap, admin_addr) = candidate_server(
+        &lab.dir,
+        "site-a/lab-node=cmkagent-mtls:127.0.0.1:6556",
+        &setup,
+        false,
+    )
+    .await;
     let host = json!({
         "site":"site-a", "host":"lab-node", "mode":"pull",
         "status":"enabled", "alias":"Synthetic mTLS discovery"
@@ -830,7 +829,9 @@ async fn check_binary_discovery(address: SocketAddr, db: &Client) {
     .to_string();
     let decision = format!("{path}/services/{ignored_id}");
     assert_eq!(
-        admin_api(address, &decision, LAB_ADMIN, Some(&ignore)).await.0,
+        admin_api(address, &decision, LAB_ADMIN, Some(&ignore))
+            .await
+            .0,
         StatusCode::NO_CONTENT
     );
     assert_eq!(
@@ -864,7 +865,9 @@ async fn check_binary_discovery(address: SocketAddr, db: &Client) {
     .to_string();
     let accept_path = format!("{path}/accept-all");
     assert_eq!(
-        admin_api(address, &accept_path, LAB_ADMIN, Some(&accept)).await.0,
+        admin_api(address, &accept_path, LAB_ADMIN, Some(&accept))
+            .await
+            .0,
         StatusCode::NO_CONTENT
     );
     let (status, final_state, _) = admin_api(address, &path, LAB_ADMIN, None).await;
