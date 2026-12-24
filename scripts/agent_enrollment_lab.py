@@ -104,6 +104,30 @@ def exercise(sql):
     sql("UPDATE monitored_hosts SET revision=revision-1 WHERE site='enroll-a' AND host='fixture'")
     print("PASS agent leaf rotation: site, CA, current pin, revision, race and retired pin")
 
+    def recover(pin, old, ttl=900):
+        return sql("SELECT recover_agent_enrollment("
+                   "(SELECT id FROM monitored_hosts WHERE site='enroll-b' AND host='fixture'),"
+                   f"'enroll-b',1,decode('{pin}','hex'),decode('{old}','hex'),"
+                   f"{ttl},'synthetic/recovery')")
+
+    pin_b = hashlib.sha256(b"cert-b").hexdigest()
+    assert recover(root_b, pin_b) == ""
+    sql("UPDATE agent_registrations SET revoked_at=now(),revoked_by='synthetic/admin' "
+        "WHERE site='enroll-b' AND host='fixture'")
+    assert rotate("enroll-b", uuid_b, pin_b, "cert-b-late", root_b) == "f"
+    assert recover(root_a, pin_b) == ""
+    assert recover(root_b, pin_b, ttl=0) == ""
+    recovered = recover(root_b, pin_b)
+    assert digest(recovered)
+    assert recover(root_b, pin_b) == ""
+    assert consume("enroll-b", "fixture", recovered, uuid_b, "cert-new-b", root_b) == "f"
+    replacement = "12345678-1234-4234-8234-123456789abf"
+    assert consume("enroll-b", "fixture", recovered, replacement, "cert-new-b", root_b) == "t"
+    assert sql("SELECT count(*) FROM agent_revocation_archive WHERE site='enroll-b' "
+               f"AND agent_uuid='{uuid_b}' AND leaf_pin=decode('{pin_b}','hex') "
+               "AND revoked_by='synthetic/admin' AND recovered_by='synthetic/recovery'") == "1"
+    print("PASS agent recovery: old UUID retired, replacement token consumed once")
+
     expired = stage("enroll-a", "expired", ttl=30)
     sql("""UPDATE agent_enrollments SET created_at=now()-interval '2 minutes',
         expires_at=now()-interval '1 minute' WHERE host='expired'""")

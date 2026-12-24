@@ -671,6 +671,17 @@ async fn main() {
                 .await
                 .expect("agent leaf revocation");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (31) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("agent recovery migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../agent-recovery.sql"))
+                .await
+                .expect("agent identity recovery");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -776,6 +787,10 @@ async fn main() {
         .route(
             "/api/hosts/{id}/agent-enrollment/revoke",
             post(receiver_lab::revoke_enrollment),
+        )
+        .route(
+            "/api/hosts/{id}/agent-enrollment/recover",
+            post(receiver_lab::recover_enrollment),
         );
     let router = router
         .route("/api/hosts", get(management::list).post(management::save))

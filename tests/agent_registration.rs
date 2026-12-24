@@ -1041,6 +1041,27 @@ async fn server_issues_enrollment_only_to_admin_and_audits_without_token() {
         .unwrap()
         .get(0);
     assert_eq!(actor, "token/admin");
+    let recover_path = format!("{path}/recover");
+    let recovery = json!({"revision": 1, "leaf_pin": leaf, "ttl_seconds": 30}).to_string();
+    let (status, issued, no_store) = admin_api(addr, &recover_path, ADMIN, Some(&recovery)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(no_store);
+    let new_token = issued["token"].as_str().unwrap();
+    assert!(new_token != token);
+    let archived: bool = db
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM agent_revocation_archive
+             WHERE site='site-a' AND host='lab-node' AND agent_uuid=$1::text::uuid)",
+            &[&UUID],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(archived);
+    assert_eq!(
+        admin_api(addr, &poll_path, ADMIN, Some("{}")).await.0,
+        StatusCode::CONFLICT
+    );
     server.kill().await.unwrap();
     drop(db);
     db_task.await.unwrap().unwrap();

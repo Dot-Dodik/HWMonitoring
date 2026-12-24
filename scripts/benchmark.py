@@ -60,7 +60,7 @@ def candidate_recovery(folder, env, sql, restart_cluster):
 
     queues = ("host_cardbook", "contact_queue", "webhook_queue")
     preserved = (*queues, "contact_policy", "report_schedule",
-                 "agent_registrations", "agent_retired_leaves")
+                 "agent_registrations", "agent_retired_leaves", "agent_revocation_archive")
     report = {}
 
     def manifest():
@@ -251,6 +251,7 @@ def candidate_recovery(folder, env, sql, restart_cluster):
         assert sql("SELECT count(*) FROM agent_enrollments") == "0"
         assert sql("SELECT count(*) FROM agent_registrations") == "3"
         assert sql("SELECT count(*) FROM agent_retired_leaves") == "1"
+        assert sql("SELECT count(*) FROM agent_revocation_archive") == "1"
         print("PASS restored agent identities preserved and enrollment tokens cleared")
         # Only the restored copy receives this probe, so an accidental reconnect
         # to the original database cannot pass the HTTP test.

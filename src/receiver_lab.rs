@@ -139,6 +139,50 @@ pub(super) async fn revoke_enrollment(
     Ok(Code::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RecoverRequest {
+    revision: i64,
+    leaf_pin: String,
+    ttl_seconds: i32,
+}
+
+pub(super) async fn recover_enrollment(
+    State(app): Shared,
+    Extension(user): Extension<User>,
+    Path(id): Path<i64>,
+    Json(input): Json<RecoverRequest>,
+) -> super::Result<impl IntoResponse> {
+    user.require(Role::Admin)?;
+    let site = app.enrollment.as_ref().ok_or(Code::NOT_FOUND)?;
+    let leaf_pin = pin(&input.leaf_pin).ok_or(Code::BAD_REQUEST)?;
+    if id <= 0 || input.revision <= 0 || !(1..=900).contains(&input.ttl_seconds) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let token = app
+        .db
+        .query_one(
+            "SELECT recover_agent_enrollment($1,$2,$3,$4,$5,$6,$7)",
+            &[
+                &id,
+                &site.site,
+                &input.revision,
+                &site.pin.as_slice(),
+                &leaf_pin.as_slice(),
+                &input.ttl_seconds,
+                &user.actor,
+            ],
+        )
+        .await
+        .map_err(db_err)?
+        .get::<_, Option<String>>(0)
+        .ok_or(Code::CONFLICT)?;
+    Ok((
+        [("cache-control", "no-store")],
+        Json(serde_json::json!({"token": token, "ttl_seconds": input.ttl_seconds})),
+    ))
+}
+
 impl LabConfig {
     pub(super) fn enrollment_site(&self) -> EnrollmentSite {
         EnrollmentSite {
