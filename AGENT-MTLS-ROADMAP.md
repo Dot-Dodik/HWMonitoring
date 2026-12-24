@@ -346,3 +346,5 @@ Checkpoint `9b644c0` lulus [lab enrollment, regresi dan restore](https://github.
 ### Faktor kedua untuk login lokal dan LDAP
 
 Migrasi 38 menautkan sesi lokal dan LDAP ke revisi kebijakan. Saat TOTP aktif, login meminta TOTP atau kode pemulihan setelah kata sandi sah. Pembentukan sesi dan konsumsi faktor terjadi dalam transaksi yang sama. Satu akun diberi lima percobaan faktor dalam lima menit sebelum faktor berhasil. Token statis untuk dashboard ditolak selama TOTP aktif. Form login mengikuti status kebijakan dan tombol keluar membatalkan sesi Google maupun sesi lokal dan LDAP. Pengujian memakai kebijakan yang diatur langsung di PostgreSQL sintetis. UI pengaturan Admin, faktor kedua pada sesi Google, dan empat kombinasi dengan penyedia tiruan masih terbuka. Paket tetap 0.3.0.
+
+[Rust push `ee0e78a`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51663281611/job/159697508476) menerapkan pemeriksaan format sebelum unit. Koreksi mengikuti seluruh hunk rustfmt pada sesi dan verifikasi faktor. CI ulang diperlukan.

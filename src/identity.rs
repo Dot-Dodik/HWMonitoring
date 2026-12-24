@@ -131,7 +131,13 @@ async fn identify(a: &App, h: &HeaderMap) -> Result<User> {
             role,
         });
     };
-    let policy = a.db.query_one("SELECT totp_enabled FROM authentication_policy WHERE singleton", &[]).await.map_err(db_err)?;
+    let policy =
+        a.db.query_one(
+            "SELECT totp_enabled FROM authentication_policy WHERE singleton",
+            &[],
+        )
+        .await
+        .map_err(db_err)?;
     if policy.get::<_, bool>(0) {
         return Err(Code::UNAUTHORIZED);
     }
@@ -160,13 +166,24 @@ pub async fn login(
     session(&a, &name, role, c.second_factor.as_deref()).await
 }
 
-async fn session(a: &App, name: &str, role: Role, factor: Option<&str>) -> Result<impl axum::response::IntoResponse> {
+async fn session(
+    a: &App,
+    name: &str,
+    role: Role,
+    factor: Option<&str>,
+) -> Result<impl axum::response::IntoResponse> {
     let (provider, subject) = if name == LOCAL_ACCOUNT {
         ("local", "hwadmin")
     } else {
         ("ldap", name)
     };
-    let policy = a.db.query_one("SELECT revision,totp_enabled FROM authentication_policy WHERE singleton", &[]).await.map_err(db_err)?;
+    let policy =
+        a.db.query_one(
+            "SELECT revision,totp_enabled FROM authentication_policy WHERE singleton",
+            &[],
+        )
+        .await
+        .map_err(db_err)?;
     let revision: i64 = policy.get(0);
     let (generation, step, recovery): (Option<Vec<u8>>, Option<i64>, Option<Vec<u8>>) =
         if policy.get::<_, bool>(1) {
@@ -251,8 +268,13 @@ pub async fn guard(State(a): Shared, mut req: Request, next: Next) -> Result<Res
     Ok(response)
 }
 pub async fn authentication_options(State(a): Shared) -> Result<impl axum::response::IntoResponse> {
-    let row = a.db.query_one("SELECT totp_enabled FROM authentication_policy WHERE singleton", &[])
-        .await.map_err(db_err)?;
+    let row =
+        a.db.query_one(
+            "SELECT totp_enabled FROM authentication_policy WHERE singleton",
+            &[],
+        )
+        .await
+        .map_err(db_err)?;
     Ok((
         [("cache-control", "no-store")],
         Json(serde_json::json!({ "totp_enabled": row.get::<_, bool>(0) })),

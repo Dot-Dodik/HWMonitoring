@@ -197,27 +197,53 @@ pub(super) async fn prove(
     answer: Option<&str>,
     revision: i64,
 ) -> Result<Proof> {
-    let answer = answer.filter(|value| !value.is_empty()).ok_or(Code::PRECONDITION_REQUIRED)?;
+    let answer = answer
+        .filter(|value| !value.is_empty())
+        .ok_or(Code::PRECONDITION_REQUIRED)?;
     let key = a.totp.as_ref().ok_or(Code::SERVICE_UNAVAILABLE)?;
-    let row = a.db.query_opt(
-        "SELECT generation,sealed,last_step FROM totp_factors WHERE provider=$1 AND subject=$2",
-        &[&provider, &subject],
-    ).await.map_err(db_err)?.ok_or(Code::UNAUTHORIZED)?;
+    let row =
+        a.db.query_opt(
+            "SELECT generation,sealed,last_step FROM totp_factors WHERE provider=$1 AND subject=$2",
+            &[&provider, &subject],
+        )
+        .await
+        .map_err(db_err)?
+        .ok_or(Code::UNAUTHORIZED)?;
     let generation: Vec<u8> = row.get(0);
     let sealed: Vec<u8> = row.get(1);
     let last_step: Option<i64> = row.get(2);
-    let row = a.db.query_one(
-        "SELECT reserve_totp_attempt($1,$2,$3)", &[&provider, &subject, &revision],
-    ).await.map_err(db_err)?;
+    let row =
+        a.db.query_one(
+            "SELECT reserve_totp_attempt($1,$2,$3)",
+            &[&provider, &subject, &revision],
+        )
+        .await
+        .map_err(db_err)?;
     if !row.get::<_, bool>(0) {
         return Err(Code::TOO_MANY_REQUESTS);
     }
     if answer.len() == 6 {
-        let factor = key.open(provider, subject, generation.as_slice().try_into().map_err(|_| Code::SERVICE_UNAVAILABLE)?, &sealed)
+        let factor = key
+            .open(
+                provider,
+                subject,
+                generation
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| Code::SERVICE_UNAVAILABLE)?,
+                &sealed,
+            )
             .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)
-            .map_err(|_| Code::SERVICE_UNAVAILABLE)?.as_secs();
-        let step = factor.verify(answer, now, last_step.and_then(|step| u64::try_from(step).ok()))
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+            .as_secs();
+        let step = factor
+            .verify(
+                answer,
+                now,
+                last_step.and_then(|step| u64::try_from(step).ok()),
+            )
             .ok_or(Code::UNAUTHORIZED)?;
         return Ok(Proof {
             generation,
@@ -226,5 +252,9 @@ pub(super) async fn prove(
         });
     }
     let recovery = recovery_digest(answer).map_err(|_| Code::UNAUTHORIZED)?;
-    Ok(Proof { generation, step: None, recovery: Some(recovery.to_vec()) })
+    Ok(Proof {
+        generation,
+        step: None,
+        recovery: Some(recovery.to_vec()),
+    })
 }
