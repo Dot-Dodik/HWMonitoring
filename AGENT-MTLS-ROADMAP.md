@@ -296,3 +296,5 @@ Checkpoint `1850a77` lulus [lab PR](https://github.com/Dot-Dodik/HWMonitoring/ac
 ### Validasi ID token Google secara offline
 
 Verifikator Rust memakai kunci publik JWKS tepercaya dan RS256. Token harus cocok dengan satu client ID, issuer Google, nonce percobaan dan jendela waktu. Subject hasil verifikasi memakai issuer kanonis untuk pencarian peran. Fixture memakai kunci publik sintetis dan menguji tanda tangan yang diubah, issuer dan audience salah, token kedaluwarsa, nonce salah, serta header yang menunjuk sumber kunci lain. Pengambilan JWKS melalui HTTPS, pertukaran authorization code, dan integrasi sesi masih terbuka.
+
+[Rust push `2ff7c94`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51622601567/job/159561897558) berhenti pada urutan impor rustfmt. Koreksi mengikuti urutan yang diminta dan menjalankan ulang CI.

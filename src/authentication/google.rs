@@ -1,5 +1,5 @@
 use data_encoding::BASE64URL_NOPAD;
-use ring::signature::{RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents};
+use ring::signature::{RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
 
