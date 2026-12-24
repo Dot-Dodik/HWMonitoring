@@ -200,3 +200,7 @@ Gunakan `PULL_TARGETS=site/host=cmkagent-mtls:127.0.0.1:6556` bersama JSON `HWMO
 Uji integrasi server menolak pull yang belum terdaftar dan membuktikan tidak ada koneksi ke socket target. Penerimaan scheduler sampai ke baris check dengan binary asli tetap perlu dibuktikan. Menunggu CI.
 
 Checkpoint `4179f0b`: [build lab](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51571172502/job/159389991267) gagal E0282 pada tipe kunci target. Pemeriksaan format juga meminta dua penyesuaian. Koreksi menegaskan tipe target dan menerapkan format yang diminta. Menunggu CI ulang.
+
+Checkpoint `16b611a`: [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51571952911), [Rust PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51571963620), [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51571963566) dan [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51571963558) lulus. Pengujian lab API menolak pull agen yang belum terdaftar sebelum membuka socket.
+
+Probe timbal balik binary kini menjalankan migrasi melalui server kandidat, mendaftarkan cmkagent-rust asli dan menjalankan scheduler terhadap registry yang sama. Bukti positif mensyaratkan baris local check tersimpan dengan status penemuan `new` dari agent real. Keduanya dieksekusi di container tanpa jaringan eksternal. Workflow dipicu ulang ketika sumber scheduler, ingest local check atau entry point server berubah. Menunggu CI.

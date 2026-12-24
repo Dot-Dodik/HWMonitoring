@@ -9,6 +9,10 @@ on:
       - 'src/agent_registration.rs'
       - 'src/agent_pki.rs'
       - 'src/agent_pull.rs'
+      - 'src/management.rs'
+      - 'src/cmkagent.rs'
+      - 'src/cmkagent.sql'
+      - 'src/bin/server.rs'
       - 'src/agent-enrollment.sql'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -47,8 +51,14 @@ jobs:
           target = root / "registration-lab" / "registration-test"
           shutil.copyfile(bins[0], target)
           target.chmod(0o555)
+          server = [r["executable"] for r in records if r.get("reason") == "compiler-artifact"
+                    and r.get("target", {}).get("name") == "server" and r.get("executable")]
+          assert len(server) == 1, "expected a single server binary"
+          server_target = root / "registration-lab" / "server"
+          shutil.copyfile(server[0], server_target)
+          server_target.chmod(0o555)
           PY
-          sha256sum "$RUNNER_TEMP/registration-lab/registration-test"
+          sha256sum "$RUNNER_TEMP/registration-lab/registration-test" "$RUNNER_TEMP/registration-lab/server"
       - name: Prepare disposable runtime image
         run: |
           set -euo pipefail

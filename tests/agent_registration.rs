@@ -454,18 +454,14 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
     require_binary_lab();
     let lab = Lab::new();
     let (db, db_task) = lab.connect().await;
-    db.batch_execute(
-        "CREATE TABLE monitored_hosts(
-            id bigint PRIMARY KEY,site text NOT NULL,host text NOT NULL,
-            revision bigint NOT NULL,status text NOT NULL,mode text NOT NULL,
-            UNIQUE(site,host));
-         INSERT INTO monitored_hosts VALUES (1,'site-a','lab-node',1,'enabled','pull');",
+    let mut bootstrap = candidate_server(&lab.dir, None).await;
+    bootstrap.kill().await.unwrap();
+    db.execute(
+        "INSERT INTO monitored_hosts(site,host,mode) VALUES ('site-a','lab-node','pull')",
+        &[],
     )
     .await
     .unwrap();
-    db.batch_execute(include_str!("../src/agent-enrollment.sql"))
-        .await
-        .unwrap();
     let ca = lab.dir.join("ca");
     let leaf = lab.dir.join("receiver");
     let ca_pin = provision(&ca, "site-a").unwrap();
@@ -602,7 +598,7 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
         .get(0);
     assert_eq!(count, 0);
     let agent_pin = digest(&SHA256, &cert.contents).as_ref().try_into().unwrap();
-    verify_binary_pull(&agent_dir, &cfg, &ca, ca_pin, uuid, agent_pin).await;
+    verify_binary_pull(&agent_dir, &cfg, &ca, ca_pin, uuid, agent_pin, &db).await;
     stop.send(()).unwrap();
     receiver_task.await.unwrap().unwrap();
     drop(db);
@@ -616,6 +612,7 @@ async fn verify_binary_pull(
     ca_pin: Fingerprint,
     uuid: &str,
     agent_pin: Fingerprint,
+    db: &Client,
 ) {
     use std::{process::Stdio, time::Duration};
 
@@ -689,7 +686,83 @@ async fn verify_binary_pull(
         .await
         .unwrap();
     assert!(payload.lines().any(|line| line == "Hostname: lab-node"));
+    let settings = json!({
+        "site": "site-a", "ca": ca, "poller": poller,
+        "ca_pin": data_encoding::HEXLOWER.encode(&ca_pin),
+        "poller_pin": data_encoding::HEXLOWER.encode(&poller_pin)
+    });
+    let target = format!("site-a/lab-node=cmkagent-mtls:{address}");
+    let mut scheduler = candidate_server(ca.parent().unwrap(), Some((&target, &settings))).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let stored: bool = db
+                .query_one(
+                    "SELECT EXISTS(SELECT 1 FROM checks
+                     WHERE site='site-a' AND host='lab-node' AND decision='new'
+                     AND agent_output IS NOT NULL)",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if stored {
+                break;
+            }
+            assert!(scheduler.try_wait().unwrap().is_none());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("scheduler did not ingest the agent local check");
+    scheduler.kill().await.unwrap();
     agent.kill().await.unwrap();
+}
+
+async fn candidate_server(
+    directory: &std::path::Path,
+    pull: Option<(&str, &serde_json::Value)>,
+) -> tokio::process::Child {
+    use std::{process::Stdio, time::Duration};
+    use tokio::io::AsyncBufReadExt;
+
+    let mut command = tokio::process::Command::new("/input/server");
+    command
+        .env_clear()
+        .env("BIND_ADDR", "127.0.0.1:0")
+        .env("ADMIN_TOKEN", "synthetic_admin_0000000000000000")
+        .env("AGENT_TOKEN", "synthetic_agent_0000000000000000")
+        .env(
+            "DATABASE_URL",
+            format!("host={} user=postgres dbname=postgres", directory.display()),
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    if let Some((target, config)) = pull {
+        command
+            .env("POLL_ROLE", "embedded")
+            .env("PULL_TARGETS", target)
+            .env("HWMON_AGENT_PULL_LAB", config.to_string());
+    } else {
+        command.env("POLL_ROLE", "central");
+    }
+    let mut server = command.spawn().expect("candidate server");
+    let mut stdout = tokio::io::BufReader::new(server.stdout.take().unwrap());
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let mut line = String::new();
+        loop {
+            assert!(stdout.read_line(&mut line).await.unwrap() > 0);
+            if line.starts_with("RustMon listening on ") {
+                break;
+            }
+            line.clear();
+        }
+    })
+    .await
+    .expect("candidate server startup deadline");
+    // Keep the stdout pipe open for the lifetime of the server.
+    server.stdout = Some(stdout.into_inner());
+    server
 }
 
 async fn admin_api(
