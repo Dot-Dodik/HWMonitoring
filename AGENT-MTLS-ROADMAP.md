@@ -214,3 +214,9 @@ Checkpoint `2af6975`: tahap D lulus untuk konfigurasi loopback opt-in. [Binary a
 ### Tahap E: transaksi rotasi leaf
 
 Migrasi 29 menambahkan fungsi rotasi internal yang mengunci host dan mencocokkan site, CA, UUID, revisi dan pin aktif. Pergantian DER dan catatan pin lama dipersistenkan dalam satu transaksi. Audit rotasi mencatat fingerprint publik dan waktu, tanpa token atau kunci privat. Uji PostgreSQL memakai penanda DER sintetis untuk konflik lintas site, CA dan revisi, persaingan dua renewal, replay dan penolakan pin lama. Uji pemulihan membandingkan riwayat pin yang terisi. Pemanggil kelak wajib mengautentikasi leaf TLS dan memvalidasi CSR serta sertifikat yang diterbitkan. Endpoint renewal, revocation Admin, kebijakan pemulihan perangkat, dan uji binary renewal masih terbuka.
+
+Checkpoint `ad29eff`: [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51577029452), [PostgreSQL rotasi dan pemulihan](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51577037326), [binary agen asli](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51577029391), Windows dan Android lulus.
+
+### Tahap E: renewal mTLS di receiver lab
+
+`POST /{site}/agent-receiver/renew_certificate/{uuid}` memerlukan sertifikat klien yang diverifikasi dengan CA site dan pin aktif yang tercatat untuk UUID. Registrasi awal masih bisa memakai token tanpa sertifikat klien. Renewal menerima CSR baru dan mewajibkan perubahan kunci publik. Slot signing dibagi dengan enrollment. Respons PEM diberikan setelah transaksi rotasi berhasil dan tidak boleh diulang otomatis jika status commit tidak diketahui. Probe binary mencoba `renew-cert --force`, mencocokkan registry baru dengan pin database dan riwayat pin lama. Tes HTTP meminta penolakan untuk renewal tanpa sertifikat klien. CI masih berjalan. Revocation Admin dan pemulihan bila respons hilang tetap terbuka.

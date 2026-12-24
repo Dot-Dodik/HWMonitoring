@@ -19,6 +19,17 @@ struct RegisterRequest {
     host_name: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenewRequest {
+    csr: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RenewResponse {
+    agent_cert: String,
+}
+
 #[derive(Serialize)]
 pub struct RegisterResponse {
     pub root_cert: String,
@@ -183,6 +194,98 @@ impl EnrollmentAuthority {
             return Err(RegisterError::Denied);
         }
         Ok(response)
+    }
+
+    /// The receiver supplies the leaf authenticated by its TLS session.
+    pub(crate) async fn renew(
+        &self,
+        db: &Client,
+        uuid: &str,
+        peer: &[u8],
+        body: &[u8],
+    ) -> Result<RenewResponse, RegisterError> {
+        if !agent_pki::valid_agent_uuid(uuid) || peer.is_empty() {
+            return Err(RegisterError::Denied);
+        }
+        if body.len() > BODY_LIMIT {
+            return Err(RegisterError::BadRequest);
+        }
+        let request: RenewRequest =
+            serde_json::from_slice(body).map_err(|_| RegisterError::BadRequest)?;
+        if request.csr.is_empty() || request.csr.len() > CSR_LIMIT {
+            return Err(RegisterError::BadRequest);
+        }
+        let previous = digest(&SHA256, peer);
+        let allowed = timeout(
+            DB_TIMEOUT,
+            db.query_one(
+                "SELECT EXISTS(SELECT 1 FROM agent_registrations r
+                 JOIN monitored_hosts h ON h.id=r.host_id
+                 WHERE r.site=$1 AND r.agent_uuid=$2::text::uuid AND r.ca_pin=$3
+                   AND r.leaf_pin=$4 AND (r.site,r.host,r.host_revision)=(h.site,h.host,h.revision)
+                   AND h.status='enabled' AND h.mode IN ('pull','hybrid'))",
+                &[&self.site, &uuid, &self.pin.as_slice(), &previous.as_ref()],
+            ),
+        )
+        .await
+        .map_err(|_| RegisterError::Unavailable)?
+        .map_err(|_| RegisterError::Unavailable)?
+        .get::<_, bool>(0);
+        if !allowed {
+            return Err(RegisterError::Denied);
+        }
+        let permit = self
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| RegisterError::Busy)?;
+        let peer_key = x509_parser::parse_x509_certificate(peer)
+            .map_err(|_| RegisterError::Denied)?
+            .1
+            .public_key()
+            .raw
+            .to_vec();
+        let ca = self.ca.clone();
+        let site = self.site.clone();
+        let pin = self.pin;
+        let identity = uuid.to_owned();
+        let (_permit, certificate) = tokio::task::spawn_blocking(move || {
+            let certificate =
+                agent_pki::issue_agent_csr(&ca, &site, pin, &identity, request.csr.as_bytes())
+                    .map_err(|_| RegisterError::BadRequest)?;
+            let (_, leaf) = x509_parser::parse_x509_certificate(&certificate)
+                .map_err(|_| RegisterError::Unavailable)?;
+            if leaf.public_key().raw == peer_key {
+                return Err(RegisterError::BadRequest);
+            }
+            Ok((permit, certificate))
+        })
+        .await
+        .map_err(|_| RegisterError::Unavailable)??;
+
+        let rotated = timeout(
+            DB_TIMEOUT,
+            db.query_one(
+                "SELECT rotate_agent_leaf($1,$2::text::uuid,$3,$4,$5)",
+                &[
+                    &self.site,
+                    &uuid,
+                    &self.pin.as_slice(),
+                    &previous.as_ref(),
+                    &certificate,
+                ],
+            ),
+        )
+        .await
+        .map_err(|_| RegisterError::Unavailable)?
+        .map_err(|_| RegisterError::Unavailable)?
+        .get::<_, bool>(0);
+        if !rotated {
+            return Err(RegisterError::Denied);
+        }
+        Ok(RenewResponse {
+            agent_cert: certificate_pem(&certificate),
+        })
     }
 }
 

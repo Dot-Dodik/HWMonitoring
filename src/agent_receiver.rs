@@ -13,7 +13,9 @@ use hyper::{
     Method, Request, Response, StatusCode,
 };
 use hyper_util::rt::TokioIo;
-use rustls::{pki_types::PrivatePkcs8KeyDer, ServerConfig};
+use rustls::{
+    pki_types::PrivatePkcs8KeyDer, server::WebPkiClientVerifier, RootCertStore, ServerConfig,
+};
 use std::{convert::Infallible, io, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -39,6 +41,7 @@ pub struct ReceiverConfig {
 
 pub struct AgentReceiver {
     path: String,
+    renewal_path: String,
     site: String,
     authority: EnrollmentAuthority,
     db: Arc<Client>,
@@ -84,11 +87,18 @@ impl AgentReceiver {
         // Use the existing locked ring provider for this lab. It has no
         // post-quantum KEM support; migration to another provider is separate.
         #[allow(deprecated)]
-        let provider = rustls::crypto::ring::default_provider();
-        let tls = ServerConfig::builder_with_provider(Arc::new(provider))
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let root = agent_pki::public_root(&config.ca, &config.site, config.ca_pin)?;
+        let mut roots = RootCertStore::empty();
+        roots.add(root.into()).map_err(|_| invalid_tls())?;
+        let clients = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+            .allow_unauthenticated()
+            .build()
+            .map_err(|_| invalid_tls())?;
+        let tls = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(|_| invalid_tls())?
-            .with_no_client_auth()
+            .with_client_cert_verifier(clients)
             .with_single_cert(
                 vec![identity.cert.into()],
                 PrivatePkcs8KeyDer::from(identity.key.to_vec()).into(),
@@ -97,6 +107,7 @@ impl AgentReceiver {
 
         Ok(Self {
             path: format!("/{}/agent-receiver/register_existing_token", config.site),
+            renewal_path: format!("/{}/agent-receiver/renew_certificate/", config.site),
             site: config.site,
             authority,
             db,
@@ -104,8 +115,17 @@ impl AgentReceiver {
         })
     }
 
-    async fn request(&self, req: Request<Incoming>) -> Response<Full<Bytes>> {
-        if req.uri().path() != self.path
+    async fn request(
+        &self,
+        req: Request<Incoming>,
+        peer: Option<&[u8]>,
+    ) -> Response<Full<Bytes>> {
+        let path = req.uri().path();
+        let renewal = path
+            .strip_prefix(self.renewal_path.as_str())
+            .filter(|uuid| agent_pki::valid_agent_uuid(uuid))
+            .map(str::to_owned);
+        if (path != self.path && renewal.is_none())
             || req.uri().query().is_some()
             || req.uri().scheme().is_some()
             || req.uri().authority().is_some()
@@ -121,13 +141,12 @@ impl AgentReceiver {
         let (parts, body) = req.into_parts();
         let auth_headers = parts.headers.get_all(header::AUTHORIZATION);
         let mut auth = auth_headers.iter();
-        let Some(authorization) = auth.next().and_then(|h| h.to_str().ok()) else {
-            return rejected(
-                StatusCode::UNAUTHORIZED,
-                r#"{"detail":"registration denied"}"#,
-            );
-        };
-        if auth.next().is_some() {
+        let authorization = auth.next().and_then(|value| value.to_str().ok());
+        if renewal.is_some() {
+            if peer.is_none() || parts.headers.contains_key(header::AUTHORIZATION) {
+                return rejected(StatusCode::UNAUTHORIZED, r#"{"detail":"renewal denied"}"#);
+            }
+        } else if authorization.is_none() || auth.next().is_some() {
             return rejected(
                 StatusCode::UNAUTHORIZED,
                 r#"{"detail":"registration denied"}"#,
@@ -149,18 +168,32 @@ impl AgentReceiver {
                 r#"{"detail":"invalid or oversized body"}"#,
             );
         };
-        match self
-            .authority
-            .register(&self.db, &self.site, authorization, &body.to_bytes())
-            .await
-        {
-            Ok(registration) => match serde_json::to_vec(&registration) {
-                Ok(json) => response(StatusCode::OK, Bytes::from(json)),
-                Err(_) => rejected(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    r#"{"detail":"registration unavailable"}"#,
-                ),
-            },
+        let body = body.to_bytes();
+        let result = if let Some(uuid) = renewal {
+            let reply = self
+                .authority
+                .renew(
+                    &self.db,
+                    &uuid,
+                    peer.expect("missing verified peer rejected"),
+                    &body,
+                )
+                .await;
+            reply.and_then(|value| serde_json::to_vec(&value).map_err(|_| RegisterError::Unavailable))
+        } else {
+            let reply = self
+                .authority
+                .register(
+                    &self.db,
+                    &self.site,
+                    authorization.expect("validated header"),
+                    &body,
+                )
+                .await;
+            reply.and_then(|value| serde_json::to_vec(&value).map_err(|_| RegisterError::Unavailable))
+        };
+        match result {
+            Ok(json) => response(StatusCode::OK, Bytes::from(json)),
             Err(RegisterError::BadRequest) => rejected(
                 StatusCode::BAD_REQUEST,
                 r#"{"detail":"invalid registration request"}"#,
@@ -186,9 +219,16 @@ impl AgentReceiver {
             let Ok(Ok(tls)) = timeout(Duration::from_secs(3), self.tls.accept(stream)).await else {
                 return;
             };
+            let peer = tls
+                .get_ref()
+                .1
+                .peer_certificates()
+                .and_then(|chain| chain.first())
+                .map(|leaf| Bytes::copy_from_slice(leaf.as_ref()));
             let service = service_fn(move |req| {
                 let receiver = self.clone();
-                async move { Ok::<_, Infallible>(receiver.request(req).await) }
+                let peer = peer.clone();
+                async move { Ok::<_, Infallible>(receiver.request(req, peer.as_deref()).await) }
             });
             let _ = http1::Builder::new()
                 .keep_alive(false)

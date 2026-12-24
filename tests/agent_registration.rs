@@ -361,6 +361,17 @@ async fn receiver_https_registration_has_no_plaintext_or_cross_site_fallback() {
     }
     drop(plain);
 
+    let renewal_path = format!("/site-a/agent-receiver/renew_certificate/{UUID}");
+    let (status, _) = request(
+        addr,
+        tls.clone(),
+        &renewal_path,
+        "",
+        serde_json::to_vec(&json!({"csr": CSR})).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
     let cases = [
         (
             "/site-b/agent-receiver/register_existing_token",
@@ -600,6 +611,47 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
     assert_eq!(count, 0);
     let agent_pin = digest(&SHA256, &cert.contents).as_ref().try_into().unwrap();
     verify_binary_pull(&agent_dir, &cfg, &ca, ca_pin, uuid, agent_pin, &db).await;
+    let renewed = tokio::time::timeout(
+        Duration::from_secs(15),
+        tokio::process::Command::new("/input/cmkagent")
+            .args(["renew-cert", "--force", "--config"])
+            .arg(&cfg)
+            .current_dir(&agent_dir)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &agent_dir)
+            .env("TMPDIR", &agent_dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .status(),
+    )
+    .await
+    .expect("pinned agent renewal deadline")
+    .unwrap();
+    assert!(renewed.success());
+    let registry: serde_json::Value =
+        serde_json::from_slice(&fs::read(agent_dir.join("registered_connections.json")).unwrap())
+            .unwrap();
+    let renewed = &registry["pull"]["127.0.0.1/site-a"];
+    assert_eq!(renewed["uuid"], uuid);
+    let (_, renewed_cert) =
+        x509_parser::pem::parse_x509_pem(renewed["certificate"].as_str().unwrap().as_bytes())
+            .unwrap();
+    let pins = db
+        .query_one(
+            "SELECT r.leaf_pin AS current,e.previous_pin,e.next_pin
+             FROM agent_registrations r JOIN agent_retired_leaves e USING (agent_uuid,site)
+             WHERE r.site='site-a' AND r.host='lab-node'",
+            &[],
+        )
+        .await
+        .expect("renewal must rotate the registry pin and record the previous leaf");
+    let new_pin = digest(&SHA256, &renewed_cert.contents);
+    assert_eq!(pins.get::<_, &[u8]>(0), new_pin.as_ref());
+    assert_eq!(pins.get::<_, &[u8]>(1), agent_pin.as_slice());
+    assert_eq!(pins.get::<_, &[u8]>(2), new_pin.as_ref());
+    assert_ne!(new_pin.as_ref(), agent_pin.as_slice());
     stop.send(()).unwrap();
     receiver_task.await.unwrap().unwrap();
     drop(db);
