@@ -113,6 +113,7 @@ jobs:
         run: |
           export PATH="$(pg_config --bindir):$PATH"
           postgres --version
+          cargo +1.88.0 test --locked --test agent_registration -- --ignored
           python3 scripts/test-directory.py
           python3 scripts/test-delivery.py
           sh scripts/test-snmp.sh

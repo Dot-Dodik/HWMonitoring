@@ -1,5 +1,7 @@
 #[cfg(all(feature = "runtime", unix))]
 pub mod agent_pki;
+#[cfg(all(feature = "runtime", unix))]
+pub mod agent_registration;
 pub mod bakery;
 pub mod protocol;
 use serde::{Deserialize, Serialize};

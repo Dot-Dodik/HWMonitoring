@@ -184,6 +184,17 @@ pub fn verify(path: &Path, site: &str, expected: Fingerprint) -> io::Result<()> 
     Bundle::load(path, site, expected).map(|_| ())
 }
 
+/// Read the public root only after checking its configured identity and pin.
+pub(crate) fn public_root(path: &Path, site: &str, expected: Fingerprint) -> io::Result<Vec<u8>> {
+    let owner = private_dir(path)?;
+    if private_dir(path.parent().ok_or_else(invalid)?)? != owner {
+        return Err(invalid());
+    }
+    let cert = read_private(&path.join(CERT), owner)?;
+    validate_root(site, &cert, expected)?;
+    Ok(cert.to_vec())
+}
+
 /// Restore into a new directory; never trust a fingerprint from the backup itself.
 pub fn restore(
     source: &Path,
@@ -450,7 +461,7 @@ impl rcgen::PublicKeyData for AgentPublicKey<'_> {
     }
 }
 
-fn valid_agent_uuid(uuid: &str) -> bool {
+pub(crate) fn valid_agent_uuid(uuid: &str) -> bool {
     uuid.len() == 36
         && uuid.as_bytes()[14] == b'4'
         && matches!(uuid.as_bytes()[19], b'8' | b'9' | b'a' | b'b')
