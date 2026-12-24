@@ -24,6 +24,8 @@ miniz_oxide = {version="=0.9.1", optional=true}
 rcgen = {version="=0.13.2", optional=true, default-features=false, features=["ring"]}
 rustls = {version="=0.23.49", optional=true, default-features=false, features=["ring","std","tls12"]}
 tokio-rustls = {version="=0.26.6", optional=true, default-features=false, features=["ring","tls12"]}
+rustls-native-certs = {version="=0.8.5", optional=true}
+url = {version="=2.5.9", optional=true}
 subtle = {version="=2.6.1", optional=true}
 time = {version="0.3", optional=true}
 x509-parser = {version="0.18.1", optional=true, features=["verify"]}
@@ -34,7 +36,7 @@ windows-sys = { version = "0.61.2", optional = true, features = ["Win32_Foundati
 
 [features]
 default = ["runtime"]
-runtime = ["dep:subtle", "dep:miniz_oxide", "dep:rustls", "dep:tokio-rustls", "dep:data-encoding", "dep:libc", "dep:rcgen", "dep:time", "dep:x509-parser", "dep:zeroize", "dep:ring", "dep:ldap3", "dep:windows-sys", "dep:axum", "dep:tokio", "dep:tokio-postgres", "dep:hyper", "dep:hyper-util", "dep:http-body-util"]
+runtime = ["dep:subtle", "dep:miniz_oxide", "dep:rustls", "dep:tokio-rustls", "dep:rustls-native-certs", "dep:url", "dep:data-encoding", "dep:libc", "dep:rcgen", "dep:time", "dep:x509-parser", "dep:zeroize", "dep:ring", "dep:ldap3", "dep:windows-sys", "dep:axum", "dep:tokio", "dep:tokio-postgres", "dep:hyper", "dep:hyper-util", "dep:http-body-util"]
 
 [[bin]]
 name = "server"

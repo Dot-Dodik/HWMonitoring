@@ -3,6 +3,8 @@ use ring::signature::{RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
 
+pub mod client;
+
 const ISSUER: &str = "https://accounts.google.com";
 
 #[derive(Debug)]

@@ -298,3 +298,9 @@ Checkpoint `1850a77` lulus [lab PR](https://github.com/Dot-Dodik/HWMonitoring/ac
 Verifikator Rust memakai kunci publik JWKS tepercaya dan RS256. Token harus cocok dengan satu client ID, issuer Google, nonce percobaan dan jendela waktu. Subject hasil verifikasi memakai issuer kanonis untuk pencarian peran. Fixture memakai kunci publik sintetis dan menguji tanda tangan yang diubah, issuer dan audience salah, token kedaluwarsa, nonce salah, serta header yang menunjuk sumber kunci lain. Pengambilan JWKS melalui HTTPS, pertukaran authorization code, dan integrasi sesi masih terbuka.
 
 [Rust push `2ff7c94`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51622601567/job/159561897558) berhenti pada urutan impor rustfmt. Koreksi mengikuti urutan yang diminta dan menjalankan ulang CI.
+
+Checkpoint `27c3f84` lulus [uji unit token dan Rust PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51622821613/job/159562614065), [benchmark dan pemulihan sintetis](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51622821613/job/159562614764), [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51622810710), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51622821597) dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51622821634).
+
+### Transport Google OIDC
+
+Klien Rust membentuk redirect PKCE dan pertukaran authorization code dengan [endpoint Google](https://developers.google.com/identity/openid-connect/openid-connect). Pertukaran kode dan pengambilan JWKS masing-masing memakai HTTPS dengan verifikasi nama host, batas waktu, penolakan redirect dan batas ukuran respons. Uji memakai server TLS loopback dan kredensial sintetis. Endpoint aplikasi dan pengaktifan kebijakan masih terbuka. Kedua toggle tetap default OFF dan paket 0.3.0.
