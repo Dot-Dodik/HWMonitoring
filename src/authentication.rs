@@ -10,8 +10,8 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 pub struct OidcAttempt {
-    pub state: String,
-    pub nonce: String,
+    state: String,
+    nonce: String,
     verifier: Zeroizing<String>,
 }
 
@@ -35,6 +35,14 @@ impl OidcAttempt {
         })
     }
 
+    pub fn state(&self) -> &str {
+        &self.state
+    }
+
+    pub fn nonce(&self) -> &str {
+        &self.nonce
+    }
+
     pub fn challenge(&self) -> String {
         s256(&self.verifier)
     }
@@ -42,6 +50,113 @@ impl OidcAttempt {
     /// The verifier belongs in the server-side token exchange only.
     pub fn verifier(&self) -> &str {
         &self.verifier
+    }
+}
+
+/// Encrypted callback material for a single browser-bound OIDC attempt.
+pub struct OidcAttemptCipher(ring::aead::LessSafeKey);
+
+pub struct OidcBinding {
+    pub state_digest: [u8; 32],
+    pub browser_digest: [u8; 32],
+}
+
+pub struct OidcSecrets {
+    pub nonce: String,
+    pub verifier: Zeroizing<String>,
+}
+
+const OPAQUE_LEN: usize = 43;
+const PLAINTEXT_LEN: usize = OPAQUE_LEN * 2;
+const SEALED_LEN: usize = 12 + PLAINTEXT_LEN + 16;
+
+fn opaque_digest(token: &str) -> Result<[u8; 32], ring::error::Unspecified> {
+    if token.len() != OPAQUE_LEN || BASE64URL_NOPAD.decode(token.as_bytes()).is_err() {
+        return Err(ring::error::Unspecified);
+    }
+    Ok(digest(&SHA256, token.as_bytes()).as_ref().try_into().unwrap())
+}
+
+impl OidcBinding {
+    pub fn new(state: &str, browser: &str) -> Result<Self, ring::error::Unspecified> {
+        Ok(Self {
+            state_digest: opaque_digest(state)?,
+            browser_digest: opaque_digest(browser)?,
+        })
+    }
+
+    pub fn new_browser_secret() -> Result<Zeroizing<String>, ring::error::Unspecified> {
+        Ok(Zeroizing::new(random_url_token(&SystemRandom::new())?))
+    }
+
+    fn aad(&self) -> [u8; 64] {
+        let mut data = [0; 64];
+        data[..32].copy_from_slice(&self.state_digest);
+        data[32..].copy_from_slice(&self.browser_digest);
+        data
+    }
+}
+
+impl OidcAttemptCipher {
+    /// The deployment must supply a dedicated key, distinct from TOTP storage.
+    pub fn new(key: &[u8; 32]) -> Result<Self, ring::error::Unspecified> {
+        let key = ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, key)?;
+        Ok(Self(ring::aead::LessSafeKey::new(key)))
+    }
+
+    pub fn seal(
+        &self,
+        attempt: &OidcAttempt,
+        browser: &str,
+    ) -> Result<(OidcBinding, Vec<u8>), ring::error::Unspecified> {
+        use ring::aead::{Aad, Nonce};
+
+        let binding = OidcBinding::new(&attempt.state, browser)?;
+        let mut nonce = [0; 12];
+        SystemRandom::new().fill(&mut nonce)?;
+        let mut material = Zeroizing::new([0; PLAINTEXT_LEN]);
+        material[..OPAQUE_LEN].copy_from_slice(attempt.verifier.as_bytes());
+        material[OPAQUE_LEN..].copy_from_slice(attempt.nonce.as_bytes());
+        let tag = self.0.seal_in_place_separate_tag(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(binding.aad()),
+            material.as_mut(),
+        )?;
+        let mut sealed = Vec::with_capacity(SEALED_LEN);
+        sealed.extend_from_slice(&nonce);
+        sealed.extend_from_slice(material.as_ref());
+        sealed.extend_from_slice(tag.as_ref());
+        Ok((binding, sealed))
+    }
+
+    /// Call only after the binding has been consumed atomically in the database.
+    pub fn open(
+        &self,
+        binding: &OidcBinding,
+        sealed: &[u8],
+    ) -> Result<OidcSecrets, ring::error::Unspecified> {
+        use ring::aead::{Aad, Nonce};
+
+        if sealed.len() != SEALED_LEN {
+            return Err(ring::error::Unspecified);
+        }
+        let (nonce, payload) = sealed.split_at(12);
+        let mut material = Zeroizing::new(payload.to_vec());
+        let clear = self.0.open_in_place(
+            Nonce::try_assume_unique_for_key(nonce)?,
+            Aad::from(binding.aad()),
+            material.as_mut(),
+        )?;
+        let (verifier, nonce) = clear.split_at(OPAQUE_LEN);
+        let verifier = Zeroizing::new(
+            std::str::from_utf8(verifier)
+                .map_err(|_| ring::error::Unspecified)?
+                .to_owned(),
+        );
+        let nonce = std::str::from_utf8(nonce)
+            .map_err(|_| ring::error::Unspecified)?
+            .to_owned();
+        Ok(OidcSecrets { nonce, verifier })
     }
 }
 
@@ -119,6 +234,26 @@ mod tests {
         for token in [a.state.as_str(), a.nonce.as_str(), a.verifier()] {
             assert_eq!(BASE64URL_NOPAD.decode(token.as_bytes()).unwrap().len(), 32);
         }
+    }
+
+    #[test]
+    fn oidc_material_is_bound_to_browser_and_state() {
+        let key = OidcAttemptCipher::new(&[42; 32]).unwrap();
+        let attempt = OidcAttempt::new().unwrap();
+        let browser = OidcBinding::new_browser_secret().unwrap();
+        let (binding, sealed) = key.seal(&attempt, &browser).unwrap();
+        let restored = key.open(&binding, &sealed).unwrap();
+        assert!(restored.verifier.as_str() == attempt.verifier());
+        assert!(restored.nonce == attempt.nonce);
+
+        let other = OidcBinding::new_browser_secret().unwrap();
+        let wrong_browser = OidcBinding::new(&attempt.state, &other).unwrap();
+        assert!(key.open(&wrong_browser, &sealed).is_err());
+        let wrong_state = OidcBinding::new(&OidcAttempt::new().unwrap().state, &browser).unwrap();
+        assert!(key.open(&wrong_state, &sealed).is_err());
+        let mut tampered = sealed;
+        tampered[12] ^= 1;
+        assert!(key.open(&binding, &tampered).is_err());
     }
 
     #[test]

@@ -47,6 +47,34 @@ def seed(sql, commit, revision):
             COMMIT;""")
 
 
+def verify_oidc_attempts(sql):
+    state = "decode(repeat('aa',32),'hex')"
+    browser = "decode(repeat('bb',32),'hex')"
+    other = "decode(repeat('cc',32),'hex')"
+    sealed = "decode(repeat('dd',114),'hex')"
+    stage = f"SELECT stage_oidc_attempt({state},{browser},{sealed},300)"
+    consume = f"SELECT count(*) FROM consume_oidc_attempt({state},{browser})"
+    assert sql(stage) == "f"
+    sql("UPDATE authentication_policy SET totp_enabled=true")
+    assert sql(stage) == "f"
+    sql("UPDATE authentication_policy SET google_oidc_enabled=true,totp_enabled=false")
+    assert sql(stage) == "t"
+    assert sql(stage) == "f"
+    assert sql(f"SELECT count(*) FROM consume_oidc_attempt({state},{other})") == "0"
+    assert sql(f"SELECT count(*) FROM consume_oidc_attempt({other},{browser})") == "0"
+    assert sql(consume) == "1"
+    assert sql(consume) == "0"
+    assert sql(stage) == "t"
+    sql("UPDATE authentication_policy SET revision=revision+1")
+    assert sql(consume) == "0"
+    sql("""UPDATE oidc_login_attempts SET policy_revision=2,
+           created_at=now()-interval '6 minutes',expires_at=now()-interval '1 minute'""")
+    assert sql(consume) == "0"
+    sql("DELETE FROM oidc_login_attempts")
+    sql("UPDATE authentication_policy SET google_oidc_enabled=false,revision=1")
+    print("PASS OIDC attempt policy, browser binding, replay and expiry")
+
+
 def verify_restore(sql):
     result = sql("""SELECT (SELECT max(revision) FROM rustmon_migrations),
         h.alias,c.ack,c.rule_warn,c.rule_crit,s.value,b.revision,
@@ -104,7 +132,7 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27,28,29,30,31,32)") != "16":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33)") != "17":
         raise RuntimeError("missing migrations")
     if request("auth-policy", admin) != {
         "revision": 1, "google_oidc_enabled": False, "totp_enabled": False
@@ -113,6 +141,7 @@ def verify(port, token, admin, sql, server, revision):
     if request("local-admin", admin) != {"setup": True}:
         raise RuntimeError("expected uninitialized local admin after legacy upgrade")
     if revision == 15:
+        verify_oidc_attempts(sql)
         verify_export(request("checks/1/xlsx?days=1", admin))
         saved = sql("""SELECT b.revision,b.contacts->'pic'->>'email',q.attempts,
             q.digest_at IS NULL AND q.items IS NULL AND NOT q.escalation,
@@ -385,7 +414,7 @@ def poll_window_check(sql):
         SELECT count(*) FROM monitored_hosts WHERE next_poll=now()+interval '60 seconds';
         ROLLBACK;
     """).splitlines()
-    assert result[-1] == "32", result[-1:]
+    assert result[-1] == "33", result[-1:]
     for batch, start in enumerate((7, 23)):
         expected = {f"window|node-{i}|1" for i in range(start, start+16)}
         assert set(result[16*batch:16*(batch+1)]) == expected, result

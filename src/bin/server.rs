@@ -693,6 +693,17 @@ async fn main() {
                 .await
                 .expect("authentication policy");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (33) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("OIDC attempt migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../oidc-attempt.sql"))
+                .await
+                .expect("OIDC attempt state");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -782,7 +793,7 @@ async fn main() {
                 db_err(e);
             }
             if ticks == 0 {
-                if let Err(e)=maintenance.batch_execute("DELETE FROM directory_sessions WHERE expires<=now(); DELETE FROM access_audit WHERE ts<now()-interval '90 days'; DELETE FROM events WHERE ts<now()-interval '30 days'; DELETE FROM notifications WHERE ts<now()-interval '30 days'").await{db_err(e);}
+                if let Err(e)=maintenance.batch_execute("DELETE FROM directory_sessions WHERE expires<=now(); DELETE FROM oidc_login_attempts WHERE expires_at<=now(); DELETE FROM access_audit WHERE ts<now()-interval '90 days'; DELETE FROM events WHERE ts<now()-interval '30 days'; DELETE FROM notifications WHERE ts<now()-interval '30 days'").await{db_err(e);}
             }
             ticks = (ticks + 1) % 240;
             tokio::time::sleep(Duration::from_secs(15)).await;

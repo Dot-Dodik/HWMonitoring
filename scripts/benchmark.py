@@ -69,7 +69,7 @@ def candidate_recovery(folder, env, sql, restart_cluster):
         for table in ("rustmon_migrations", "monitored_hosts", "host_config_history",
                       "checks", "samples", "host_inventory", "events", "local_admin",
                       "notifications", "directory_sessions", "host_observations", "rule_history", "dashboard_layouts", "service_maintenance",
-                      "access_audit", "agent_enrollments", *preserved):
+                      "access_audit", "agent_enrollments", "oidc_login_attempts", *preserved):
             result[table] = sql(f"""SELECT count(*),md5(string_agg(payload, ',' ORDER BY payload))
                 FROM (SELECT to_jsonb(t)::text AS payload FROM public.{table} t) records""")
         return result
@@ -182,6 +182,11 @@ def candidate_recovery(folder, env, sql, restart_cluster):
             raise RuntimeError("incomplete queue fixture")
     from agent_enrollment_lab import exercise as enrollment_lab
     enrollment_lab(sql)
+    sql("""INSERT INTO oidc_login_attempts
+        (state_digest,browser_digest,sealed,policy_revision,created_at,expires_at)
+        SELECT decode(repeat('aa',32),'hex'),decode(repeat('bb',32),'hex'),
+               decode(repeat('dd',114),'hex'),revision,now(),now()+interval '5 minutes'
+        FROM authentication_policy WHERE singleton""")
     started = time.monotonic()
     if sql("SELECT count(*) FROM access_audit") == "0":
         raise RuntimeError("missing audit evidence before backup")
@@ -248,6 +253,9 @@ def candidate_recovery(folder, env, sql, restart_cluster):
         if sql("SELECT count(*) FROM directory_sessions") != "0":
             raise RuntimeError("restored sessions were not cleared")
         assert sql("SELECT count(*) FROM agent_enrollments") == "3"
+        assert sql("SELECT count(*) FROM oidc_login_attempts") == "1"
+        sql("DELETE FROM oidc_login_attempts")
+        assert sql("SELECT count(*) FROM oidc_login_attempts") == "0"
         sql("DELETE FROM agent_enrollments")
         assert sql("SELECT count(*) FROM agent_enrollments") == "0"
         assert sql("SELECT count(*) FROM agent_registrations") == "3"
