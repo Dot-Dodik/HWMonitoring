@@ -433,19 +433,35 @@ pub fn verify_local(
     role: LocalRole<'_>,
     leaf_pin: Fingerprint,
 ) -> io::Result<()> {
-    let ca_owner = private_dir(ca)?;
-    if private_dir(ca.parent().ok_or_else(invalid)?)? != ca_owner {
-        return Err(invalid());
-    }
-    let root = read_private(&ca.join(CERT), ca_owner)?;
-    validate_root(site, &root, ca_pin)?;
+    load_local_identity(ca, leaf, site, ca_pin, role, leaf_pin).map(|_| ())
+}
+
+pub(crate) struct LocalIdentity {
+    pub cert: Vec<u8>,
+    pub key: Zeroizing<Vec<u8>>,
+}
+
+/// Return the exact byte snapshot that passed the pin, role and key checks.
+pub(crate) fn load_local_identity(
+    ca: &Path,
+    leaf: &Path,
+    site: &str,
+    ca_pin: Fingerprint,
+    role: LocalRole<'_>,
+    leaf_pin: Fingerprint,
+) -> io::Result<LocalIdentity> {
+    let root = public_root(ca, site, ca_pin)?;
     let owner = private_dir(leaf)?;
     if private_dir(leaf.parent().ok_or_else(invalid)?)? != owner {
         return Err(invalid());
     }
     let cert = read_private(&leaf.join(LEAF_CERT), owner)?;
     let key = read_private(&leaf.join(LEAF_KEY), owner)?;
-    verify_local_bytes(&root, site, role, &cert, &key, leaf_pin)
+    verify_local_bytes(&root, site, role, &cert, &key, leaf_pin)?;
+    Ok(LocalIdentity {
+        cert: cert.to_vec(),
+        key,
+    })
 }
 
 /// Public key extracted from a verified CSR, never an agent private key.
