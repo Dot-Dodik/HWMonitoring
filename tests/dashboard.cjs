@@ -30,6 +30,8 @@ async function test() {
   const ids = Array.from(w.document.querySelectorAll("[id]"), e => e.id);
   assert.equal(new Set(ids).size, ids.length);
   assert.equal($("goMonitor").getAttribute("aria-current"), "page");
+  assert.equal($("authSettings").hidden,true);
+  assert.equal($("totpSettings").hidden,true);
   assert.equal($("summarySite").textContent, "Semua site");
   const request = w.fetch;
   try {
@@ -1314,7 +1316,14 @@ async function localAdminFixture() {
   for (const first of [true, false]) {
     const browser = new JSDOM(source, {
       url, runScripts:"dangerously",
-      beforeParse(w) { w.fetch = (path, opts) => fetch(url + path, opts); }
+      beforeParse(w) {
+        w.fetch = (path, opts) => fetch(url + path, opts);
+        w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+        w.HTMLDialogElement.prototype.close = function () {
+          this.open = false;
+          this.dispatchEvent(new w.Event("close"));
+        };
+      }
     });
     try {
       const win = browser.window, el = id => win.document.getElementById(id);
@@ -1341,6 +1350,58 @@ async function localAdminFixture() {
       await until(() => !el("panel").hidden && !el("hostMatrix").hidden && el("matrixRows").rows.length);
       assert.match(el("role").textContent, /ADMIN.*hwadmin/);
       for (const id of ["setupKey","localPassword","repeatPassword"]) assert.equal(el(id).value, "");
+
+      assert.equal(el("authSettings").hidden, false);
+      assert.equal(el("totpSettings").hidden, false);
+      if (!first) {
+        const realFetch = win.fetch;
+        let sent;
+        const generated = Array.from({length:8}, (_,i) => "fixture-recovery-" + i);
+        win.fetch = async (path, options) => {
+          if (path === "/api/auth-policy") {
+            const status = {revision:7, google_oidc_enabled:true, totp_enabled:false};
+            if (options.method === "POST") sent = JSON.parse(options.body);
+            return Response.json(status);
+          }
+          if (path === "/api/auth/totp/enroll") {
+            return Response.json(options.method === "POST" ?
+              {enrollment:"fixture-pending", secret:"FIXTURESECRET"} :
+              {configured:true, enabled:false, enrolled:false});
+          }
+          if (path === "/api/auth/totp/confirm") {
+            assert.deepEqual(JSON.parse(options.body), {enrollment:"fixture-pending",code:"123456"});
+            return Response.json({recovery_codes:generated});
+          }
+          return realFetch(path, options);
+        };
+        try {
+          el("authSettings").click();
+          await until(() => !el("authPolicyForm").hidden);
+          assert.equal(el("authGoogleToggle").checked, true);
+          assert.equal(el("authTotpToggle").checked, false);
+          assert.equal(el("authFactorLabel").hidden, true);
+          el("authPassword").value = "fixture-reauthentication";
+          el("authPolicyForm").requestSubmit();
+          await until(() => el("authMessage").textContent.includes("sudah sesuai"));
+          assert.deepEqual(sent, {revision:7,google_oidc_enabled:true,totp_enabled:false,password:"fixture-reauthentication"});
+          assert.equal(el("authPassword").value, "");
+          el("authClose").click();
+          el("totpSettings").click();
+          await until(() => !el("totpBegin").hidden);
+          el("totpBegin").click();
+          await until(() => !el("totpConfirmForm").hidden);
+          assert.equal(el("totpSecret").value,"FIXTURESECRET");
+          el("totpEnrollCode").value = "123456";
+          el("totpConfirmForm").requestSubmit();
+          await until(() => !el("totpRecoveryLabel").hidden);
+          assert.equal(el("totpSecret").value,"");
+          assert.equal(el("totpRecovery").value,generated.join("\n"));
+          el("totpClose").click();
+          assert.equal(el("totpRecovery").value,"");
+        } finally {
+          win.fetch = realFetch;
+        }
+      }
       await win.api("logout", {});
       await assert.rejects(win.api("audit"), /Token tidak valid/);
     } finally { browser.window.close(); }

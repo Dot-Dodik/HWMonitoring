@@ -901,7 +901,7 @@ async fn main() {
             "/api/auth-policy",
             get(identity::authentication_policy).post(identity::change_authentication_policy),
         )
-        .route("/api/auth/totp/enroll", post(totp_login::enroll))
+        .route("/api/auth/totp/enroll", get(totp_login::status).post(totp_login::enroll))
         .route("/api/auth/totp/confirm", post(totp_login::confirm))
         .route(
             "/api/hosts/{id}/agent-enrollment",

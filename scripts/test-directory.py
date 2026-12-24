@@ -186,10 +186,12 @@ def test_totp_enrollment(database):
         return sp.check_output(["psql", database, "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", statement],
                                text=True).strip()
 
+    api("auth/totp/enroll", ADMIN, expected=403)
     api("auth/totp/enroll", ADMIN, {}, 403)
     local_password = secrets.token_hex(16)
     local = api("local-admin", ADMIN,
                 dict(username="hwadmin", password=local_password, confirmation=local_password))["token"]
+    assert api("auth/totp/enroll", local) == dict(configured=True, enabled=False, enrolled=False)
     initial = api("auth/totp/enroll", local, {})
     other = api("local-admin", payload=dict(username="hwadmin", password=local_password))["token"]
     valid = dict(enrollment=initial["enrollment"], code=totp_code(initial["secret"]))
@@ -202,6 +204,7 @@ def test_totp_enrollment(database):
     valid["code"] = totp_code(initial["secret"])
     codes = api("auth/totp/confirm", local, valid)["recovery_codes"]
     assert len(set(codes)) == 8 and all(len(code) == 26 for code in codes)
+    assert api("auth/totp/enroll", local) == dict(configured=True, enabled=False, enrolled=True)
     api("auth/totp/confirm", local, valid, 401)
     api("auth/totp/enroll", local, {}, 409)
     assert sql("SELECT provider,subject,octet_length(sealed) FROM totp_factors") == "local|hwadmin|48"

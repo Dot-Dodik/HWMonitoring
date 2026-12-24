@@ -71,6 +71,26 @@ async fn fresh_session(a: &App, h: &HeaderMap) -> Result<[u8; 32]> {
         .map_err(|_| Code::INTERNAL_SERVER_ERROR)
 }
 
+pub async fn status(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+) -> Result<impl IntoResponse> {
+    let (provider, subject) = principal(&user)?;
+    let row = a.db.query_one(
+        "SELECT p.totp_enabled,EXISTS(SELECT 1 FROM totp_factors WHERE provider=$1 AND subject=$2)
+         FROM authentication_policy p WHERE p.singleton",
+        &[&provider, &subject],
+    ).await.map_err(db_err)?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({
+            "configured": a.totp.is_some(),
+            "enabled": row.get::<_, bool>(0),
+            "enrolled": row.get::<_, bool>(1),
+        })),
+    ))
+}
+
 pub async fn enroll(
     State(a): Shared,
     Extension(user): Extension<User>,

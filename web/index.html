@@ -675,6 +675,10 @@
     #folderLayers fieldset { min-width:0; border:1px solid var(--line); margin:10px 0; padding:10px }
     #folderLayers legend, #folderResult { overflow-wrap:anywhere }
     #folderLayers input { max-width:100% }
+    #authPolicyForm input[type=checkbox] { width:auto; margin-right:0.4rem; accent-color:var(--green) }
+    #authPolicyForm label, #totpDialog label { display:block; margin:0.6rem 0 }
+    #authPolicyForm label[hidden], #totpDialog label[hidden] { display:none }
+    #totpRecovery { max-width:100%; font-family:monospace }
   </style>
 
   <main>
@@ -749,6 +753,8 @@
         <button id="light" aria-pressed="false">Tema terang</button>
         <button id="contrast" aria-pressed="false">Kontras tinggi</button>
         </div>
+        <button class="admin-only" id="authSettings" aria-haspopup="dialog" hidden>Autentikasi</button>
+        <button id="totpSettings" aria-haspopup="dialog" hidden>2FA saya</button>
         <button class="admin-only" id="audit">Audit</button>
         <button id="inbox" onclick="inbox(true)">Notifikasi</button>
         <small id="role"></small><span class="demo">LIVE</span><small id="stamp" class="end"></small
@@ -923,6 +929,36 @@
         <button onclick="$('toggleSummary').click()">Tutup panel</button>
       </aside>
     </div>
+    <dialog id="authDialog" aria-labelledby="authTitle">
+      <h2 id="authTitle">Kebijakan autentikasi</h2>
+      <p id="authMessage" role="status"></p>
+      <form id="authPolicyForm" hidden>
+        <label><input id="authGoogleToggle" type="checkbox"> Izinkan login Google</label>
+        <label><input id="authTotpToggle" type="checkbox"> Wajibkan faktor kedua saat login</label>
+        <label>Kata sandi saat ini<input id="authPassword" type="password" autocomplete="current-password" maxlength="1024" required></label>
+        <label id="authFactorLabel" hidden>Kode 2FA atau pemulihan<input id="authCode" type="password" autocomplete="one-time-code" maxlength="26"></label>
+        <button class="green" id="authSave">Simpan kebijakan</button>
+      </form>
+      <div class="row">
+        <button id="authSignIn" class="green" hidden>Masuk kembali</button>
+        <button id="authClose" class="end">Tutup</button>
+      </div>
+    </dialog>
+    <dialog id="totpDialog" aria-labelledby="totpTitle">
+      <h2 id="totpTitle">Aplikasi autentikator</h2>
+      <p id="totpMessage" role="status"></p>
+      <button id="totpBegin" class="green" hidden>Daftarkan aplikasi</button>
+      <form id="totpConfirmForm" hidden>
+        <label>Kunci pengaturan<input id="totpSecret" type="text" readonly autocomplete="off" spellcheck="false"></label>
+        <p class="muted">Tambahkan akun HWMonitoring di aplikasi autentikator dengan kunci ini. Gunakan TOTP enam digit, SHA-1, dan interval 30 detik.</p>
+        <label>Kode pertama<input id="totpEnrollCode" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label>
+        <button class="green" id="totpConfirm">Verifikasi dan simpan</button>
+      </form>
+      <label id="totpRecoveryLabel" hidden>Kode pemulihan
+        <textarea id="totpRecovery" rows="8" cols="28" readonly autocomplete="off" spellcheck="false"></textarea>
+      </label>
+      <div class="row"><button id="totpClose" class="end">Tutup</button></div>
+    </dialog>
     <dialog id="modal">
       <div id="content"></div>
       <div class="row">
@@ -1667,6 +1703,8 @@
         $("pageCsv").onclick = () => exportDashboardPage(r.rows, exportNoc, filename);
         $("pageCsv").disabled = !r.rows.length;
         document.body.dataset.role = r.role || "viewer";
+        $("authSettings").hidden = r.role !== "admin" || !token.startsWith("s.");
+        $("totpSettings").hidden = !(token.startsWith("s.") || token.startsWith("g."));
         $("role").textContent = document.body.dataset.role.toUpperCase() + (/^(ldap|local)\//.test(r.actor) ? " · " + r.actor.split("/")[1] : "");
         $("login").hidden = true;
         for (const id of ["localForm","signin","directoryLogin"]) $(id).reset();
@@ -2606,6 +2644,158 @@
       } catch {
         alert("Sesi belum dapat dibatalkan di server. Sesi berakhir otomatis dalam 30 menit.");
       } finally { token = ""; location.reload(); }
+    };
+
+    let authView = 0, authRevision = null;
+    let totpView = 0, totpEnrollment = null;
+    $("authClose").onclick = () => $("authDialog").close();
+    $("authSignIn").onclick = () => { token = ""; location.reload(); };
+    $("authDialog").addEventListener("close", () => {
+      authView++;
+      authRevision = null;
+      $("authPolicyForm").reset();
+      if (!token) location.reload();
+    });
+    $("authSettings").onclick = async () => {
+      const view = ++authView;
+      authRevision = null;
+      $("authPolicyForm").reset();
+      $("authPolicyForm").hidden = true;
+      $("authSignIn").hidden = true;
+      $("authMessage").textContent = "Memuat kebijakan…";
+      $("authDialog").showModal();
+      try {
+        const policy = await api("auth-policy");
+        if (view !== authView || !$("authDialog").open) return;
+        if (!Number.isSafeInteger(policy.revision)) throw Error();
+        authRevision = policy.revision;
+        $("authGoogleToggle").checked = policy.google_oidc_enabled === true;
+        $("authTotpToggle").checked = policy.totp_enabled === true;
+        $("authFactorLabel").hidden = !policy.totp_enabled;
+        $("authCode").required = policy.totp_enabled === true;
+        $("authSave").disabled = false;
+        $("authPolicyForm").hidden = false;
+        $("authMessage").textContent = "Konfirmasi dengan kata sandi saat ini.";
+      } catch {
+        if (view === authView && $("authDialog").open) $("authMessage").textContent = "Kebijakan gagal dimuat.";
+      }
+    };
+    $("authPolicyForm").onsubmit = async e => {
+      e.preventDefault();
+      if (authRevision === null || $("authSave").disabled) return;
+      const view = authView, revision = authRevision;
+      const change = {
+        revision,
+        google_oidc_enabled:$("authGoogleToggle").checked,
+        totp_enabled:$("authTotpToggle").checked,
+        password:$("authPassword").value,
+      };
+      const code = $("authCode").value.trim();
+      if (code) change.second_factor = code;
+      $("authPassword").value = "";
+      $("authCode").value = "";
+      $("authSave").disabled = true;
+      $("authMessage").textContent = "Menyimpan kebijakan…";
+      try {
+        const next = await api("auth-policy", change);
+        if (next.revision !== revision) token = "";
+        if (view !== authView || !$("authDialog").open) {
+          if (!token) location.reload();
+          return;
+        }
+        if (next.revision !== revision) {
+          authRevision = null;
+          $("authPolicyForm").hidden = true;
+          $("authSignIn").hidden = false;
+          $("authMessage").textContent = "Kebijakan disimpan. Masuk kembali untuk melanjutkan.";
+          $("authSignIn").focus();
+        } else {
+          $("authMessage").textContent = "Kebijakan sudah sesuai.";
+        }
+      } catch (e) {
+        if (view !== authView || !$("authDialog").open) return;
+        $("authMessage").textContent = e.status === 409 ?
+          "Perubahan ditolak. Periksa konfigurasi, kode, dan revisi sebelum mencoba lagi." :
+          e.status === 429 ? "Terlalu banyak percobaan. Coba lagi sebentar." :
+          "Kata sandi, kode, atau sesi tidak valid.";
+      } finally {
+        if (view === authView) $("authSave").disabled = false;
+      }
+    };
+    function resetTotpDialog() {
+      totpEnrollment = null;
+      $("totpBegin").hidden = true;
+      $("totpBegin").disabled = false;
+      $("totpConfirm").disabled = false;
+      $("totpConfirmForm").hidden = true;
+      $("totpConfirmForm").reset();
+      $("totpSecret").value = "";
+      $("totpRecovery").value = "";
+      $("totpRecoveryLabel").hidden = true;
+    }
+    $("totpDialog").addEventListener("close", () => { totpView++; resetTotpDialog(); });
+    $("totpClose").onclick = () => $("totpDialog").close();
+    $("totpSettings").onclick = async () => {
+      const view = ++totpView;
+      resetTotpDialog();
+      $("totpMessage").textContent = "Memeriksa status pendaftaran…";
+      $("totpDialog").showModal();
+      try {
+        const status = await api("auth/totp/enroll");
+        if (view !== totpView || !$("totpDialog").open) return;
+        $("totpBegin").hidden = !(status.configured && !status.enrolled && !status.enabled);
+        $("totpMessage").textContent = status.enrolled ? "Aplikasi autentikator sudah terdaftar." :
+          !status.configured ? "Kunci penyimpanan faktor belum dikonfigurasi." :
+          status.enabled ? "Pendaftaran awal perlu dilakukan sebelum kewajiban 2FA diaktifkan." :
+          "Mulai pendaftaran dari sesi yang baru dibuat.";
+      } catch {
+        if (view === totpView && $("totpDialog").open) $("totpMessage").textContent = "Status pendaftaran gagal dimuat.";
+      }
+    };
+    $("totpBegin").onclick = async () => {
+      const view = totpView;
+      $("totpBegin").disabled = true;
+      try {
+        const setup = await api("auth/totp/enroll", {});
+        if (view !== totpView || !$("totpDialog").open) return;
+        if (typeof setup.enrollment !== "string" || typeof setup.secret !== "string") throw Error();
+        totpEnrollment = setup.enrollment;
+        $("totpSecret").value = setup.secret;
+        $("totpBegin").hidden = true;
+        $("totpConfirmForm").hidden = false;
+        $("totpMessage").textContent = "";
+        $("totpEnrollCode").focus();
+      } catch (e) {
+        if (view !== totpView || !$("totpDialog").open) return;
+        $("totpMessage").textContent = e.status === 403 ? "Masuk kembali sebelum mendaftarkan perangkat." :
+          "Pendaftaran gagal dimulai. Periksa status dan coba lagi.";
+      } finally {
+        if (view === totpView) $("totpBegin").disabled = false;
+      }
+    };
+    $("totpConfirmForm").onsubmit = async e => {
+      e.preventDefault();
+      if (!totpEnrollment || $("totpConfirm").disabled) return;
+      const view = totpView;
+      const code = $("totpEnrollCode").value.trim();
+      $("totpEnrollCode").value = "";
+      $("totpConfirm").disabled = true;
+      try {
+        const result = await api("auth/totp/confirm", {enrollment:totpEnrollment, code});
+        if (view !== totpView || !$("totpDialog").open) return;
+        if (!Array.isArray(result.recovery_codes) || result.recovery_codes.length !== 8) throw Error();
+        resetTotpDialog();
+        $("totpRecovery").value = result.recovery_codes.join("\n");
+        $("totpRecoveryLabel").hidden = false;
+        $("totpMessage").textContent = "Simpan kode pemulihan sekarang. Kode hanya ditampilkan sekali.";
+        $("totpRecovery").focus();
+      } catch (e) {
+        if (view !== totpView || !$("totpDialog").open) return;
+        $("totpMessage").textContent = e.status === 403 ? "Masuk kembali untuk memulai pendaftaran baru." :
+          "Kode ditolak atau pendaftaran kedaluwarsa.";
+      } finally {
+        if (view === totpView) $("totpConfirm").disabled = false;
+      }
     };
     $("audit").onclick = async () => {
       try {
