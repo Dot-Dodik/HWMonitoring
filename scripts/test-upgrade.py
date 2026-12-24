@@ -414,7 +414,7 @@ def poll_window_check(sql):
         SELECT count(*) FROM monitored_hosts WHERE next_poll=now()+interval '60 seconds';
         ROLLBACK;
     """).splitlines()
-    assert result[-1] == "33", result[-1:]
+    assert result[-1] == "32", result[-1:]
     for batch, start in enumerate((7, 23)):
         expected = {f"window|node-{i}|1" for i in range(start, start+16)}
         assert set(result[16*batch:16*(batch+1)]) == expected, result

@@ -280,3 +280,5 @@ Checkpoint `904d751`: [binary mTLS](https://github.com/Dot-Dodik/HWMonitoring/ac
 - Tahap berikutnya mencakup pengaturan operator, validasi ID token, pemetaan identitas, pembuatan sesi, serta pendaftaran dan verifikasi TOTP. Gerbang Google OIDC dan TOTP masih terbuka. Paket tetap 0.3.0.
 
 - [Rust push `b90c807`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51617300570/job/159544123029) berhenti di pemeriksaan format. Koreksi ini mengikuti keluaran rustfmt. Verifikasi Rust, migrasi, dan pemulihan menunggu run koreksi.
+
+- [Rust `fa4d4be`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51617466891/job/159544685266) lulus unit Rust untuk enkripsi, binding, dan penolakan perubahan ciphertext. [Lab PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51617472604/job/159544705468) lulus uji penyimpanan, kedaluwarsa, dan replay OIDC. Lab berhenti pada ekspektasi regresi polling: dua batch masing-masing 16 harus tetap berjumlah 32, terpisah dari nomor migrasi 33. Koreksi mengembalikan ekspektasi polling. Gerbang pemulihan kandidat menunggu run koreksi.
