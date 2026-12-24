@@ -370,3 +370,5 @@ Checkpoint `4e081a2` lulus [perubahan kebijakan Admin dan audit](https://github.
 ### Antarmuka kebijakan dan pendaftaran TOTP
 
 Sesi Admin interaktif menampilkan dialog Autentikasi untuk dua toggle, kata sandi ulang, dan faktor saat kebijakan saat ini mewajibkannya. Jika perubahan menaikkan revisi, dialog meminta pengguna masuk kembali. Sesi interaktif juga menampilkan 2FA saya untuk melihat status dan mendaftarkan aplikasi autentikator dengan kunci manual. Konfirmasi menampilkan kode pemulihan sekali. Menutup dialog membersihkan isinya, termasuk jika respons pendaftaran datang terlambat. Uji DOM menyimulasikan respons pengaturan. Daftar izin Google lewat API Admin dan uji callback utuh dengan penyedia tiruan masih terbuka.
+
+[Rust push `c5b7c3b`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51667406646/job/159711140805) meminta format pada rute pendaftaran. Koreksi mengikuti rustfmt dan menjalankan ulang verifikasi UI serta lab.
