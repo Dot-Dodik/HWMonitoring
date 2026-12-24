@@ -15,9 +15,6 @@ use std::{sync::Arc, time::Duration};
 use tokio_postgres::{Client, NoTls};
 type Code = StatusCode;
 type Result<T> = std::result::Result<T, Code>;
-#[cfg(unix)]
-#[path = "../receiver_lab.rs"]
-mod receiver_lab;
 #[path = "../cmkagent.rs"]
 mod cmkagent;
 #[path = "../ingestion.rs"]
@@ -26,6 +23,9 @@ mod ingestion;
 mod layouts;
 #[path = "../management.rs"]
 mod management;
+#[cfg(unix)]
+#[path = "../receiver_lab.rs"]
+mod receiver_lab;
 #[path = "../rules.rs"]
 mod rules;
 #[path = "../snmp.rs"]

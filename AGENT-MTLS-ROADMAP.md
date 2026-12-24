@@ -162,3 +162,5 @@ Checkpoint `1bf78b0`: [registrasi binary asli](https://github.com/Dot-Dodik/HWMo
 ### Tahap C: konfigurasi receiver di proses server lab
 
 Server Unix dapat mengaktifkan receiver hanya jika variabel `HWMON_AGENT_RECEIVER_LAB` diisi JSON. Field wajib `site`, `ca` dan `leaf` (path absolut generasi PKI), serta `ca_pin` dan `leaf_pin` (SHA-256 hex lowercase). Field `bind` opsional, default `127.0.0.1:8001`, hanya menerima alamat loopback. SAN sertifikat receiver harus cocok dengan IP bind. Server menolak konfigurasi yang salah, dan poller standalone tidak menerima pengaturan ini. Koneksi database receiver terpisah dan memakai statement timeout 4 detik. Gunakan hanya di lab terisolasi. Otorisasi Admin, audit dan pengujian melalui entry point server masih menjadi pekerjaan tahap C.
+
+Checkpoint `e31eb81`: [build dan benchmark lab](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51560319913/job/159353655962) lulus. Pemeriksaan [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51560308227/job/159353617665) dan Rust PR gagal pada urutan deklarasi modul menurut rustfmt. Koreksi format diterapkan tanpa perubahan perilaku.
