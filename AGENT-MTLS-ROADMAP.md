@@ -338,3 +338,5 @@ Checkpoint `8b55be1` lulus [unit Rust faktor dan kode pemulihan](https://github.
 ### Pendaftaran TOTP
 
 Server dapat membuka pendaftaran dengan `TOTP_STORAGE_KEY`, yaitu 32 byte acak dalam Base64url tanpa padding dan berbeda dari kunci Google. Rute pendaftaran memerlukan sesi interaktif yang dibuat dalam lima menit terakhir. Faktor baru disimpan setelah kode pertama terbukti pada sesi yang sama. Konfirmasi mengembalikan delapan kode pemulihan dan menyimpan digest-nya. Restore PostgreSQL sintetis mempertahankan faktor aktif dan menghapus pendaftaran tertunda. Pendaftaran berjalan sementara enforcement masih OFF. Challenge untuk login, antarmuka pendaftaran, perubahan kebijakan Admin, dan matriks Google/TOTP masih terbuka.
+
+[Rust push `0514a8f`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51662199846/job/159693924315) meminta format pada modul pendaftaran. Koreksi mengikuti keluaran rustfmt. Uji pendaftaran dan pemulihan menunggu CI.

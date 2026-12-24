@@ -16,11 +16,19 @@ pub fn load_key() -> Option<TotpStorageKey> {
     }
     assert_eq!(encoded.len(), 43, "invalid TOTP_STORAGE_KEY length");
     let oidc = Zeroizing::new(std::env::var("GOOGLE_OIDC_STATE_KEY").unwrap_or_default());
-    assert!(encoded.as_str() != oidc.as_str(), "TOTP and Google OIDC require independent keys");
-    let raw = Zeroizing::new(
-        data_encoding::BASE64URL_NOPAD.decode(encoded.as_bytes()).expect("invalid TOTP_STORAGE_KEY"),
+    assert!(
+        encoded.as_str() != oidc.as_str(),
+        "TOTP and Google OIDC require independent keys"
     );
-    let key = raw.as_slice().try_into().expect("invalid TOTP_STORAGE_KEY length");
+    let raw = Zeroizing::new(
+        data_encoding::BASE64URL_NOPAD
+            .decode(encoded.as_bytes())
+            .expect("invalid TOTP_STORAGE_KEY"),
+    );
+    let key = raw
+        .as_slice()
+        .try_into()
+        .expect("invalid TOTP_STORAGE_KEY length");
     Some(TotpStorageKey::new(key).expect("TOTP storage encryption"))
 }
 
@@ -57,22 +65,39 @@ async fn fresh_session(a: &App, h: &HeaderMap) -> Result<[u8; 32]> {
     if !row.get::<_, bool>(0) {
         return Err(Code::FORBIDDEN);
     }
-    digest(&SHA256, token.as_bytes()).as_ref().try_into().map_err(|_| Code::INTERNAL_SERVER_ERROR)
+    digest(&SHA256, token.as_bytes())
+        .as_ref()
+        .try_into()
+        .map_err(|_| Code::INTERNAL_SERVER_ERROR)
 }
 
-pub async fn enroll(State(a): Shared, Extension(user): Extension<User>, h: HeaderMap) -> Result<impl IntoResponse> {
+pub async fn enroll(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    h: HeaderMap,
+) -> Result<impl IntoResponse> {
     let key = a.totp.as_ref().ok_or(Code::NOT_FOUND)?;
     let (provider, subject) = principal(&user)?;
     let session = fresh_session(&a, &h).await?;
     let enrollment = new_opaque_secret().map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let generation = opaque_digest(&enrollment).map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let secret = TotpSecret::generate().map_err(|_| Code::SERVICE_UNAVAILABLE)?;
-    let sealed = key.seal(provider, subject, &generation, &secret)
+    let sealed = key
+        .seal(provider, subject, &generation, &secret)
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
-    let row = a.db.query_one(
-        "SELECT stage_totp_enrollment($1,$2,$3,$4,$5)",
-        &[&provider, &subject, &generation.as_slice(), &session.as_slice(), &sealed.as_slice()],
-    ).await.map_err(db_err)?;
+    let row =
+        a.db.query_one(
+            "SELECT stage_totp_enrollment($1,$2,$3,$4,$5)",
+            &[
+                &provider,
+                &subject,
+                &generation.as_slice(),
+                &session.as_slice(),
+                &sealed.as_slice(),
+            ],
+        )
+        .await
+        .map_err(db_err)?;
     if !row.get::<_, bool>(0) {
         return Err(Code::CONFLICT);
     }
@@ -100,18 +125,30 @@ pub async fn confirm(
     let (provider, subject) = principal(&user)?;
     let session = fresh_session(&a, &h).await?;
     let generation = opaque_digest(&request.enrollment).map_err(|_| Code::UNAUTHORIZED)?;
-    let row = a.db.query_opt(
-        "SELECT r.sealed FROM totp_enrollment_requests r
+    let row =
+        a.db.query_opt(
+            "SELECT r.sealed FROM totp_enrollment_requests r
          JOIN authentication_policy p ON p.singleton AND p.revision=r.policy_revision
          WHERE r.provider=$1 AND r.subject=$2 AND r.generation=$3 AND r.session_digest=$4
            AND r.expires_at>clock_timestamp() AND NOT p.totp_enabled",
-        &[&provider, &subject, &generation.as_slice(), &session.as_slice()],
-    ).await.map_err(db_err)?.ok_or(Code::UNAUTHORIZED)?;
+            &[
+                &provider,
+                &subject,
+                &generation.as_slice(),
+                &session.as_slice(),
+            ],
+        )
+        .await
+        .map_err(db_err)?
+        .ok_or(Code::UNAUTHORIZED)?;
     let sealed: Vec<u8> = row.get(0);
-    let factor = key.open(provider, subject, &generation, &sealed)
+    let factor = key
+        .open(provider, subject, &generation, &sealed)
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)
-        .map_err(|_| Code::SERVICE_UNAVAILABLE)?.as_secs();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+        .as_secs();
     let code = Zeroizing::new(request.code);
     let step = factor.verify(&code, now, None).ok_or(Code::UNAUTHORIZED)?;
     let step = i64::try_from(step).map_err(|_| Code::SERVICE_UNAVAILABLE)?;
@@ -123,10 +160,20 @@ pub async fn confirm(
         digests.push(digest.to_vec());
         recovery.push(code);
     }
-    let row = a.db.query_one(
-        "SELECT confirm_totp_enrollment($1,$2,$3,$4,$5,$6)",
-        &[&provider, &subject, &generation.as_slice(), &session.as_slice(), &step, &digests],
-    ).await.map_err(db_err)?;
+    let row =
+        a.db.query_one(
+            "SELECT confirm_totp_enrollment($1,$2,$3,$4,$5,$6)",
+            &[
+                &provider,
+                &subject,
+                &generation.as_slice(),
+                &session.as_slice(),
+                &step,
+                &digests,
+            ],
+        )
+        .await
+        .map_err(db_err)?;
     if !row.get::<_, bool>(0) {
         return Err(Code::CONFLICT);
     }
