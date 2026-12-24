@@ -742,7 +742,10 @@ async fn server_issues_enrollment_only_to_admin_and_audits_without_token() {
     assert!(row.get::<_, Vec<u8>>(0) == digest(&SHA256, token.as_bytes()).as_ref());
     let (status, audit, _) = admin_api(addr, "/api/audit", ADMIN, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(!audit.to_string().contains(token), "audit contained credential");
+    assert!(
+        !audit.to_string().contains(token),
+        "audit contained credential"
+    );
     assert!(audit.as_array().unwrap().iter().any(|entry| {
         entry["role"] == "admin" && entry["action"] == path && entry["status"] == 200
     }));
