@@ -278,3 +278,5 @@ Checkpoint `904d751`: [binary mTLS](https://github.com/Dot-Dodik/HWMonitoring/ac
 - Fondasi `53fe40b`: [Rust PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51615477881) dan [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51615470902) lulus. Kebijakan Admin menyimpan toggle Google OIDC dan TOTP independen, keduanya OFF. Login yang aktif masih memakai alur lama.
 - Percobaan OIDC menyimpan verifier PKCE dan nonce terenkripsi dengan kunci khusus. Pengambilan mengikat browser, kedaluwarsa, dan revisi kebijakan, lalu menghapus percobaan sekali pakai secara atomik. Salinan pemulihan membersihkan percobaan tertunda.
 - Tahap berikutnya mencakup pengaturan operator, validasi ID token, pemetaan identitas, pembuatan sesi, serta pendaftaran dan verifikasi TOTP. Gerbang Google OIDC dan TOTP masih terbuka. Paket tetap 0.3.0.
+
+- [Rust push `b90c807`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51617300570/job/159544123029) berhenti di pemeriksaan format. Koreksi ini mengikuti keluaran rustfmt. Verifikasi Rust, migrasi, dan pemulihan menunggu run koreksi.

@@ -74,7 +74,10 @@ fn opaque_digest(token: &str) -> Result<[u8; 32], ring::error::Unspecified> {
     if token.len() != OPAQUE_LEN || BASE64URL_NOPAD.decode(token.as_bytes()).is_err() {
         return Err(ring::error::Unspecified);
     }
-    Ok(digest(&SHA256, token.as_bytes()).as_ref().try_into().unwrap())
+    Ok(digest(&SHA256, token.as_bytes())
+        .as_ref()
+        .try_into()
+        .unwrap())
 }
 
 impl OidcBinding {
