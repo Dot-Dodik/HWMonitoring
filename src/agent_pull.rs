@@ -254,6 +254,59 @@ mod tests {
     }
 
     #[test]
+    fn pinned_verifier_still_requires_valid_time_and_trusted_chain() {
+        use rcgen::{date_time_ymd, BasicConstraints, CertificateParams, IsCa, KeyPair};
+
+        let mut root = CertificateParams::new(Vec::<String>::new()).unwrap();
+        root.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        root.not_before = date_time_ymd(2020, 1, 1);
+        root.not_after = date_time_ymd(2040, 1, 1);
+        let key = KeyPair::generate().unwrap();
+        let issuer = root.clone().self_signed(&key).unwrap();
+        let foreign = root.self_signed(&KeyPair::generate().unwrap()).unwrap();
+        let uuid = "12345678-1234-4234-8234-123456789abc";
+        let name = ServerName::try_from(uuid).unwrap();
+        let mut leaf = CertificateParams::new(vec![uuid.to_owned()]).unwrap();
+        leaf.not_before = date_time_ymd(2020, 1, 2);
+        leaf.not_after = date_time_ymd(2030, 1, 1);
+        leaf.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        let issued = leaf
+            .signed_by(&KeyPair::generate().unwrap(), &issuer, &key)
+            .unwrap();
+        let pin = digest(&SHA256, issued.der().as_ref())
+            .as_ref()
+            .try_into()
+            .unwrap();
+        let verifier = |anchor: &rcgen::Certificate| {
+            let mut roots = RootCertStore::empty();
+            roots.add(anchor.der().clone()).unwrap();
+            #[allow(deprecated)]
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            PinnedVerifier {
+                delegate: WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+                    .build()
+                    .unwrap(),
+                pin,
+            }
+        };
+        let time = |year| {
+            UnixTime::since_unix_epoch(Duration::from_secs(
+                date_time_ymd(year, 1, 1).unix_timestamp() as u64,
+            ))
+        };
+        let trusted = verifier(&issuer);
+        assert!(trusted
+            .verify_server_cert(issued.der(), &[], &name, &[], time(2026))
+            .is_ok());
+        assert!(trusted
+            .verify_server_cert(issued.der(), &[], &name, &[], time(2031))
+            .is_err());
+        assert!(verifier(&foreign)
+            .verify_server_cert(issued.der(), &[], &name, &[], time(2026))
+            .is_err());
+    }
+
+    #[test]
     fn bounds_compressed_and_decompressed_sizes() {
         let mut payload = b"<<<check_mk>>>\n".to_vec();
         payload.resize(MAX_PAYLOAD_BYTES - 1, b'x');
