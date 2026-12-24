@@ -1,0 +1,70 @@
+name: cmkagent registration acceptance
+on:
+  push:
+    branches: [agent-mtls-v031]
+    paths:
+      - '.github/workflows/cmkagent-registration.yml'
+      - 'tests/agent_registration.rs'
+      - 'src/agent_receiver.rs'
+      - 'src/agent_registration.rs'
+      - 'src/agent_pki.rs'
+      - 'src/agent-enrollment.sql'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+permissions:
+  contents: read
+jobs:
+  pinned-agent-registration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Prepare pinned agent and native test binary
+        env:
+          AGENT_SHA256: 0c9373547c6d6510abb2584ec1934e566f766a6d74aee3fc2edf9ef7e889441f
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          install -d -m 0755 "$RUNNER_TEMP/registration-lab"
+          curl --proto '=https' --proto-redir '=https' --location --fail --silent --show-error \
+            --max-time 90 --max-filesize 4194304 \
+            https://github.com/Dot-Dodik/public-rilis/releases/download/auto-latest/cmkagent-linux-x86_64 \
+            -o "$RUNNER_TEMP/registration-lab/cmkagent"
+          printf '%s  %s\n' "$AGENT_SHA256" "$RUNNER_TEMP/registration-lab/cmkagent" | sha256sum -c -
+          chmod 0555 "$RUNNER_TEMP/registration-lab/cmkagent"
+          rustup toolchain install 1.88.0 --profile minimal
+          cargo +1.88.0 test --locked --test agent_registration --no-run --message-format=json > "$RUNNER_TEMP/build.jsonl"
+          python3 - <<'PY'
+          import json, os, pathlib, shutil
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          records = [json.loads(line) for line in (root / "build.jsonl").read_text().splitlines()]
+          bins = [r["executable"] for r in records if r.get("reason") == "compiler-artifact"
+                  and r.get("target", {}).get("name") == "agent_registration" and r.get("executable")]
+          assert len(bins) == 1, "expected a single integration test binary"
+          target = root / "registration-lab" / "registration-test"
+          shutil.copyfile(bins[0], target)
+          target.chmod(0o555)
+          PY
+          sha256sum "$RUNNER_TEMP/registration-lab/registration-test"
+      - name: Prepare disposable runtime image
+        run: |
+          set -euo pipefail
+          base="ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09"
+          docker pull "$base"
+          printf 'FROM %s\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends postgresql-16 ca-certificates && rm -rf /var/lib/apt/lists/*\n' "$base" |
+            docker build --pull=false -t "cmkagent-registration-lab:$GITHUB_RUN_ID" -
+          docker image inspect "cmkagent-registration-lab:$GITHUB_RUN_ID" --format '{{.Id}}'
+      - name: Register verified agent in networkless disposable lab
+        run: |
+          set -euo pipefail
+          image="$(docker image inspect "cmkagent-registration-lab:$GITHUB_RUN_ID" --format '{{.Id}}')"
+          docker run --rm --pull never --network none --read-only \
+            --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \
+            --pids-limit 128 --memory 512m --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 \
+            --env HOME=/tmp --env TMPDIR=/tmp --env PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin \
+            --mount "type=bind,src=$RUNNER_TEMP/registration-lab,dst=/input,readonly" \
+            --entrypoint /input/registration-test "$image" \
+            --ignored --exact receiver_registers_pinned_binary_in_networkless_lab

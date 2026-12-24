@@ -417,3 +417,191 @@ async fn receiver_https_registration_has_no_plaintext_or_cross_site_fallback() {
     drop(db);
     db_task.await.unwrap().unwrap();
 }
+
+const AGENT_SHA256: &str = "0c9373547c6d6510abb2584ec1934e566f766a6d74aee3fc2edf9ef7e889441f";
+
+fn require_binary_lab() {
+    // Refuse outside non-root, read-only, loopback-only container.
+    assert_ne!(unsafe { libc::geteuid() }, 0);
+    let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    assert!(mounts.lines().any(|line| {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        fields.get(4) == Some(&"/")
+            && fields
+                .get(5)
+                .is_some_and(|opts| opts.split(',').any(|v| v == "ro"))
+    }));
+    let interfaces: Vec<_> = fs::read_dir("/sys/class/net")
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(interfaces, vec![std::ffi::OsString::from("lo")]);
+    let binary = "/input/cmkagent";
+    assert!(fs::metadata(binary).unwrap().len() <= 4 * 1024 * 1024);
+    let bytes = fs::read(binary).unwrap();
+    assert_eq!(
+        data_encoding::HEXLOWER.encode(digest(&SHA256, &bytes).as_ref()),
+        AGENT_SHA256
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned binary in a disposable network-none container"]
+async fn receiver_registers_pinned_binary_in_networkless_lab() {
+    use std::{process::Stdio, time::Duration};
+
+    require_binary_lab();
+    let lab = Lab::new();
+    let (db, db_task) = lab.connect().await;
+    db.batch_execute(
+        "CREATE TABLE monitored_hosts(
+            id bigint PRIMARY KEY,site text NOT NULL,host text NOT NULL,
+            revision bigint NOT NULL,status text NOT NULL,mode text NOT NULL,
+            UNIQUE(site,host));
+         INSERT INTO monitored_hosts VALUES (1,'site-a','lab-node',1,'enabled','pull');",
+    )
+    .await
+    .unwrap();
+    db.batch_execute(include_str!("../src/agent-enrollment.sql"))
+        .await
+        .unwrap();
+    let ca = lab.dir.join("ca");
+    let leaf = lab.dir.join("receiver");
+    let ca_pin = provision(&ca, "site-a").unwrap();
+    let leaf_pin = issue_local(
+        &ca,
+        &leaf,
+        "site-a",
+        ca_pin,
+        LocalRole::Receiver("127.0.0.1"),
+    )
+    .unwrap();
+    let token = stage(&db, "site-a", "lab-node", ca_pin).await;
+    let db = Arc::new(db);
+    let receiver = AgentReceiver::new(
+        ReceiverConfig {
+            site: "site-a".into(),
+            ca,
+            ca_pin,
+            leaf,
+            leaf_pin,
+            name: "127.0.0.1".into(),
+        },
+        db.clone(),
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, shutdown) = oneshot::channel();
+    let receiver_task = tokio::spawn(receiver.run(listener, shutdown));
+
+    let agent_dir = lab.dir.join("agent");
+    DirBuilder::new().mode(0o700).create(&agent_dir).unwrap();
+    let cfg = agent_dir.join("agent.toml");
+    fs::write(
+        &cfg,
+        format!(
+            "[agent]\nhostname = \"lab-node\"\n[network]\nallowed_servers = \"127.0.0.1\"\nallow_all_private = false\n[ping]\nenabled = false\n[push]\nenabled = false\n[update]\nenabled = false\nallow_restart = false\n[tls]\nmode = \"required\"\nauto_import_legacy = false\nauto_renew = false\n[paths]\ndata_dir = \"{}\"\n",
+            agent_dir.display()
+        ),
+    )
+    .unwrap();
+    let fingerprint = leaf_pin
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut child = tokio::process::Command::new("/input/cmkagent")
+            .args([
+                "register",
+                "--server",
+                &addr.to_string(),
+                "--site",
+                "site-a",
+            ])
+            .args(["--hostname", "lab-node", "--config"])
+            .arg(&cfg)
+            .current_dir(&agent_dir)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &agent_dir)
+            .env("TMPDIR", &agent_dir)
+            .env(
+                "CMKAGENT_TLS_OTT",
+                token.strip_prefix("CMK-TOKEN ").unwrap(),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("pinned binary");
+        let mut output = child.stdout.take().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut seen = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        loop {
+            let n = output.read(&mut chunk).await.unwrap();
+            assert!(n > 0, "binary ended before certificate confirmation");
+            seen.extend_from_slice(&chunk[..n]);
+            assert!(seen.len() <= 16 * 1024, "unexpected agent output");
+            let text = String::from_utf8_lossy(&seen);
+            if text.contains("Percayai sertifikat server ini untuk registrasi TLS?") {
+                assert!(
+                    text.contains(&format!("SHA-256    : {fingerprint}")),
+                    "receiver pin mismatch; refuse confirmation"
+                );
+                break;
+            }
+        }
+        input.write_all(b"y\n").await.unwrap();
+        drop(input);
+        // Do not log stdout, registry, token or agent key.
+        let mut tail = Vec::new();
+        output.take(16 * 1024).read_to_end(&mut tail).await.unwrap();
+        assert!(
+            child.wait().await.unwrap().success(),
+            "agent registration failed"
+        );
+    })
+    .await
+    .expect("binary registration deadline");
+
+    let registry: serde_json::Value =
+        serde_json::from_slice(&fs::read(agent_dir.join("registered_connections.json")).unwrap())
+            .unwrap();
+    let connection = &registry["pull"]["127.0.0.1/site-a"];
+    let uuid = connection["uuid"].as_str().unwrap();
+    assert_eq!(
+        connection["receiver_port"].as_u64(),
+        Some(u64::from(addr.port()))
+    );
+    let (_, root) =
+        x509_parser::pem::parse_x509_pem(connection["root_cert"].as_str().unwrap().as_bytes())
+            .unwrap();
+    assert_eq!(digest(&SHA256, &root.contents).as_ref(), ca_pin.as_slice());
+    let (_, cert) =
+        x509_parser::pem::parse_x509_pem(connection["certificate"].as_str().unwrap().as_bytes())
+            .unwrap();
+    let row = db
+        .query_one(
+            "SELECT agent_uuid::text,certificate_der FROM agent_registrations WHERE site='site-a' AND host='lab-node'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, String>(0), uuid);
+    assert_eq!(row.get::<_, Vec<u8>>(1), cert.contents);
+    let count: i64 = db
+        .query_one("SELECT count(*) FROM agent_enrollments", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(count, 0);
+    stop.send(()).unwrap();
+    receiver_task.await.unwrap().unwrap();
+    drop(db);
+    db_task.await.unwrap().unwrap();
+}
