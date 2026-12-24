@@ -9,6 +9,8 @@ use ring::{
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+pub mod google;
+
 pub struct OidcAttempt {
     state: String,
     nonce: String,

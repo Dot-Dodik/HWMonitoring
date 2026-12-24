@@ -290,3 +290,9 @@ Checkpoint `904d751`: [binary mTLS](https://github.com/Dot-Dodik/HWMonitoring/ac
 Migrasi 34 memakai issuer Google kanonis dan subject yang peka huruf besar-kecil. Daftar izin memberi peran Viewer atau Operator pada subject yang terdaftar dan aktif. Kueri mengharuskan toggle Google aktif pada revisi yang dipakai percobaan login. Pemulihan sintetis membandingkan daftar izin bersama kebijakan autentikasi. Callback, validasi ID token, pengelolaan daftar oleh Admin, dan penerbitan sesi tetap menjadi pekerjaan berikutnya.
 
 [CI `7cd49b7`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51620138765/job/159553682914) lulus kompilasi dan regresi Compose. Job lab berhenti pada pembatas blok SQL dalam fixture penolakan peran Admin. Koreksi memakai pembatas bernama supaya pemeriksaan batasan peran berjalan di PostgreSQL.
+
+Checkpoint `1850a77` lulus [lab PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51621262468/job/159557406189), [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51621254738), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51621262419) dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51621262429). Lab memeriksa daftar izin, revisi kebijakan, dan pemulihan PostgreSQL sintetis.
+
+### Validasi ID token Google secara offline
+
+Verifikator Rust memakai kunci publik JWKS tepercaya dan RS256. Token harus cocok dengan satu client ID, issuer Google, nonce percobaan dan jendela waktu. Subject hasil verifikasi memakai issuer kanonis untuk pencarian peran. Fixture memakai kunci publik sintetis dan menguji tanda tangan yang diubah, issuer dan audience salah, token kedaluwarsa, nonce salah, serta header yang menunjuk sumber kunci lain. Pengambilan JWKS melalui HTTPS, pertukaran authorization code, dan integrasi sesi masih terbuka.
