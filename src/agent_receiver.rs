@@ -7,7 +7,10 @@ use crate::{
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
-    header, server::conn::http1, service::service_fn, Method, Request, Response, StatusCode,
+    header,
+    server::conn::http1,
+    service::service_fn,
+    Method, Request, Response, StatusCode,
 };
 use hyper_util::rt::TokioIo;
 use rustls::{pki_types::PrivatePkcs8KeyDer, ServerConfig};
@@ -78,16 +81,19 @@ impl AgentReceiver {
             LocalRole::Receiver(&config.name),
             config.leaf_pin,
         )?;
-        let tls =
-            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .map_err(|_| invalid_tls())?
-                .with_no_client_auth()
-                .with_single_cert(
-                    vec![identity.cert.into()],
-                    PrivatePkcs8KeyDer::from(identity.key.to_vec()).into(),
-                )
-                .map_err(|_| invalid_tls())?;
+        // Use the existing locked ring provider for this lab. It has no
+        // post-quantum KEM support; migration to another provider is separate.
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let tls = ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .map_err(|_| invalid_tls())?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![identity.cert.into()],
+                PrivatePkcs8KeyDer::from(identity.key.to_vec()).into(),
+            )
+            .map_err(|_| invalid_tls())?;
 
         Ok(Self {
             path: format!("/{}/agent-receiver/register_existing_token", config.site),

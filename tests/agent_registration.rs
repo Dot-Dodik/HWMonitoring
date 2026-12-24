@@ -237,8 +237,11 @@ const REGISTER_PATH: &str = "/site-a/agent-receiver/register_existing_token";
 fn client_tls(root: Vec<u8>) -> Arc<ClientConfig> {
     let mut roots = RootCertStore::empty();
     roots.add(root.into()).unwrap();
+    // Match the receiver's locked, classical TLS provider for this lab.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
     Arc::new(
-        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        ClientConfig::builder_with_provider(Arc::new(provider))
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_root_certificates(roots)
@@ -387,15 +390,20 @@ async fn receiver_https_registration_has_no_plaintext_or_cross_site_fallback() {
         let (status, _) = request(addr, tls.clone(), path, auth, payload).await;
         assert_eq!(status, expected);
     }
-    let (status, bytes) =
-        request(addr, tls.clone(), REGISTER_PATH, &token, body("host-a", CSR)).await;
+    let (status, bytes) = request(
+        addr,
+        tls.clone(),
+        REGISTER_PATH,
+        &token,
+        body("host-a", CSR),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let response: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(response["connection_mode"], "pull");
-    let (_, cert) = x509_parser::pem::parse_x509_pem(
-        response["agent_cert"].as_str().unwrap().as_bytes(),
-    )
-    .unwrap();
+    let (_, cert) =
+        x509_parser::pem::parse_x509_pem(response["agent_cert"].as_str().unwrap().as_bytes())
+            .unwrap();
     let stored: Vec<u8> = db
         .query_one("SELECT certificate_der FROM agent_registrations", &[])
         .await
