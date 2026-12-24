@@ -91,10 +91,11 @@ impl AgentReceiver {
         let root = agent_pki::public_root(&config.ca, &config.site, config.ca_pin)?;
         let mut roots = RootCertStore::empty();
         roots.add(root.into()).map_err(|_| invalid_tls())?;
-        let clients = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
-            .allow_unauthenticated()
-            .build()
-            .map_err(|_| invalid_tls())?;
+        let clients =
+            WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+                .allow_unauthenticated()
+                .build()
+                .map_err(|_| invalid_tls())?;
         let tls = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(|_| invalid_tls())?
@@ -115,11 +116,7 @@ impl AgentReceiver {
         })
     }
 
-    async fn request(
-        &self,
-        req: Request<Incoming>,
-        peer: Option<&[u8]>,
-    ) -> Response<Full<Bytes>> {
+    async fn request(&self, req: Request<Incoming>, peer: Option<&[u8]>) -> Response<Full<Bytes>> {
         let path = req.uri().path();
         let renewal = path
             .strip_prefix(self.renewal_path.as_str())
@@ -179,7 +176,9 @@ impl AgentReceiver {
                     &body,
                 )
                 .await;
-            reply.and_then(|value| serde_json::to_vec(&value).map_err(|_| RegisterError::Unavailable))
+            reply.and_then(|value| {
+                serde_json::to_vec(&value).map_err(|_| RegisterError::Unavailable)
+            })
         } else {
             let reply = self
                 .authority
@@ -190,7 +189,9 @@ impl AgentReceiver {
                     &body,
                 )
                 .await;
-            reply.and_then(|value| serde_json::to_vec(&value).map_err(|_| RegisterError::Unavailable))
+            reply.and_then(|value| {
+                serde_json::to_vec(&value).map_err(|_| RegisterError::Unavailable)
+            })
         };
         match result {
             Ok(json) => response(StatusCode::OK, Bytes::from(json)),
