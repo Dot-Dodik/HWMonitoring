@@ -660,6 +660,17 @@ async fn main() {
                 .await
                 .expect("agent leaf rotation");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (30) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("agent revocation migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../agent-revocation.sql"))
+                .await
+                .expect("agent leaf revocation");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -757,10 +768,15 @@ async fn main() {
     });
     let router = Router::new();
     #[cfg(unix)]
-    let router = router.route(
-        "/api/hosts/{id}/agent-enrollment",
-        post(receiver_lab::issue_enrollment),
-    );
+    let router = router
+        .route(
+            "/api/hosts/{id}/agent-enrollment",
+            post(receiver_lab::issue_enrollment),
+        )
+        .route(
+            "/api/hosts/{id}/agent-enrollment/revoke",
+            post(receiver_lab::revoke_enrollment),
+        );
     let router = router
         .route("/api/hosts", get(management::list).post(management::save))
         .route("/api/folder-preview", post(folder_preview))

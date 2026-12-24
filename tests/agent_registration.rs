@@ -985,6 +985,60 @@ async fn server_issues_enrollment_only_to_admin_and_audits_without_token() {
         unopened_agent.accept(),
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
     ));
+    let token_digest = digest(&SHA256, token.as_bytes());
+    let marker = b"synthetic-public-leaf";
+    let committed: bool = db
+        .query_one(
+            "SELECT consume_agent_enrollment('site-a','lab-node',$1,$2::text::uuid,$3,$4)",
+            &[
+                &token_digest.as_ref(),
+                &UUID,
+                &ca_pin.as_slice(),
+                &marker.as_slice(),
+            ],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(committed);
+    let revoke_path = format!("{path}/revoke");
+    let leaf = data_encoding::HEXLOWER.encode(digest(&SHA256, marker).as_ref());
+    let request = json!({"revision": 1, "leaf_pin": leaf}).to_string();
+    assert_eq!(
+        admin_api(addr, &revoke_path, VIEWER, Some(&request)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let stale = json!({"revision": 2, "leaf_pin": leaf}).to_string();
+    assert_eq!(
+        admin_api(addr, &revoke_path, ADMIN, Some(&stale)).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        admin_api(addr, &revoke_path, ADMIN, Some(&request)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        admin_api(addr, &revoke_path, ADMIN, Some(&request)).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        admin_api(addr, &poll_path, ADMIN, Some("{}")).await.0,
+        StatusCode::CONFLICT
+    );
+    assert!(matches!(
+        unopened_agent.accept(),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+    ));
+    let actor: String = db
+        .query_one(
+            "SELECT revoked_by FROM agent_registrations
+             WHERE host_id=$1 AND revoked_at IS NOT NULL",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(actor, "token/admin");
     server.kill().await.unwrap();
     drop(db);
     db_task.await.unwrap().unwrap();

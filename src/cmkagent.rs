@@ -220,7 +220,7 @@ impl PullLab {
                  WHERE h.site=$1 AND h.host=$2 AND h.revision=$3
                    AND h.status='enabled' AND h.mode='pull'
                    AND (r.site,r.host,r.host_revision)=(h.site,h.host,h.revision)
-                   AND r.ca_pin=$4",
+                   AND r.ca_pin=$4 AND r.revoked_at IS NULL",
                 &[&site, &host, &rev, &ca_pin.as_slice()],
             )
             .await

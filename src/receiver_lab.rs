@@ -90,6 +90,55 @@ pub(super) async fn issue_enrollment(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RevokeRequest {
+    revision: i64,
+    leaf_pin: String,
+}
+
+pub(super) async fn revoke_enrollment(
+    State(app): Shared,
+    Extension(user): Extension<User>,
+    Path(id): Path<i64>,
+    Json(input): Json<RevokeRequest>,
+) -> super::Result<Code> {
+    user.require(Role::Admin)?;
+    let site = app.enrollment.as_ref().ok_or(Code::NOT_FOUND)?;
+    let leaf_pin = pin(&input.leaf_pin).ok_or(Code::BAD_REQUEST)?;
+    if id <= 0 || input.revision <= 0 {
+        return Err(Code::BAD_REQUEST);
+    }
+    let changed = app
+        .db
+        .execute(
+            "WITH target AS MATERIALIZED (
+                SELECT id,host FROM monitored_hosts
+                WHERE id=$1 AND revision=$2 AND site=$3 FOR UPDATE
+             )
+             UPDATE agent_registrations r
+             SET revoked_at=clock_timestamp(),revoked_by=$6
+             FROM target t
+             WHERE r.host_id=t.id AND r.host=t.host AND r.host_revision=$2
+               AND r.site=$3 AND r.ca_pin=$4 AND r.leaf_pin=$5
+               AND r.revoked_at IS NULL",
+            &[
+                &id,
+                &input.revision,
+                &site.site,
+                &site.pin.as_slice(),
+                &leaf_pin.as_slice(),
+                &user.actor,
+            ],
+        )
+        .await
+        .map_err(db_err)?;
+    if changed != 1 {
+        return Err(Code::CONFLICT);
+    }
+    Ok(Code::NO_CONTENT)
+}
+
 impl LabConfig {
     pub(super) fn enrollment_site(&self) -> EnrollmentSite {
         EnrollmentSite {

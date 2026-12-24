@@ -222,7 +222,8 @@ impl EnrollmentAuthority {
                 "SELECT EXISTS(SELECT 1 FROM agent_registrations r
                  JOIN monitored_hosts h ON h.id=r.host_id
                  WHERE r.site=$1 AND r.agent_uuid=$2::text::uuid AND r.ca_pin=$3
-                   AND r.leaf_pin=$4 AND (r.site,r.host,r.host_revision)=(h.site,h.host,h.revision)
+                   AND r.leaf_pin=$4 AND r.revoked_at IS NULL
+                   AND (r.site,r.host,r.host_revision)=(h.site,h.host,h.revision)
                    AND h.status='enabled' AND h.mode IN ('pull','hybrid'))",
                 &[&self.site, &uuid, &self.pin.as_slice(), &previous.as_ref()],
             ),
