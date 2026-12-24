@@ -73,6 +73,8 @@ impl GoogleClient {
         {
             return Err(GoogleClientError::Configuration);
         }
+        // Match the existing locked TLS provider used by the agent.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -213,6 +215,7 @@ mod tests {
             roots,
         )
         .unwrap();
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let server = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
