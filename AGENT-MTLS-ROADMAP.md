@@ -184,3 +184,5 @@ Checkpoint `13b37ba`: [Rust push](https://github.com/Dot-Dodik/HWMonitoring/acti
 ### Tahap D: pull dengan TLS client dan pin sertifikat
 
 Klien lab menerima preamble ASCII `16` lalu memakai UUID sebagai SNI. Verifier memeriksa pin leaf sebelum melanjutkan validasi rantai, nama dan tanda tangan melalui WebPKI dengan root site yang dipin. Klien mengirim sertifikat poller dan membatasi koneksi, handshake dan pembacaan ke total delapan detik. Pengujian binary asli memakai registry hasil registrasi, menolak pin salah dan memeriksa hostname yang dikembalikan oleh pull sah. Kode masih dibatasi ke loopback dan belum terhubung ke scheduler atau parser data host. Hasil menunggu CI.
+
+Checkpoint `108cc54`: [binary agen asli](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51566878588/job/159375595105) lulus registrasi, penolakan pin yang keliru, dan pull dengan hostname lab. [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51566878553) gagal pada pembungkusan satu ekspresi menurut rustfmt. Koreksi format diterapkan tanpa perubahan perilaku.
