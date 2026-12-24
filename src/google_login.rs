@@ -119,10 +119,13 @@ async fn enabled(a: &App) -> Result<bool> {
     if a.google.is_none() {
         return Ok(false);
     }
-    let row = a.db.query_one(
-        "SELECT google_oidc_enabled,totp_enabled FROM authentication_policy WHERE singleton",
-        &[],
-    ).await.map_err(db_err)?;
+    let row =
+        a.db.query_one(
+            "SELECT google_oidc_enabled,totp_enabled FROM authentication_policy WHERE singleton",
+            &[],
+        )
+        .await
+        .map_err(db_err)?;
     Ok(row.get::<_, bool>(0) && (!row.get::<_, bool>(1) || a.totp.is_some()))
 }
 
@@ -265,18 +268,27 @@ pub async fn finish(
     let browser = cookie(&headers, BROWSER_COOKIE)?;
     let grant = cookie(&headers, GRANT_COOKIE)?;
     let binding = OidcBinding::new(&grant, &browser).map_err(|_| Code::UNAUTHORIZED)?;
-    let row = a.db.query_opt(
-        "SELECT g.subject,g.policy_revision,p.totp_enabled FROM google_oidc_grants g
+    let row =
+        a.db.query_opt(
+            "SELECT g.subject,g.policy_revision,p.totp_enabled FROM google_oidc_grants g
          JOIN authentication_policy p ON p.singleton AND p.revision=g.policy_revision
          JOIN google_oidc_identities i USING (issuer,subject)
          WHERE g.digest=$1 AND g.browser_digest=$2 AND g.expires_at>clock_timestamp()
            AND p.google_oidc_enabled AND i.enabled",
-        &[&binding.state_digest.as_slice(), &binding.browser_digest.as_slice()],
-    ).await.map_err(db_err)?.ok_or(Code::UNAUTHORIZED)?;
+            &[
+                &binding.state_digest.as_slice(),
+                &binding.browser_digest.as_slice(),
+            ],
+        )
+        .await
+        .map_err(db_err)?
+        .ok_or(Code::UNAUTHORIZED)?;
     let (generation, step, recovery) = if row.get::<_, bool>(2) {
         let subject: String = row.get(0);
         let revision: i64 = row.get(1);
-        let answer = answer.as_ref().and_then(|Json(body)| body.second_factor.as_deref());
+        let answer = answer
+            .as_ref()
+            .and_then(|Json(body)| body.second_factor.as_deref());
         let proof = totp_login::prove(&a, "google", &subject, answer, revision).await?;
         (Some(proof.generation), proof.step, proof.recovery)
     } else {

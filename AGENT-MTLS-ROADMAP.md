@@ -354,3 +354,5 @@ Checkpoint `7f99af1` lulus [login lokal dan LDAP dengan TOTP](https://github.com
 ### Faktor kedua pada handoff Google
 
 Migrasi 39 mengizinkan handoff Google ketika kedua kebijakan aktif. Handoff menunggu bukti TOTP atau kode pemulihan dan mengonsumsi bukti dalam transaksi pembentukan sesi. Sesi Google mencatat bahwa faktor kedua telah diverifikasi. Antarmuka menampilkan formulir kode jika server memerlukannya. Lab dapat mengatur empat kombinasi kebijakan langsung di basis data sintetis dan memakai handoff yang disiapkan tanpa jaringan Google. Callback dari penyedia tiruan secara penuh, pengaturan Admin dengan autentikasi ulang, dan UI pendaftaran TOTP tetap terbuka. Toggle default OFF dan versi paket tetap 0.3.0.
+
+[Rust push `7707127`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51664683882/job/159702136205) meminta format pada handler handoff Google. Koreksi mengikuti keluaran rustfmt. Uji faktor kedua Google dan regresi tetap menunggu Actions.
