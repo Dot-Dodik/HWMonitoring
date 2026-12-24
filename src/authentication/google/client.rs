@@ -145,7 +145,8 @@ impl GoogleClient {
             .duration_since(UNIX_EPOCH)
             .map_err(|_| GoogleClientError::Configuration)?
             .as_secs();
-        let keys = GoogleTokenKeys::from_trusted_jwks(&jwks).map_err(|_| GoogleClientError::Token)?;
+        let keys =
+            GoogleTokenKeys::from_trusted_jwks(&jwks).map_err(|_| GoogleClientError::Token)?;
         keys.verify(&token, &self.client_id, &secrets.nonce, now)
             .map_err(|_| GoogleClientError::Token)
     }
@@ -158,7 +159,8 @@ impl GoogleClient {
         max_bytes: usize,
     ) -> Result<Bytes, GoogleClientError> {
         timeout(Duration::from_secs(6), async {
-            let target = ServerName::try_from(host).map_err(|_| GoogleClientError::Configuration)?;
+            let target =
+                ServerName::try_from(host).map_err(|_| GoogleClientError::Configuration)?;
             let tcp = TcpStream::connect(address)
                 .await
                 .map_err(|_| GoogleClientError::Provider)?;

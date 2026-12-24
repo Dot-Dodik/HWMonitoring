@@ -304,3 +304,5 @@ Checkpoint `27c3f84` lulus [uji unit token dan Rust PR](https://github.com/Dot-D
 ### Transport Google OIDC
 
 Klien Rust membentuk redirect PKCE dan pertukaran authorization code dengan [endpoint Google](https://developers.google.com/identity/openid-connect/openid-connect). Pertukaran kode dan pengambilan JWKS masing-masing memakai HTTPS dengan verifikasi nama host, batas waktu, penolakan redirect dan batas ukuran respons. Uji memakai server TLS loopback dan kredensial sintetis. Endpoint aplikasi dan pengaktifan kebijakan masih terbuka. Kedua toggle tetap default OFF dan paket 0.3.0.
+
+[Rust push `6dca21a`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51623983110/job/159566543525) meminta format dua pemanggilan. Koreksi mengikuti keluaran rustfmt. Uji transport dan regresi tetap menjadi gerbang sebelum rute login.
