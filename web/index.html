@@ -3187,6 +3187,104 @@
       return '<details open id="scanDiff"><summary>Rescan · perubahan status (' + changes.length +
         ')</summary>' + changes.map(x => "<div>" + esc(x) + "</div>").join("") + "</details>";
     }
+    async function agentEnrollment(id, host, back) {
+      if (!["operator", "admin"].includes(document.body.dataset.role)) return;
+      const path = "hosts/" + Number(id) + "/agent-enrollment";
+      openHostDialog(`<h2>Identitas agen mTLS</h2><p>${esc(host)}</p>
+        <section id="agentIdentity">
+          <p id="agentEnrollmentStatus" role="status">Memuat status agen…</p>
+          <p id="agentEnrollmentDetail" hidden></p>
+          <div id="agentEnrollmentActions"></div>
+          <label id="agentTokenBox" hidden>Token sekali pakai
+            <input id="agentEnrollmentToken" type="text" readonly autocomplete="off" spellcheck="false">
+          </label>
+          <div class="row"><button id="agentEnrollmentRefresh" type="button">Muat ulang</button>
+            <button id="agentEnrollmentBack" type="button">Kembali ke discovery</button></div>
+        </section>`);
+      const root = $("agentIdentity");
+      const dialog = $("modal");
+      const status = $("agentEnrollmentStatus");
+      const detail = $("agentEnrollmentDetail");
+      const actions = $("agentEnrollmentActions");
+      const tokenField = $("agentEnrollmentToken");
+      const tokenBox = $("agentTokenBox");
+      const current = () => root.isConnected && dialog.open;
+      function clearToken() {
+        tokenField.value = "";
+        tokenBox.hidden = true;
+      }
+      dialog.addEventListener("close", clearToken, {once:true});
+      const refresh = $("agentEnrollmentRefresh");
+      const labels = {
+        unregistered:"Belum terdaftar", pending:"Menunggu agen", registered:"Terdaftar",
+        revoked:"Dicabut", stale:"Konfigurasi berubah", disabled:"Host tidak aktif",
+        invalid:"Sertifikat tidak valid"
+      };
+
+      async function load() {
+        actions.replaceChildren();
+        detail.hidden = true;
+        refresh.disabled = true;
+        try {
+          const data = await api(path);
+          if (!current()) return;
+          status.textContent = labels[data.status] || "Status tidak dikenal";
+          const metadata = [];
+          if (Number.isFinite(data.expires_at)) {
+            metadata.push("Berlaku hingga " + new Date(data.expires_at * 1000).toLocaleString("id-ID"));
+          }
+          if (document.body.dataset.role === "admin" && data.uuid) {
+            metadata.push("UUID " + data.uuid);
+          }
+          detail.textContent = metadata.join(" · ");
+          detail.hidden = !metadata.length;
+          if (document.body.dataset.role !== "admin" || !Number.isInteger(data.revision)) return;
+          const kind = ["unregistered", "pending"].includes(data.status) ? "issue"
+            : data.status === "revoked" ? "recover"
+            : ["registered", "invalid"].includes(data.status) ? "revoke" : "";
+          if (!kind || (kind !== "issue" && !/^[0-9a-f]{64}$/.test(data.leaf_pin || ""))) return;
+          const verbs = {issue:"Terbitkan token", recover:"Terbitkan token pengganti", revoke:"Cabut sertifikat"};
+          const button = document.createElement("button");
+          button.type = "button";
+          button.id = "agentEnrollmentAction";
+          button.textContent = verbs[kind];
+          actions.append(button);
+          button.onclick = async () => {
+            if (kind === "revoke" && !confirm("Cabut sertifikat agen untuk " + host + "?")) return;
+            clearToken();
+            button.disabled = refresh.disabled = true;
+            const body = {revision:data.revision};
+            if (kind !== "revoke") body.ttl_seconds = 300;
+            if (kind !== "issue") body.leaf_pin = data.leaf_pin;
+            try {
+              const result = await api(path + (kind === "issue" ? "" : "/" + kind), body);
+              if (!current()) return;
+              if (result && typeof result.token === "string") {
+                tokenField.value = result.token;
+                tokenBox.hidden = false;
+                tokenField.focus();
+                tokenField.select();
+              }
+              await load();
+            } catch (error) {
+              if (current()) status.textContent = error.status === 409
+                ? "Identitas atau revisi berubah. Muat ulang status agen."
+                : error.message;
+              refresh.disabled = false;
+            }
+          };
+        } catch (error) {
+          if (current()) status.textContent = error.status === 404
+            ? "Receiver mTLS lab belum tersedia untuk host ini."
+            : error.message;
+        } finally {
+          refresh.disabled = false;
+        }
+      }
+      refresh.onclick = () => { clearToken(); return load(); };
+      $("agentEnrollmentBack").onclick = () => { clearToken(); back(); };
+      await load();
+    }
     async function discover(id, edit = false, before = null, filter = "", search = "") {
       const path = "hosts/" + id;
       try {
@@ -3197,6 +3295,7 @@
         const active = h.status === "enabled";
         openHostDialog(`<small>Service discovery · ${esc(h.site)} · ${h.mode} · ${h.status}</small><h2>${esc(h.host)}</h2>
  ${["admin","operator"].includes(document.body.dataset.role) ? '<button id="bookOpen">Cardbook</button>' : ""}
+ ${cmkagent && h.mode === "pull" && ["admin","operator"].includes(document.body.dataset.role) ? '<button id="agentEnrollmentOpen" type="button">Identitas agen mTLS</button>' : ""}
  <p>Last report · ${h.last_seen ? new Date(h.last_seen).toLocaleString() : "Belum ada laporan"}</p>
  ${discoveryDiff(before, services)}\n ${inventoryTree(h, services, inventory)}
  <div class="row"><button id="reloadHost">Refresh</button><button id="editHost">Edit host</button><button id="configHistory" class="admin-only">Riwayat konfigurasi</button>${active && h.mode !== "push" ? '<button id="poll" class="green">Rescan</button>' : ""}</div>
@@ -3215,6 +3314,8 @@
  <p id="discoveryEmpty" hidden>Tidak ada layanan yang cocok.</p>
  <div class="scroll"><table><thead><tr><th>Service</th><th>Discovery</th><th>Last value</th><th>Status · waktu lokal</th><th>Action</th></tr></thead>
  <tbody id="inventory">${services.map((s, i) => `<tr><td>${s.lifecycle === "active" ? `<button type="button" class="chip" data-history="${i}">${esc(s.name)}</button>` : esc(s.name)}</td><td>${esc(s.lifecycle)}</td><td>${measurement(s)}</td><td>${badge(s.state)} · ${s.seen ? esc(new Date(s.seen).toLocaleString()) : "—"}</td><td>${active && canDecide && s.decision !== "active" && !s.misses ? '<button data-i="' + i + '" data-choice="active" class="chip active">Accept</button> ' : ""}${active && canDecide && s.decision !== "ignored" ? '<button data-i="' + i + '" data-choice="ignored" class="chip">Ignore</button>' : ""}</td></tr>`).join("")}</tbody></table></div>${services.length ? "" : "<p>Menunggu laporan agen.</p>"}`);
+        if ($("agentEnrollmentOpen")) $("agentEnrollmentOpen").onclick = () =>
+          agentEnrollment(id, h.site + " / " + h.host, () => discover(id, false, null, filter, search));
         if ($("bookOpen")) $("bookOpen").onclick = () => cardbook(id,h.site+" / "+h.host,() => discover(id,false,null,filter,search));
         if ($("bake")) $("bake").onsubmit = async e => {
           e.preventDefault();

@@ -242,3 +242,9 @@ Checkpoint `a58c00d`: tahap E lulus di lab. [Rust push](https://github.com/Dot-D
 ### Tahap F: status identitas agen
 
 `GET /api/hosts/{id}/agent-enrollment` memerlukan Operator dan site receiver lab yang cocok. Response membaca status dan waktu kedaluwarsa jika leaf terdaftar dapat diparse. Admin menerima juga revisi host, UUID dan fingerprint leaf untuk aksi pencabutan atau pemulihan. API tidak mengembalikan DER, token enrollment atau kunci. Pengujian server mencakup penolakan Viewer, status tanpa registrasi serta token pending dengan akun Operator, penolakan mutasi Operator dan metadata pencabutan Admin. CI masih berjalan. Tampilan manajemen agen dan pengujian UI masih terbuka.
+
+Checkpoint `4c94795`: [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51604813841), [status API dan ulang job lab](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51604822152/job/159505656502), [binary asli](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51604813772), Android dan Windows lulus. Percobaan pertama job lab telah lulus tes API agen, lalu gagal menyambung ke listener HA lokal; job ulang lulus.
+
+### Tahap F: tampilan identitas pada Discovery
+
+Tombol Identitas agen mTLS tersedia untuk target pull cmkagent bagi Operator dan Admin. Operator melihat status dan masa berlaku. Admin dapat menerbitkan token 300 detik, mencabut leaf aktif dengan konfirmasi, atau menerbitkan token pengganti untuk identitas tercabut. Token dalam dialog dikosongkan saat muat ulang, kembali, menutup dialog, atau sebelum aksi berikutnya. Tes DOM dengan respons sintetis memeriksa batas hak Operator, recovery Admin serta pembersihan token. Uji sintaks JS lokal lulus; CI masih berjalan.

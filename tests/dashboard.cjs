@@ -974,6 +974,51 @@ async function test() {
     assert.equal($("inventory").querySelector("[data-choice]"),null);
     assert.equal($("acceptAll"),null);
   }
+  {
+    const originalFetch = w.fetch;
+    const binding = "/api/hosts/123/agent-enrollment";
+    let status = "unregistered";
+    let lastRequest;
+    const fixturePin = "ab".repeat(32);
+    w.fetch = async (path, opts) => {
+      if (!path.startsWith(binding)) return originalFetch(path, opts);
+      if (opts.method === "GET") {
+        return Response.json(w.document.body.dataset.role === "admin"
+          ? {status, revision:7, leaf_pin:fixturePin, uuid:"synthetic-agent"}
+          : {status, expires_at:null});
+      }
+      lastRequest = {path, body:JSON.parse(opts.body)};
+      status = "pending";
+      return Response.json({token:"e." + "a".repeat(64), ttl_seconds:300});
+    };
+    try {
+      w.document.body.dataset.role = "operator";
+      await w.agentEnrollment(123, "site-a / fixture <b>", () => {});
+      assert.equal($("agentEnrollmentStatus").textContent,"Belum terdaftar");
+      assert.equal($("agentIdentity").querySelector("b"),null);
+      assert.equal($("agentEnrollmentAction"),null);
+      assert.equal($("agentTokenBox").hidden,true);
+
+      w.document.body.dataset.role = "admin";
+      status = "revoked";
+      await w.agentEnrollment(123, "site-a / fixture", () => {});
+      assert.equal($("agentEnrollmentAction").textContent,"Terbitkan token pengganti");
+      await $("agentEnrollmentAction").onclick();
+      assert.deepEqual(lastRequest, {
+        path:binding + "/recover", body:{revision:7, ttl_seconds:300, leaf_pin:fixturePin}
+      });
+      assert.equal($("agentEnrollmentStatus").textContent,"Menunggu agen");
+      assert.equal($("agentEnrollmentToken").value,"e." + "a".repeat(64));
+      assert.equal($("agentTokenBox").hidden,false);
+      $("modal").close();
+      $("modal").dispatchEvent(new w.Event("close"));
+      assert.equal($("agentEnrollmentToken").value,"");
+      assert.equal($("agentTokenBox").hidden,true);
+    } finally {
+      w.fetch = originalFetch;
+    }
+    console.log("PASS mTLS agent UI RBAC, recovery and token clearing");
+  }
   w.document.body.dataset.role = "admin";
   await w.discover(collector.dataset.i);
   console.log("PASS discovery search, filter round-trip and read-only history controls");
