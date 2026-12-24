@@ -29,7 +29,10 @@ impl Lab {
     fn new() -> Self {
         let mut random = [0; 8];
         SystemRandom::new().fill(&mut random).unwrap();
-        let dir = PathBuf::from(format!("/tmp/hwmon-enroll-{:016x}", u64::from_be_bytes(random)));
+        let dir = PathBuf::from(format!(
+            "/tmp/hwmon-enroll-{:016x}",
+            u64::from_be_bytes(random)
+        ));
         DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let mut lab = Self {
             dir,
@@ -41,7 +44,11 @@ impl Lab {
             .arg(&data)
             .output()
             .expect("initdb");
-        assert!(result.status.success(), "initdb failed: {:?}", result.status);
+        assert!(
+            result.status.success(),
+            "initdb failed: {:?}",
+            result.status
+        );
         let options = format!(
             "-h '' -p 5432 -k {} -c unix_socket_permissions=0700",
             lab.dir.display()
@@ -59,7 +66,12 @@ impl Lab {
         lab
     }
 
-    async fn connect(&self) -> (Client, tokio::task::JoinHandle<Result<(), tokio_postgres::Error>>) {
+    async fn connect(
+        &self,
+    ) -> (
+        Client,
+        tokio::task::JoinHandle<Result<(), tokio_postgres::Error>>,
+    ) {
         let (db, connection) = Config::new()
             .host_path(&self.dir)
             .port(5432)
@@ -163,8 +175,9 @@ async fn registration_signs_only_bound_token_and_commits_once() {
         a.register(&second, "site-a", &token_a, &body_a)
     );
     let response = match (first, next) {
-        (Ok(response), Err(RegisterError::Denied))
-        | (Err(RegisterError::Denied), Ok(response)) => response,
+        (Ok(response), Err(RegisterError::Denied)) | (Err(RegisterError::Denied), Ok(response)) => {
+            response
+        }
         _ => panic!("expected exactly one registration"),
     };
     assert_eq!(response.connection_mode, "pull");
