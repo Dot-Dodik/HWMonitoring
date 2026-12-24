@@ -31,8 +31,8 @@ Jalankan `python3 tests/test-cmkagent-wire.py` untuk fixture sintetis. Fixture m
 |---|---|---|
 | A | Audit sumber terkunci, fixture wire dan identitas; verifikasi terhadap agen asli di lab tanpa koneksi luar | Lulus audit wire dan binary asli; isolasi antarsite tetap terbuka di H |
 | B | CA independen; kunci privat di penyimpanan terbatas, rotasi dan restore teruji. Jangan salin CA Caddy atau Checkmk. | Lulus offline; aktivasi rotasi/restore operasional di E |
-| C | Receiver HTTPS port 8001 dapat dikonfigurasi; token sekali pakai yang terikat site/host, TTL, validasi CSR dan transaksi konflik | Parsial: registrasi binary asli lulus, konfigurasi server lab menunggu CI |
-| D | Pull mTLS 6556 dengan SNI UUID, verifikasi rantai dan identitas kedua sisi, batas waktu menyeluruh dan batas ukuran dekompresi; gagal tertutup pada sertifikat palsu, kedaluwarsa, frame rusak | Terbuka |
+| C | Receiver HTTPS port 8001 dapat dikonfigurasi; token sekali pakai yang terikat site/host, TTL, validasi CSR dan transaksi konflik | Lulus di lab pada 74e8cfa |
+| D | Pull mTLS 6556 dengan SNI UUID, verifikasi rantai dan identitas kedua sisi, batas waktu menyeluruh dan batas ukuran dekompresi; gagal tertutup pada sertifikat palsu, kedaluwarsa, frame rusak | Parsial: decoder frame menunggu CI |
 | E | Renewal, revocation dan pemulihan; audit aman tanpa rahasia | Terbuka |
 | F | Manajemen agen melalui API dan UI sesuai RBAC; operator hanya melihat status, Admin mengubah identitas | Terbuka |
 | G | Add Host, Rescan dua kali, Accept All; layanan tidak diduplikasi, Ignore tetap berlaku | Terbuka untuk mTLS |
@@ -172,3 +172,9 @@ Checkpoint `e9cf6e8`: [Rust push](https://github.com/Dot-Dodik/HWMonitoring/acti
 `POST /api/hosts/{id}/agent-enrollment` menerima `revision` dan `ttl_seconds` (1–900). Hak Admin diperiksa melalui autentikasi yang sudah ada. Endpoint memerlukan receiver lab aktif dan menurunkan site serta pin dari konfigurasi server. Identitas host terkunci berdasarkan ID dan revisi sebelum fungsi staging. Respons sukses memuat token satu kali dengan `Cache-Control: no-store`. Audit standar mencatat aktor, peran, rute dan status tanpa membaca isi respons. Pengujian integrasi menjalankan executable server dengan PostgreSQL privat dan sertifikat sintetis, memeriksa penolakan anonim dan Viewer, penerbitan Admin, digest yang tersimpan, audit dan startup listener. Hasil menunggu CI.
 
 Checkpoint `aca7dca`: [bench lab](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51563015654/job/159362639145) lulus tiga uji registrasi, termasuk penerbitan token oleh Admin dan audit. [Binary asli](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51563006930) lulus. [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51563006885) gagal pada format satu assertion dalam tes baru. Koreksi format diterapkan dan status tahap C menunggu CI lengkap.
+
+Checkpoint `74e8cfa`: tahap C lulus di lab. [Registrasi binary asli](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51564114815), [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51564114915), [Rust PR termasuk uji Admin dan audit](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51564121979), [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51564122092) dan [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51564122172) lulus. Listener dibatasi loopback dengan aktivasi eksplisit.
+
+### Tahap D: decoder data pull
+
+Decoder Rust menerima satu frame dengan awalan `00 00 01` dan satu stream zlib. Batas frame dan hasil dekompresi masing-masing 2 MiB. Stream wajib selesai dan mengonsumsi seluruh masukan. Uji mencakup checksum rusak, truncation, stream ganda, versi frame, UTF-8 invalid, batas tepat dan hasil melebihi batas. Dependensi miniz_oxide dipin ke versi sumber agen. TLS client, pin sertifikat, pencocokan UUID/host dan integrasi poller masih terbuka.
