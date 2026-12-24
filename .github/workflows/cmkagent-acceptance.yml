@@ -1,0 +1,56 @@
+name: cmkagent binary acceptance
+on:
+  push:
+    branches: [agent-mtls-v031]
+    paths:
+      - '.github/workflows/cmkagent-acceptance.yml'
+      - 'tests/test-cmkagent-binary.py'
+      - 'tests/test-cmkagent-wire.py'
+
+permissions:
+  contents: read
+
+jobs:
+  pinned-agent-wire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare verified binary and disposable image (no agent execution)
+        env:
+          # Both source builds at 7184ff2 recorded this exact hash in publish logs.
+          AGENT_SHA256: 0c9373547c6d6510abb2584ec1934e566f766a6d74aee3fc2edf9ef7e889441f
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          install -d -m 0755 "$RUNNER_TEMP/cmkagent-lab/tests"
+          curl --proto '=https' --proto-redir '=https' --location --fail --silent --show-error \
+            --max-time 90 --max-filesize 4194304 \
+            https://github.com/Dot-Dodik/public-rilis/releases/download/auto-latest/cmkagent-linux-x86_64 \
+            -o "$RUNNER_TEMP/cmkagent-lab/cmkagent"
+          printf '%s  %s\n' "$AGENT_SHA256" "$RUNNER_TEMP/cmkagent-lab/cmkagent" | sha256sum -c -
+          chmod 0555 "$RUNNER_TEMP/cmkagent-lab/cmkagent"
+          install -m 0444 tests/test-cmkagent-binary.py tests/test-cmkagent-wire.py "$RUNNER_TEMP/cmkagent-lab/tests/"
+          docker pull ubuntu:24.04
+          base="$(docker image inspect ubuntu:24.04 --format '{{index .RepoDigests 0}}')"
+          echo "Lab base: $base"
+          docker build --pull=false -t "cmkagent-wire-lab:$GITHUB_RUN_ID" - <<EOF
+          FROM $base
+          RUN apt-get update && apt-get install -y --no-install-recommends python3 openssl && rm -rf /var/lib/apt/lists/*
+          EOF
+          docker image inspect "cmkagent-wire-lab:$GITHUB_RUN_ID" --format '{{.Id}}'
+      - name: Probe real agent in networkless lab
+        env:
+          AGENT_SHA256: 0c9373547c6d6510abb2584ec1934e566f766a6d74aee3fc2edf9ef7e889441f
+        run: |
+          set -euo pipefail
+          image="$(docker image inspect "cmkagent-wire-lab:$GITHUB_RUN_ID" --format '{{.Id}}')"
+          docker run --rm --pull never --network none --read-only \
+            --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \
+            --pids-limit 64 --memory 256m --cpus 1 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 \
+            --mount "type=bind,src=$RUNNER_TEMP/cmkagent-lab/tests,dst=/tests,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/cmkagent-lab/cmkagent,dst=/input/cmkagent,readonly" \
+            --entrypoint /usr/bin/python3 "$image" /tests/test-cmkagent-binary.py /input/cmkagent "$AGENT_SHA256"

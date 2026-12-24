@@ -71,3 +71,11 @@ docker run --rm --pull never --network none --read-only \
 ```
 
 Probe membuat CA dan registry sintetis di /tmp, menonaktifkan import legacy, renewal, ping, push, update dan bagian hardware. Tetap wajib gunakan container disposable tanpa perangkat host atau mount selain yang ditunjukkan, karena agen desktop memiliki worker cleanup legacy saat startup. Probe memeriksa transfer positif, UUID SNI yang salah, sertifikat klien hilang, CA klien asing, CN UUID klien dan pull positif setelah penolakan. Probe tidak melakukan registrasi/renewal jaringan atau menguji receiver Rust. Simpan keluarannya dan hash binary bersama bukti commit. Jangan menandai tahap A penuh atau mengaktifkan tahap B sebelum uji sumber aktual ini lulus.
+
+### Checkpoint `3c7ec03` dan sumber binary
+
+[CI PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51503014936), [CI push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51503009055), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51503014793) dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51503014800) lulus.
+
+Dua run sumber agen yang checkout commit `7184ff2a2c987ceec99f07ed43304e03a22e9337` mencatat checksum Linux x86_64 yang sama dalam output `sha256sum` sebelum publikasi: [build pertama](https://github.com/Dot-Dodik/cmkagent-rust/actions/runs/51275523044/job/158393554823) dan [build kedua](https://github.com/Dot-Dodik/cmkagent-rust/actions/runs/51264726588/job/158482001975). Nilai SHA-256: `0c9373547c6d6510abb2584ec1934e566f766a6d74aee3fc2edf9ef7e889441f`. Keduanya mencatat publikasi aset ke repo publik `Dot-Dodik/public-rilis`. Tag sumber unduhan dapat berubah, sehingga hash ini wajib cocok sebelum eksekusi.
+
+Workflow kandidat `cmkagent-acceptance.yml` melakukan unduhan publik tanpa kredensial dan menyiapkan image Ubuntu 24.04 sebelum lab dimulai. Digest base dan ID image dicatat; binary diperiksa lagi di dalam probe. Container probe berjalan tanpa jaringan, non-root, read-only, tidak diberi rahasia, dan hanya memakai dua skrip uji serta binary sebagai mount read-only. Workflow gagal bila asset berubah atau tidak dapat diambil. Tidak ada unduhan atau komunikasi keluar saat binary dijalankan. Hasil eksekusi actual binary belum diketahui saat checkpoint ini dibuat.
