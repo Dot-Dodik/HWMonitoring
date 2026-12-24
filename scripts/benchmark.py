@@ -61,7 +61,7 @@ def candidate_recovery(folder, env, sql, restart_cluster):
     queues = ("host_cardbook", "contact_queue", "webhook_queue")
     preserved = (*queues, "contact_policy", "report_schedule",
                  "agent_registrations", "agent_retired_leaves", "agent_revocation_archive",
-                 "authentication_policy")
+                 "authentication_policy", "google_oidc_identities")
     report = {}
 
     def manifest():
@@ -182,6 +182,8 @@ def candidate_recovery(folder, env, sql, restart_cluster):
             raise RuntimeError("incomplete queue fixture")
     from agent_enrollment_lab import exercise as enrollment_lab
     enrollment_lab(sql)
+    sql("""INSERT INTO google_oidc_identities(issuer,subject,role)
+           VALUES ('https://accounts.google.com','backup-fixture','viewer')""")
     sql("""INSERT INTO oidc_login_attempts
         (state_digest,browser_digest,sealed,policy_revision,created_at,expires_at)
         SELECT decode(repeat('aa',32),'hex'),decode(repeat('bb',32),'hex'),

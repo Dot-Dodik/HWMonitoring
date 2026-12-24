@@ -75,6 +75,32 @@ def verify_oidc_attempts(sql):
     print("PASS OIDC attempt policy, browser binding, replay and expiry")
 
 
+def verify_google_identity(sql):
+    issuer = "'https://accounts.google.com'"
+    subject = "'Fixture-01'"
+    lookup = f"SELECT coalesce(google_oidc_role({issuer},{subject},1),'denied')"
+    assert sql(lookup) == "denied"
+    sql(f"""DO $
+        BEGIN
+            INSERT INTO google_oidc_identities(issuer,subject,role)
+            VALUES ({issuer},'forbidden-admin','admin');
+            RAISE EXCEPTION 'OIDC allowlist accepted administrative role';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END $""")
+    sql(f"INSERT INTO google_oidc_identities(issuer,subject,role) VALUES ({issuer},{subject},'operator')")
+    assert sql(lookup) == "denied"
+    sql("UPDATE authentication_policy SET google_oidc_enabled=true")
+    assert sql(lookup) == "operator"
+    assert sql(f"SELECT coalesce(google_oidc_role({issuer},{subject},2),'denied')") == "denied"
+    assert sql(f"SELECT coalesce(google_oidc_role({issuer},'fixture-01',1),'denied')") == "denied"
+    assert sql(f"SELECT coalesce(google_oidc_role('https://example.invalid',{subject},1),'denied')") == "denied"
+    sql("UPDATE google_oidc_identities SET enabled=false")
+    assert sql(lookup) == "denied"
+    sql("DELETE FROM google_oidc_identities")
+    sql("UPDATE authentication_policy SET google_oidc_enabled=false")
+    print("PASS explicit Google issuer and subject mapping at current policy revision")
+
+
 def verify_restore(sql):
     result = sql("""SELECT (SELECT max(revision) FROM rustmon_migrations),
         h.alias,c.ack,c.rule_warn,c.rule_crit,s.value,b.revision,
@@ -132,7 +158,7 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33)") != "17":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34)") != "18":
         raise RuntimeError("missing migrations")
     if request("auth-policy", admin) != {
         "revision": 1, "google_oidc_enabled": False, "totp_enabled": False
@@ -142,6 +168,7 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("expected uninitialized local admin after legacy upgrade")
     if revision == 15:
         verify_oidc_attempts(sql)
+        verify_google_identity(sql)
         verify_export(request("checks/1/xlsx?days=1", admin))
         saved = sql("""SELECT b.revision,b.contacts->'pic'->>'email',q.attempts,
             q.digest_at IS NULL AND q.items IS NULL AND NOT q.escalation,

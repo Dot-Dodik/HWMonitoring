@@ -282,3 +282,9 @@ Checkpoint `904d751`: [binary mTLS](https://github.com/Dot-Dodik/HWMonitoring/ac
 - [Rust push `b90c807`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51617300570/job/159544123029) berhenti di pemeriksaan format. Koreksi ini mengikuti keluaran rustfmt. Verifikasi Rust, migrasi, dan pemulihan menunggu run koreksi.
 
 - [Rust `fa4d4be`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51617466891/job/159544685266) lulus unit Rust untuk enkripsi, binding, dan penolakan perubahan ciphertext. [Lab PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51617472604/job/159544705468) lulus uji penyimpanan, kedaluwarsa, dan replay OIDC. Lab berhenti pada ekspektasi regresi polling: dua batch masing-masing 16 harus tetap berjumlah 32, terpisah dari nomor migrasi 33. Koreksi mengembalikan ekspektasi polling. Gerbang pemulihan kandidat menunggu run koreksi.
+
+- Checkpoint `32f8ca3` lulus [Rust dan lab PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51618769702), [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51618758441), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51618769644) dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51618769610). Migrasi 33 dan pemulihan PostgreSQL sintetis lulus setelah ekspektasi polling dikoreksi.
+
+### Daftar izin identitas Google
+
+Migrasi 34 memakai issuer Google kanonis dan subject yang peka huruf besar-kecil. Daftar izin memberi peran Viewer atau Operator pada subject yang terdaftar dan aktif. Kueri mengharuskan toggle Google aktif pada revisi yang dipakai percobaan login. Pemulihan sintetis membandingkan daftar izin bersama kebijakan autentikasi. Callback, validasi ID token, pengelolaan daftar oleh Admin, dan penerbitan sesi tetap menjadi pekerjaan berikutnya.

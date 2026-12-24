@@ -704,6 +704,17 @@ async fn main() {
                 .await
                 .expect("OIDC attempt state");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (34) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("Google identity migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../google-identity.sql"))
+                .await
+                .expect("Google identity allowlist");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
