@@ -112,17 +112,26 @@ fn parse(data: &str, host: &str, now: u64) -> Option<Value> {
     (!rows.is_empty()).then_some(Value::Array(rows))
 }
 
-async fn read(endpoint: &str, host: &str) -> Option<Value> {
-    let stream = TcpStream::connect(endpoint).await.ok()?;
-    let mut bytes = Vec::new();
+async fn read_plain(mut stream: impl tokio::io::AsyncRead + Unpin) -> Option<Vec<u8>> {
+    let mut prefix = [0; 2];
+    stream.read_exact(&mut prefix).await.ok()?;
+    // Registered agents send "16" and wait for a TLS ClientHello. The plain
+    // reader must reject that handshake immediately, without sending anything.
+    if &prefix != b"<<" {
+        return None;
+    }
+    let mut bytes = prefix.to_vec();
     stream
-        .take(MAX_BYTES + 1)
+        .take(MAX_BYTES + 1 - prefix.len() as u64)
         .read_to_end(&mut bytes)
         .await
         .ok()?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return None;
-    }
+    (bytes.len() as u64 <= MAX_BYTES).then_some(bytes)
+}
+
+async fn read(endpoint: &str, host: &str) -> Option<Value> {
+    let stream = TcpStream::connect(endpoint).await.ok()?;
+    let bytes = read_plain(stream).await?;
     let now = std::time::UNIX_EPOCH.elapsed().ok()?.as_secs();
     parse(std::str::from_utf8(&bytes).ok()?, host, now)
 }
@@ -217,4 +226,41 @@ fn first_supported_local_metric() {
     assert_eq!(reading("a=-7C|b=20%"), Some((-7.0, "°C")));
     assert_eq!(reading("=88%|bad|x=1ms"), Some((1.0, "ms")));
     assert_eq!(reading("a=NaN|b=1rpm|-"), None);
+}
+
+#[tokio::test]
+async fn registered_agent_is_rejected_without_waiting_for_eof() {
+    use tokio::io::AsyncWriteExt;
+    let (reader, mut agent) = tokio::io::duplex(64);
+    agent.write_all(b"16").await.unwrap();
+    // Keep the agent open, as it would be while waiting for ClientHello.
+    assert!(timeout(Duration::from_secs(1), read_plain(reader))
+        .await
+        .unwrap()
+        .is_none());
+    let mut request = [0; 1];
+    assert_eq!(agent.read(&mut request).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn plain_prefix_is_preserved_and_size_is_bounded() {
+    use tokio::io::AsyncWriteExt;
+    let body = b"<<<check_mk>>>\nHostname: lab-node\n<<<local:sep(0)>>>\n0 \"CPU\" - OK\n";
+    let (reader, mut agent) = tokio::io::duplex(128);
+    agent.write_all(&body[..1]).await.unwrap();
+    agent.write_all(&body[1..]).await.unwrap();
+    agent.shutdown().await.unwrap();
+    let bytes = read_plain(reader).await.unwrap();
+    assert_eq!(bytes.as_slice(), body);
+    assert!(parse(std::str::from_utf8(&bytes).unwrap(), "lab-node", 0).is_some());
+
+    let mut oversized = vec![b'x'; MAX_BYTES as usize + 1];
+    oversized[..2].copy_from_slice(b"<<");
+    let (reader, mut agent) = tokio::io::duplex(4096);
+    let send = tokio::spawn(async move {
+        agent.write_all(&oversized).await.unwrap();
+        agent.shutdown().await.unwrap();
+    });
+    assert!(read_plain(reader).await.is_none());
+    send.await.unwrap();
 }

@@ -539,3 +539,7 @@ Sebelum uji fisik, catat seluruh penyimpangan, dampak dan keputusan pemilik. Hen
 - [Perubahan v8](https://github.com/Dot-Dodik/HWMonitoring/commit/af29773144f48c562e85764fce1459f0a44b4a4e0e1bba1a5a8962aebce3ecf5) menutup rangkaian perubahan preset dan pengujian integrasi.
 
 Sebelum setiap pekerjaan, cek status PR, HEAD, CI terakhir dan pekerjaan aktif. Bila HEAD berpindah, baca ulang perubahan dan hindari penimpaan. Bila PR ditutup atau pekerjaan selesai, berhenti. Simpan perubahan hanya pada cabang kandidat. Catatan serah terima minimal memuat SHA, cakupan perubahan, uji lulus atau gagal, tautan run, batas hasil dan langkah berikut. Perubahan kontrak API harus memperbarui UI, pengujian positif dan negatif, dokumentasi serta strategi kompatibilitas. Setiap perubahan skema memerlukan jalur pemulihan yang diuji.
+
+## 18. Kandidat berikutnya (0.3.1 dan 0.3.2)
+
+Lanjutkan dari versi 0.3.0 setelah PR #35. [Roadmap mTLS](AGENT-MTLS-ROADMAP.md) menetapkan tahapan A–H, sumber agen yang terkunci, fixture wire, gerbang penerimaan dan urutan autentikasi Google OIDC serta 2FA TOTP native Rust. Kedua fitur login memiliki sakelar independen default OFF. Jangan mengaktifkan fitur mTLS atau mengubah versi paket sebelum uji penerimaan. Kriteria v3.2–v20 yang masih terbuka tetap berlaku.

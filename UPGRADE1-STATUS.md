@@ -193,3 +193,7 @@ Acuan [README AddOn](https://github.com/Dot-Dodik/AddOn-cmk-Rust) dan implementa
 | Excel | XLSX per layanan, 15 rentang langsung dan empat rentang jadwal | Bandingkan tujuh cakupan, data offline, SLA, histori dan loss/latency multi-target. Periksa nilai, zona waktu dan grafik. |
 | Data historis | Sampel PostgreSQL dan agregat native | Uji impor contoh RRD terpisah bila dibutuhkan. Jangan membaca data produksi langsung. |
 | Ultimate | Ringkasan site dan pembatasan tindakan menurut peran | Validasi dashboard per peran, distribusi agen massal, integrasi metrik aplikasi dan laporan kepatuhan pada tahap berikutnya. |
+
+## Checkpoint kandidat mTLS
+
+Baseline main 0.3.0 (`a302e34`), PR #34 dan #35 telah digabung. CI baseline Rust and Compose, Windows agent serta Android agent lulus. Pekerjaan baru dimulai pada cabang `agent-mtls-v031`, tanpa perubahan main atau deployment. [Audit dan roadmap mTLS](AGENT-MTLS-ROADMAP.md) mencatat tahap A parsial: fixture wire sintetis lulus lokal dan pembaca plain menolak preamble TLS. CI kandidat memeriksa fixture dan unit Rust; hasil kandidat belum diketahui saat commit. Tahap B berikutnya: CA agen mandiri setelah uji kontrak pada binary agen asli di lab. Google OIDC dan 2FA native masuk target usulan 0.3.2. Uji 24 jam, restore VM dan paritas fungsional belum ditutup.
