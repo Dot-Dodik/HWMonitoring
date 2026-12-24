@@ -19,7 +19,7 @@ pub struct Pull {
 
 impl Pull {
     pub fn load() -> Self {
-        let mut targets = HashMap::new();
+        let mut targets = HashMap::<String, String>::new();
         for pair in std::env::var("PULL_TARGETS")
             .unwrap_or_default()
             .split(',')
@@ -49,9 +49,11 @@ impl Pull {
                 assert!(
                     valid_id(site)
                         && valid_id(host)
-                        && endpoint.parse::<std::net::SocketAddr>().is_ok_and(|socket| {
-                            socket.ip().is_loopback() && socket.port() != 0
-                        }),
+                        && endpoint
+                            .parse::<std::net::SocketAddr>()
+                            .is_ok_and(|socket| {
+                                socket.ip().is_loopback() && socket.port() != 0
+                            }),
                     "invalid mTLS lab target"
                 );
                 assert!(

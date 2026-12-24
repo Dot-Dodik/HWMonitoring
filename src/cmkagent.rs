@@ -213,9 +213,8 @@ impl PullLab {
             return Err(Code::CONFLICT);
         }
         let ca_pin = super::receiver_lab::pin(&self.ca_pin).expect("validated CA pin");
-        let row = a
-            .db
-            .query_opt(
+        let row =
+            a.db.query_opt(
                 "SELECT r.agent_uuid::text,r.leaf_pin FROM agent_registrations r
                  JOIN monitored_hosts h ON h.id=r.host_id
                  WHERE h.site=$1 AND h.host=$2 AND h.revision=$3
