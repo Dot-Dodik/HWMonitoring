@@ -50,6 +50,64 @@ pub(super) struct EnrollmentRequest {
     ttl_seconds: i32,
 }
 
+pub(super) async fn enrollment_status(
+    State(app): Shared,
+    Extension(user): Extension<User>,
+    Path(id): Path<i64>,
+) -> super::Result<impl IntoResponse> {
+    user.require(Role::Operator)?;
+    let site = app.enrollment.as_ref().ok_or(Code::NOT_FOUND)?;
+    let row = app
+        .db
+        .query_opt(
+            "SELECT h.revision,
+                    CASE
+                        WHEN h.status<>'enabled' OR h.mode NOT IN ('pull','hybrid') THEN 'disabled'
+                        WHEN r.revoked_at IS NOT NULL THEN 'revoked'
+                        WHEN r.agent_uuid IS NOT NULL
+                             AND (r.site,r.host,r.host_revision,r.ca_pin)
+                                 IS DISTINCT FROM (h.site,h.host,h.revision,$3::bytea) THEN 'stale'
+                        WHEN r.agent_uuid IS NOT NULL THEN 'registered'
+                        WHEN EXISTS (
+                            SELECT 1 FROM agent_enrollments e
+                            WHERE e.host_id=h.id AND e.host_revision=h.revision
+                              AND e.site=h.site AND e.host=h.host AND e.ca_pin=$3
+                              AND e.expires_at>clock_timestamp()
+                        ) THEN 'pending'
+                        ELSE 'unregistered'
+                    END,
+                    r.agent_uuid::text,encode(r.leaf_pin,'hex'),r.certificate_der
+             FROM monitored_hosts h LEFT JOIN agent_registrations r ON r.host_id=h.id
+             WHERE h.id=$1 AND h.site=$2",
+            &[&id, &site.site, &site.pin.as_slice()],
+        )
+        .await
+        .map_err(db_err)?
+        .ok_or(Code::NOT_FOUND)?;
+
+    let mut status: &str = row.get(1);
+    let mut expires_at = None;
+    if status == "registered" {
+        let certificate: &[u8] = row.get(4);
+        match x509_parser::parse_x509_certificate(certificate) {
+            Ok(([], leaf)) => {
+                expires_at = Some(leaf.validity().not_after.timestamp());
+                if !leaf.validity().is_valid() {
+                    status = "invalid";
+                }
+            }
+            _ => status = "invalid",
+        }
+    }
+    let mut data = serde_json::json!({"status": status, "expires_at": expires_at});
+    if user.require(Role::Admin).is_ok() {
+        data["revision"] = serde_json::json!(row.get::<_, i64>(0));
+        data["uuid"] = serde_json::json!(row.get::<_, Option<&str>>(2));
+        data["leaf_pin"] = serde_json::json!(row.get::<_, Option<&str>>(3));
+    }
+    Ok(([("cache-control", "no-store")], Json(data)))
+}
+
 pub(super) async fn issue_enrollment(
     State(app): Shared,
     Extension(user): Extension<User>,

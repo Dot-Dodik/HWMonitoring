@@ -782,7 +782,7 @@ async fn main() {
     let router = router
         .route(
             "/api/hosts/{id}/agent-enrollment",
-            post(receiver_lab::issue_enrollment),
+            get(receiver_lab::enrollment_status).post(receiver_lab::issue_enrollment),
         )
         .route(
             "/api/hosts/{id}/agent-enrollment/revoke",

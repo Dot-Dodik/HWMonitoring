@@ -909,6 +909,7 @@ async fn server_issues_enrollment_only_to_admin_and_audits_without_token() {
         .env("BIND_ADDR", addr.to_string())
         .env("ADMIN_TOKEN", ADMIN)
         .env("VIEWER_TOKEN", VIEWER)
+        .env("OPERATOR_TOKEN", OPERATOR)
         .env("AGENT_TOKEN", AGENT)
         .env("HWMON_AGENT_RECEIVER_LAB", config.to_string())
         .env("HWMON_AGENT_PULL_LAB", pull.to_string())
@@ -947,6 +948,16 @@ async fn server_issues_enrollment_only_to_admin_and_audits_without_token() {
         .get(0);
     let path = format!("/api/hosts/{id}/agent-enrollment");
     let inputs = Some(r#"{"revision":1,"ttl_seconds":60}"#);
+    const OPERATOR: &str = "synthetic_operator_000000000000";
+    let (status, data, no_store) = admin_api(addr, &path, OPERATOR, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(data["status"], "unregistered");
+    assert!(no_store);
+    assert!(data.get("leaf_pin").is_none());
+    assert_eq!(
+        admin_api(addr, &path, VIEWER, None).await.0,
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         admin_api(addr, &path, "", inputs).await.0,
         StatusCode::UNAUTHORIZED
@@ -959,6 +970,14 @@ async fn server_issues_enrollment_only_to_admin_and_audits_without_token() {
     assert_eq!(status, StatusCode::OK);
     assert!(no_store);
     let token = issued["token"].as_str().unwrap();
+    let (status, data, _) = admin_api(addr, &path, OPERATOR, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(data["status"], "pending");
+    assert!(data.get("token").is_none());
+    assert_eq!(
+        admin_api(addr, &path, OPERATOR, inputs).await.0,
+        StatusCode::FORBIDDEN
+    );
     let row = db
         .query_one(
             "SELECT token_digest FROM agent_enrollments WHERE host_id=$1",
@@ -1041,6 +1060,11 @@ async fn server_issues_enrollment_only_to_admin_and_audits_without_token() {
         .unwrap()
         .get(0);
     assert_eq!(actor, "token/admin");
+    let (status, data, _) = admin_api(addr, &path, ADMIN, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(data["status"], "revoked");
+    assert_eq!(data["leaf_pin"], leaf);
+    assert_eq!(data["revision"], 1);
     let recover_path = format!("{path}/recover");
     let recovery = json!({"revision": 1, "leaf_pin": leaf, "ttl_seconds": 30}).to_string();
     let (status, issued, no_store) = admin_api(addr, &recover_path, ADMIN, Some(&recovery)).await;

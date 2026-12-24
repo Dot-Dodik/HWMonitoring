@@ -33,8 +33,8 @@ Jalankan `python3 tests/test-cmkagent-wire.py` untuk fixture sintetis. Fixture m
 | B | CA independen; kunci privat di penyimpanan terbatas, rotasi dan restore teruji. Jangan salin CA Caddy atau Checkmk. | Lulus offline; aktivasi rotasi/restore operasional di E |
 | C | Receiver HTTPS port 8001 dapat dikonfigurasi; token sekali pakai yang terikat site/host, TTL, validasi CSR dan transaksi konflik | Lulus di lab pada 74e8cfa |
 | D | Pull mTLS 6556 dengan SNI UUID, verifikasi rantai dan identitas kedua sisi, batas waktu menyeluruh dan batas ukuran dekompresi; gagal tertutup pada sertifikat palsu, kedaluwarsa, frame rusak | Lulus di lab pada 2af6975 |
-| E | Renewal, revocation dan pemulihan; audit aman tanpa rahasia | Parsial: transaksi rotasi internal pada pengujian |
-| F | Manajemen agen melalui API dan UI sesuai RBAC; operator hanya melihat status, Admin mengubah identitas | Terbuka |
+| E | Renewal, revocation dan pemulihan; audit aman tanpa rahasia | Lulus di lab pada a58c00d |
+| F | Manajemen agen melalui API dan UI sesuai RBAC; operator hanya melihat status, Admin mengubah identitas | Parsial: API status menunggu CI |
 | G | Add Host, Rescan dua kali, Accept All; layanan tidak diduplikasi, Ignore tetap berlaku | Terbuka untuk mTLS |
 | H | Dua site sintetis, dua identitas; pencabutan satu tidak memutus yang lain | Terbuka |
 
@@ -236,3 +236,9 @@ Checkpoint `5bd08ef`: [Rust push](https://github.com/Dot-Dodik/HWMonitoring/acti
 ### Tahap E: pemulihan dengan identitas pengganti
 
 `POST /api/hosts/{id}/agent-enrollment/recover` memerlukan Admin, host enabled, revisi, pin leaf tercabut dan TTL. Transaksi mengarsipkan UUID lama beserta pin dan audit, melepas baris aktif, lalu menerbitkan token sekali pakai. Konsumsi token dan recovery memakai urutan lock host lalu UUID yang sama. UUID atau pin yang diarsipkan ditolak tanpa menghabiskan token baru. Audit dan arsip tidak memuat token atau kunci privat. Uji lab memeriksa penolakan recovery terhadap identitas aktif, rotasi setelah cabut, replay UUID lama, pemasangan identitas pengganti dan checksum arsip sesudah pemulihan PostgreSQL. Dump lama yang mendahului pencabutan perlu penanganan terpisah sebelum receiver bisa diaktifkan. Menunggu CI.
+
+Checkpoint `a58c00d`: tahap E lulus di lab. [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51603538272), [API, arsip dan restore PostgreSQL](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51603547627), [binary asli](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51603538265), Android dan Windows lulus. Pemulihan dump lama sebelum pencabutan dan uji Ubuntu/OMV tetap menjadi gerbang rilis terpisah.
+
+### Tahap F: status identitas agen
+
+`GET /api/hosts/{id}/agent-enrollment` memerlukan Operator dan site receiver lab yang cocok. Response membaca status dan waktu kedaluwarsa jika leaf terdaftar dapat diparse. Admin menerima juga revisi host, UUID dan fingerprint leaf untuk aksi pencabutan atau pemulihan. API tidak mengembalikan DER, token enrollment atau kunci. Pengujian server mencakup penolakan Viewer, status tanpa registrasi serta token pending dengan akun Operator, penolakan mutasi Operator dan metadata pencabutan Admin. CI masih berjalan. Tampilan manajemen agen dan pengujian UI masih terbuka.
