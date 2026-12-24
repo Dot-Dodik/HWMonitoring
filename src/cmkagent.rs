@@ -141,16 +141,119 @@ pub async fn collect(a: &App, endpoint: &str, site: &str, host: &str, rev: i64) 
         .await
         .map_err(|_| Code::GATEWAY_TIMEOUT)?
         .ok_or(Code::BAD_GATEWAY)?;
+    store(a, site, host, rev, &rows, None).await
+}
+
+async fn store(
+    a: &App,
+    site: &str,
+    host: &str,
+    rev: i64,
+    rows: &Value,
+    binding: Option<&[u8]>,
+) -> Result<Code> {
     let writer = a.writers.next();
     let row = writer
         .db
-        .query_one(include_str!("cmkagent.sql"), &[&site, &host, &rev, &rows])
+        .query_one(
+            include_str!("cmkagent.sql"),
+            &[&site, &host, &rev, rows, &binding],
+        )
         .await
         .map_err(db_err)?;
     if row.get::<_, bool>(0) {
         Ok(Code::NO_CONTENT)
     } else {
         Err(Code::CONFLICT)
+    }
+}
+
+#[cfg(unix)]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PullLab {
+    pub site: String,
+    ca: std::path::PathBuf,
+    ca_pin: String,
+    poller: std::path::PathBuf,
+    poller_pin: String,
+}
+
+#[cfg(unix)]
+impl PullLab {
+    pub fn load() -> Option<Self> {
+        let value = std::env::var_os("HWMON_AGENT_PULL_LAB")?;
+        let value = value
+            .to_str()
+            .filter(|text| text.len() <= 4096)
+            .expect("invalid HWMON_AGENT_PULL_LAB");
+        let config: Self = serde_json::from_str(value).expect("invalid pull lab configuration");
+        assert!(
+            rustmon::valid_id(&config.site)
+                && config.ca.is_absolute()
+                && config.poller.is_absolute()
+                && super::receiver_lab::pin(&config.ca_pin).is_some()
+                && super::receiver_lab::pin(&config.poller_pin).is_some(),
+            "invalid pull lab identity configuration"
+        );
+        Some(config)
+    }
+
+    pub async fn collect(
+        &self,
+        a: &App,
+        endpoint: &str,
+        site: &str,
+        host: &str,
+        rev: i64,
+    ) -> Result<Code> {
+        use rustmon::agent_pull::{AgentPull, PullConfig};
+
+        if self.site != site {
+            return Err(Code::CONFLICT);
+        }
+        let ca_pin = super::receiver_lab::pin(&self.ca_pin).expect("validated CA pin");
+        let row = a
+            .db
+            .query_opt(
+                "SELECT r.agent_uuid::text,r.leaf_pin FROM agent_registrations r
+                 JOIN monitored_hosts h ON h.id=r.host_id
+                 WHERE h.site=$1 AND h.host=$2 AND h.revision=$3
+                   AND h.status='enabled' AND h.mode='pull'
+                   AND (r.site,r.host,r.host_revision)=(h.site,h.host,h.revision)
+                   AND r.ca_pin=$4",
+                &[&site, &host, &rev, &ca_pin.as_slice()],
+            )
+            .await
+            .map_err(db_err)?
+            .ok_or(Code::CONFLICT)?;
+        let uuid: &str = row.get(0);
+        let pin: &[u8] = row.get(1);
+        let pull = AgentPull::new(PullConfig {
+            site,
+            ca: &self.ca,
+            ca_pin,
+            poller: &self.poller,
+            poller_pin: super::receiver_lab::pin(&self.poller_pin).expect("validated poller pin"),
+            uuid,
+            host,
+            agent_pin: pin.try_into().map_err(|_| Code::CONFLICT)?,
+        })
+        .map_err(|_| Code::BAD_GATEWAY)?;
+        let address = endpoint.parse().map_err(|_| Code::UNPROCESSABLE_ENTITY)?;
+        let body = pull.fetch(address).await.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                Code::GATEWAY_TIMEOUT
+            } else {
+                Code::BAD_GATEWAY
+            }
+        })?;
+        let now = std::time::UNIX_EPOCH
+            .elapsed()
+            .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
+            .as_secs();
+        let rows = parse(&body, host, now).ok_or(Code::BAD_GATEWAY)?;
+        store(a, site, host, rev, &rows, Some(pin)).await
     }
 }
 

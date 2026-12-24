@@ -756,6 +756,19 @@ async fn server_issues_enrollment_only_to_admin_and_audits_without_token() {
         LocalRole::Receiver("127.0.0.1"),
     )
     .unwrap();
+    let poller = lab.dir.join("poller");
+    let poller_pin = issue_local(&ca, &poller, "site-a", ca_pin, LocalRole::Poller).unwrap();
+    let unopened_agent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    unopened_agent.set_nonblocking(true).unwrap();
+    let target = format!(
+        "site-a/lab-node=cmkagent-mtls:{}",
+        unopened_agent.local_addr().unwrap()
+    );
+    let pull = json!({
+        "site": "site-a", "ca": ca, "poller": poller,
+        "ca_pin": data_encoding::HEXLOWER.encode(&ca_pin),
+        "poller_pin": data_encoding::HEXLOWER.encode(&poller_pin)
+    });
     let reserve = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = reserve.local_addr().unwrap();
     let config = json!({
@@ -772,6 +785,8 @@ async fn server_issues_enrollment_only_to_admin_and_audits_without_token() {
         .env("VIEWER_TOKEN", VIEWER)
         .env("AGENT_TOKEN", AGENT)
         .env("HWMON_AGENT_RECEIVER_LAB", config.to_string())
+        .env("HWMON_AGENT_PULL_LAB", pull.to_string())
+        .env("PULL_TARGETS", target)
         .env(
             "DATABASE_URL",
             format!("host={} user=postgres dbname=postgres", lab.dir.display()),
@@ -835,6 +850,15 @@ async fn server_issues_enrollment_only_to_admin_and_audits_without_token() {
     assert!(audit.as_array().unwrap().iter().any(|entry| {
         entry["role"] == "admin" && entry["action"] == path && entry["status"] == 200
     }));
+    let poll_path = format!("/api/hosts/{id}/poll");
+    assert_eq!(
+        admin_api(addr, &poll_path, ADMIN, Some("{}")).await.0,
+        StatusCode::CONFLICT
+    );
+    assert!(matches!(
+        unopened_agent.accept(),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+    ));
     server.kill().await.unwrap();
     drop(db);
     db_task.await.unwrap().unwrap();

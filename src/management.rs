@@ -12,6 +12,8 @@ const CLAIM_SIZE: usize = POLL_CAPACITY / 2;
 pub struct Pull {
     targets: HashMap<String, String>,
     token: String,
+    #[cfg(unix)]
+    mtls: Option<cmkagent::PullLab>,
     slots: Arc<tokio::sync::Semaphore>,
 }
 
@@ -42,6 +44,22 @@ impl Pull {
                 );
                 continue;
             }
+            if let Some(endpoint) = addr.strip_prefix("cmkagent-mtls:") {
+                assert!(cfg!(unix), "agent pull mTLS lab requires Unix");
+                assert!(
+                    valid_id(site)
+                        && valid_id(host)
+                        && endpoint.parse::<std::net::SocketAddr>().is_ok_and(|socket| {
+                            socket.ip().is_loopback() && socket.port() != 0
+                        }),
+                    "invalid mTLS lab target"
+                );
+                assert!(
+                    targets.insert(name.into(), addr.into()).is_none(),
+                    "duplicate pull target"
+                );
+                continue;
+            }
             let socket = addr.strip_prefix("cmkagent:").unwrap_or(addr);
             let (node, port) = socket.split_once(':').expect("expected address:port");
             assert!(
@@ -56,13 +74,27 @@ impl Pull {
                 "duplicate pull target"
             );
         }
-        let native = |v: &String| v.starts_with("snmpv3:") || v.starts_with("cmkagent:");
+        let native = |v: &String| v.starts_with("snmpv3:") || cmkagent_target(v);
         let token = if targets.values().all(native) {
             String::new()
         } else {
             secret("PULL_TOKEN")
         };
+        #[cfg(unix)]
+        let mtls = cmkagent::PullLab::load();
+        #[cfg(unix)]
+        for (key, address) in &targets {
+            if address.starts_with("cmkagent-mtls:") {
+                let site = key.split_once('/').expect("validated target").0;
+                assert!(
+                    mtls.as_ref().is_some_and(|config| config.site == site),
+                    "mTLS target requires matching lab site configuration"
+                );
+            }
+        }
         Self {
+            #[cfg(unix)]
+            mtls,
             targets,
             token,
             slots: Arc::new(tokio::sync::Semaphore::new(POLL_CAPACITY)),
@@ -77,6 +109,10 @@ impl Pull {
     fn target(&self, site: &str, host: &str) -> Option<&String> {
         self.targets.get(&format!("{site}/{host}"))
     }
+}
+
+fn cmkagent_target(address: &str) -> bool {
+    address.starts_with("cmkagent:") || address.starts_with("cmkagent-mtls:")
 }
 
 async fn fetch(addr: &str, key: &str) -> Option<Snapshot> {
@@ -159,6 +195,11 @@ async fn collect(a: &App, site: &str, host: &str, revision: i64) -> Result<Code>
         .pull
         .target(site, host)
         .ok_or(Code::UNPROCESSABLE_ENTITY)?;
+    #[cfg(unix)]
+    if let Some(endpoint) = addr.strip_prefix("cmkagent-mtls:") {
+        let config = a.pull.mtls.as_ref().ok_or(Code::UNPROCESSABLE_ENTITY)?;
+        return config.collect(a, endpoint, site, host, revision).await;
+    }
     if let Some(endpoint) = addr.strip_prefix("cmkagent:") {
         return cmkagent::collect(a, endpoint, site, host, revision).await;
     }
@@ -288,7 +329,7 @@ fn validate_config(a: &App, c: &Config) -> Result<()> {
         return Err(Code::BAD_REQUEST);
     }
     let target = a.pull.target(&c.site, &c.host);
-    if c.mode == "hybrid" && target.is_some_and(|v| v.starts_with("cmkagent:")) {
+    if c.mode == "hybrid" && target.is_some_and(|v| cmkagent_target(v)) {
         return Err(Code::UNPROCESSABLE_ENTITY);
     }
     if c.mode != "push" && c.status == "enabled" && target.is_none() {
@@ -499,7 +540,7 @@ pub async fn inventory(
     let h = &data["host"];
     if let (Some(site), Some(host)) = (h["site"].as_str(), h["host"].as_str()) {
         let target = a.pull.target(site, host);
-        data["cmkagent"] = Value::Bool(target.is_some_and(|v| v.starts_with("cmkagent:")));
+        data["cmkagent"] = Value::Bool(target.is_some_and(|v| cmkagent_target(v)));
     }
     Ok(Json(data))
 }

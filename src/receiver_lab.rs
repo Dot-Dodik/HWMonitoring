@@ -30,7 +30,7 @@ fn default_bind() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 8001))
 }
 
-fn pin(value: &str) -> Option<Fingerprint> {
+pub(super) fn pin(value: &str) -> Option<Fingerprint> {
     data_encoding::HEXLOWER
         .decode(value.as_bytes())
         .ok()?

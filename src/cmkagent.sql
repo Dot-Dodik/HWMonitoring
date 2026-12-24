@@ -3,6 +3,11 @@
 WITH accepted AS (
  UPDATE monitored_hosts SET last_seen=statement_timestamp()
  WHERE site=$1 AND host=$2 AND revision=$3 AND status='enabled' AND mode='pull'
+ AND ($5::bytea IS NULL OR EXISTS (
+     SELECT 1 FROM agent_registrations r
+     WHERE r.host_id=monitored_hosts.id AND r.site=$1 AND r.host=$2
+       AND r.host_revision=$3 AND r.leaf_pin=$5
+ ))
  RETURNING site,host
 ), incoming AS MATERIALIZED (
  SELECT * FROM jsonb_to_recordset($4::jsonb)

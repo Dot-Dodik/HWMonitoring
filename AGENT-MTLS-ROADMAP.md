@@ -32,7 +32,7 @@ Jalankan `python3 tests/test-cmkagent-wire.py` untuk fixture sintetis. Fixture m
 | A | Audit sumber terkunci, fixture wire dan identitas; verifikasi terhadap agen asli di lab tanpa koneksi luar | Lulus audit wire dan binary asli; isolasi antarsite tetap terbuka di H |
 | B | CA independen; kunci privat di penyimpanan terbatas, rotasi dan restore teruji. Jangan salin CA Caddy atau Checkmk. | Lulus offline; aktivasi rotasi/restore operasional di E |
 | C | Receiver HTTPS port 8001 dapat dikonfigurasi; token sekali pakai yang terikat site/host, TTL, validasi CSR dan transaksi konflik | Lulus di lab pada 74e8cfa |
-| D | Pull mTLS 6556 dengan SNI UUID, verifikasi rantai dan identitas kedua sisi, batas waktu menyeluruh dan batas ukuran dekompresi; gagal tertutup pada sertifikat palsu, kedaluwarsa, frame rusak | Parsial: decoder frame menunggu CI |
+| D | Pull mTLS 6556 dengan SNI UUID, verifikasi rantai dan identitas kedua sisi, batas waktu menyeluruh dan batas ukuran dekompresi; gagal tertutup pada sertifikat palsu, kedaluwarsa, frame rusak | Parsial: integrasi scheduler lab pada pengujian |
 | E | Renewal, revocation dan pemulihan; audit aman tanpa rahasia | Terbuka |
 | F | Manajemen agen melalui API dan UI sesuai RBAC; operator hanya melihat status, Admin mengubah identitas | Terbuka |
 | G | Add Host, Rescan dua kali, Accept All; layanan tidak diduplikasi, Ignore tetap berlaku | Terbuka untuk mTLS |
@@ -190,3 +190,11 @@ Checkpoint `108cc54`: [binary agen asli](https://github.com/Dot-Dodik/HWMonitori
 Checkpoint `10a65a0`: [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51568110510), [Rust PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51568117565), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51568117579) dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51568117552) lulus.
 
 Klien pull kini menuntut satu baris Hostname di bagian header yang cocok dengan target terkonfigurasi. Probe binary menguji penolakan SNI UUID dan hostname yang keliru sebelum pull sah. Perubahan klien pull kini memicu ulang workflow binary. Pengaitan identitas ke scheduler masih terbuka.
+
+Checkpoint `c867a54`: [binary agen asli](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51569454321), [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51569454354) dan [Rust PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51569460221) lulus. Android dan Windows juga lulus.
+
+### Tahap D: jalur poll dan scheduler di lab
+
+Gunakan `PULL_TARGETS=site/host=cmkagent-mtls:127.0.0.1:6556` bersama JSON `HWMON_AGENT_PULL_LAB` yang berisi `site`, `ca`, `ca_pin`, `poller`, `poller_pin`. Konfigurasi Unix lab menerima satu site per proses, alamat loopback literal, path PKI absolut dan pin SHA-256 hex lowercase. Pull manual dan scheduler memakai target yang sama. Query memerlukan registrasi dengan site, host, revisi dan CA yang cocok sebelum membuka socket. Payload sah masuk ke parser local check dan jalur ingest yang ada. Penyimpanan menguji kembali pin registrasi dan revisi host. Mode hybrid belum didukung oleh ingest local check ini. Tidak ada fallback plaintext untuk target mTLS.
+
+Uji integrasi server menolak pull yang belum terdaftar dan membuktikan tidak ada koneksi ke socket target. Penerimaan scheduler sampai ke baris check dengan binary asli tetap perlu dibuktikan. Menunggu CI.
