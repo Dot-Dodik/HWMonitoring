@@ -715,6 +715,17 @@ async fn main() {
                 .await
                 .expect("Google identity allowlist");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (35) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("Google session migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../google-session.sql"))
+                .await
+                .expect("Google login grants and sessions");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -804,7 +815,7 @@ async fn main() {
                 db_err(e);
             }
             if ticks == 0 {
-                if let Err(e)=maintenance.batch_execute("DELETE FROM directory_sessions WHERE expires<=now(); DELETE FROM oidc_login_attempts WHERE expires_at<=now(); DELETE FROM access_audit WHERE ts<now()-interval '90 days'; DELETE FROM events WHERE ts<now()-interval '30 days'; DELETE FROM notifications WHERE ts<now()-interval '30 days'").await{db_err(e);}
+                if let Err(e)=maintenance.batch_execute("DELETE FROM directory_sessions WHERE expires<=now(); DELETE FROM oidc_login_attempts WHERE expires_at<=now(); DELETE FROM google_oidc_grants WHERE expires_at<=now(); DELETE FROM google_oidc_sessions WHERE expires_at<=now(); DELETE FROM access_audit WHERE ts<now()-interval '90 days'; DELETE FROM events WHERE ts<now()-interval '30 days'; DELETE FROM notifications WHERE ts<now()-interval '30 days'").await{db_err(e);}
             }
             ticks = (ticks + 1) % 240;
             tokio::time::sleep(Duration::from_secs(15)).await;

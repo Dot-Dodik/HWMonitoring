@@ -101,6 +101,48 @@ def verify_google_identity(sql):
     print("PASS explicit Google issuer and subject mapping at current policy revision")
 
 
+def verify_google_session(sql):
+    from concurrent.futures import ThreadPoolExecutor
+
+    issuer = "'https://accounts.google.com'"
+    subject = "'session-fixture'"
+    grant = "decode(repeat('aa',32),'hex')"
+    browser = "decode(repeat('bb',32),'hex')"
+    wrong = "decode(repeat('cc',32),'hex')"
+    session = "decode(repeat('dd',32),'hex')"
+    stage = f"SELECT stage_google_grant({grant},{browser},{issuer},{subject},1)"
+    consume = f"SELECT consume_google_grant({grant},{browser},{session})"
+    lookup = f"SELECT subject,role FROM google_session_identity({session})"
+    sql(f"INSERT INTO google_oidc_identities(issuer,subject,role) VALUES ({issuer},{subject},'viewer')")
+    assert sql(stage) == "f"
+    sql("UPDATE authentication_policy SET google_oidc_enabled=true,totp_enabled=true")
+    assert sql(stage) == "f"
+    sql("UPDATE authentication_policy SET totp_enabled=false")
+    assert sql(stage) == "t"
+    assert sql(stage) == "f"
+    assert sql(f"SELECT consume_google_grant({grant},{wrong},{session})") == "f"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(sql, [consume, consume])) == ["f", "t"]
+    assert sql(consume) == "f"
+    assert sql(lookup) == "session-fixture|viewer"
+    sql("UPDATE authentication_policy SET totp_enabled=true")
+    assert sql(lookup) == ""
+    sql("UPDATE authentication_policy SET totp_enabled=false,revision=2")
+    assert sql(lookup) == ""
+    assert sql(stage) == "f"
+    sql("UPDATE authentication_policy SET revision=1")
+    assert sql(stage) == "t"
+    sql("UPDATE google_oidc_grants SET expires_at=now()-interval '1 second'")
+    assert sql(consume) == "f"
+    sql("UPDATE google_oidc_sessions SET expires_at=now()-interval '1 second'")
+    assert sql(lookup) == ""
+    sql(f"DELETE FROM google_oidc_identities WHERE issuer={issuer} AND subject={subject}")
+    assert sql("SELECT count(*) FROM google_oidc_sessions") == "0"
+    assert sql("SELECT count(*) FROM google_oidc_grants") == "0"
+    sql("UPDATE authentication_policy SET google_oidc_enabled=false")
+    print("PASS Google session handoff binding, single use, expiry and policy revocation")
+
+
 def verify_restore(sql):
     result = sql("""SELECT (SELECT max(revision) FROM rustmon_migrations),
         h.alias,c.ack,c.rule_warn,c.rule_crit,s.value,b.revision,
@@ -158,7 +200,7 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34)") != "18":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35)") != "19":
         raise RuntimeError("missing migrations")
     if request("auth-policy", admin) != {
         "revision": 1, "google_oidc_enabled": False, "totp_enabled": False
@@ -169,6 +211,7 @@ def verify(port, token, admin, sql, server, revision):
     if revision == 15:
         verify_oidc_attempts(sql)
         verify_google_identity(sql)
+        verify_google_session(sql)
         verify_export(request("checks/1/xlsx?days=1", admin))
         saved = sql("""SELECT b.revision,b.contacts->'pic'->>'email',q.attempts,
             q.digest_at IS NULL AND q.items IS NULL AND NOT q.escalation,

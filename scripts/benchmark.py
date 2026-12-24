@@ -69,7 +69,8 @@ def candidate_recovery(folder, env, sql, restart_cluster):
         for table in ("rustmon_migrations", "monitored_hosts", "host_config_history",
                       "checks", "samples", "host_inventory", "events", "local_admin",
                       "notifications", "directory_sessions", "host_observations", "rule_history", "dashboard_layouts", "service_maintenance",
-                      "access_audit", "agent_enrollments", "oidc_login_attempts", *preserved):
+                      "access_audit", "agent_enrollments", "oidc_login_attempts",
+                      "google_oidc_grants", "google_oidc_sessions", *preserved):
             result[table] = sql(f"""SELECT count(*),md5(string_agg(payload, ',' ORDER BY payload))
                 FROM (SELECT to_jsonb(t)::text AS payload FROM public.{table} t) records""")
         return result
@@ -189,6 +190,12 @@ def candidate_recovery(folder, env, sql, restart_cluster):
         SELECT decode(repeat('aa',32),'hex'),decode(repeat('bb',32),'hex'),
                decode(repeat('dd',114),'hex'),revision,now(),now()+interval '5 minutes'
         FROM authentication_policy WHERE singleton""")
+    sql("""INSERT INTO google_oidc_grants(digest,browser_digest,issuer,subject,policy_revision)
+        SELECT decode(repeat('cc',32),'hex'),decode(repeat('bb',32),'hex'),issuer,subject,1
+        FROM google_oidc_identities WHERE subject='backup-fixture';
+        INSERT INTO google_oidc_sessions(digest,issuer,subject,policy_revision)
+        SELECT decode(repeat('dd',32),'hex'),issuer,subject,1
+        FROM google_oidc_identities WHERE subject='backup-fixture'""")
     started = time.monotonic()
     if sql("SELECT count(*) FROM access_audit") == "0":
         raise RuntimeError("missing audit evidence before backup")
@@ -255,9 +262,11 @@ def candidate_recovery(folder, env, sql, restart_cluster):
         if sql("SELECT count(*) FROM directory_sessions") != "0":
             raise RuntimeError("restored sessions were not cleared")
         assert sql("SELECT count(*) FROM agent_enrollments") == "3"
-        assert sql("SELECT count(*) FROM oidc_login_attempts") == "1"
-        sql("DELETE FROM oidc_login_attempts")
-        assert sql("SELECT count(*) FROM oidc_login_attempts") == "0"
+        for table in ("oidc_login_attempts", "google_oidc_grants", "google_oidc_sessions"):
+            assert sql(f"SELECT count(*) FROM {table}") == "1"
+            sql(f"DELETE FROM {table}")
+            assert sql(f"SELECT count(*) FROM {table}") == "0"
+        print("PASS restored OIDC pending attempts, grants and sessions cleared")
         sql("DELETE FROM agent_enrollments")
         assert sql("SELECT count(*) FROM agent_enrollments") == "0"
         assert sql("SELECT count(*) FROM agent_registrations") == "3"

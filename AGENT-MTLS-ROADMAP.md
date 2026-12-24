@@ -308,3 +308,9 @@ Klien Rust membentuk redirect PKCE dan pertukaran authorization code dengan [end
 [Rust push `6dca21a`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51623983110/job/159566543525) meminta format dua pemanggilan. Koreksi mengikuti keluaran rustfmt. Uji transport dan regresi tetap menjadi gerbang sebelum rute login.
 
 [Rust push `ca40b79`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51624184034/job/159567217226) berhenti karena Clippy memperlakukan deprecation provider ring sebagai error. Klien Google dan fixture TLS memakai provider ring yang sama dengan agen, dengan pengecualian lint setempat seperti pada jalur mTLS. Benchmark PR terisolasi pada SHA tersebut lulus. Gate CI lengkap tetap wajib.
+
+Checkpoint `10ffa17` lulus [Rust push dan uji TLS loopback](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51657554077/job/159678563855), [Rust PR dan lab](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51657562605), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51657562624) dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51657562682).
+
+### Handoff browser dan sesi Google
+
+Migrasi 35 menyimpan digest handoff sekali pakai dan sesi Google. Handoff terikat browser, berlaku satu menit, dan dikonsumsi dalam transaksi yang membuat sesi 30 menit. Pencarian sesi memeriksa ulang status akun dan revisi kebijakan. Jalur ini menolak penerbitan dan penggunaan sesi saat TOTP aktif sampai verifikasi faktor kedua terintegrasi. Uji PostgreSQL mencakup penukaran serentak, browser salah, kedaluwarsa dan perubahan kebijakan. Salinan pemulihan laboratorium membersihkan sesi dan handoff setelah pembandingan snapshot. Endpoint Google dan pengaktifan operator masih terbuka. Versi paket tetap 0.3.0.
