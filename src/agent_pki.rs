@@ -629,9 +629,9 @@ mod tests {
         let pin = provision(&ca, "site-a").unwrap();
         let other_pin = provision(&other, "site-b").unwrap();
         let uuid = "12345678-1234-4234-8234-123456789abc";
-        let good = include_bytes!("../tests/fixtures/agent-csr-good.pem");
-        let extra = include_bytes!("../tests/fixtures/agent-csr-extra.pem");
-        let small = include_bytes!("../tests/fixtures/agent-csr-small.pem");
+        let good = include_bytes!("../tests/fixtures/agent-csr-good.csr");
+        let extra = include_bytes!("../tests/fixtures/agent-csr-extra.csr");
+        let small = include_bytes!("../tests/fixtures/agent-csr-small.csr");
         let mut damaged = good.to_vec();
         // Change one base64 character in the signature, not the subject.
         let i = damaged.len() - 50;
