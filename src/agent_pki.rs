@@ -164,14 +164,12 @@ pub fn provision(path: &Path, site: &str) -> io::Result<Fingerprint> {
     dn.push(DnType::OrganizationName, ORGANIZATION);
     dn.push(DnType::CommonName, site_cn(site)?);
     let now = OffsetDateTime::now_utc();
-    let params = CertificateParams {
-        distinguished_name: dn,
-        not_before: now - Duration::minutes(5),
-        not_after: now + Duration::days(3650),
-        is_ca: IsCa::Ca(BasicConstraints::Constrained(0)),
-        key_usages: vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign],
-        ..Default::default()
-    };
+    let mut params = CertificateParams::new(Vec::<String>::new()).map_err(|_| invalid())?;
+    params.distinguished_name = dn;
+    params.not_before = now - Duration::minutes(5);
+    params.not_after = now + Duration::days(3650);
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|_| invalid())?;
     let cert = params.self_signed(&key).map_err(|_| invalid())?;
     let bundle = Bundle {
