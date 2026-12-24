@@ -242,6 +242,52 @@ def test_totp_enrollment(database):
     sql("DELETE FROM directory_sessions; UPDATE authentication_policy SET revision=1")
     print("PASS TOTP enrollment proof, session binding, encrypted storage and recovery digests")
     print("PASS local and LDAP TOTP, recovery replay, attempt limits and static token rejection")
+    return local_password, codes[1:]
+
+
+def test_authentication_policy(database, password, codes):
+    def sql(statement):
+        return sp.check_output(["psql", database, "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", statement],
+                               text=True).strip()
+
+    def login(code=None):
+        payload = dict(username="hwadmin", password=password)
+        if code:
+            payload["second_factor"] = code
+        return api("local-admin", payload=payload)["token"]
+
+    def policy(token, revision, google, totp, expected=200, current_password=password, code=None):
+        payload = dict(revision=revision, google_oidc_enabled=google, totp_enabled=totp,
+                       password=current_password)
+        if code:
+            payload["second_factor"] = code
+        return api("auth-policy", token, payload, expected)
+
+    key = login()
+    policy(ADMIN, 1, True, False, expected=403)
+    policy(key, 1, True, False, expected=401, current_password="fixture-wrong-password")
+    policy(key, 40, True, False, expected=409)
+    assert policy(key, 1, True, False) == dict(revision=2, google_oidc_enabled=True, totp_enabled=False)
+    api("dashboard", key, expected=401)
+    key = login()
+    assert policy(key, 2, True, True) == dict(revision=3, google_oidc_enabled=True, totp_enabled=True)
+    api("dashboard", key, expected=401)
+    key = login(codes[0])
+    policy(key, 3, False, True, expected=428)
+    policy(key, 3, False, True, expected=409, code=codes[0])
+    assert policy(key, 3, False, True, code=codes[1]) == dict(
+        revision=4, google_oidc_enabled=False, totp_enabled=True)
+    api("dashboard", key, expected=401)
+    key = login(codes[2])
+    assert policy(key, 4, False, False, code=codes[3]) == dict(
+        revision=5, google_oidc_enabled=False, totp_enabled=False)
+    api("dashboard", key, expected=401)
+    audit = api("audit", login())
+    entries = [row for row in audit if row["action"] == "/api/auth-policy"]
+    assert sum(row["status"] == 200 and row["actor"] == "local/hwadmin" for row in entries) == 4
+    assert all(secret not in json.dumps(entries) for secret in [password, *codes])
+    print("PASS independent Admin toggles, reauthentication, session revocation and audit redaction")
+    sql("DELETE FROM directory_sessions; UPDATE authentication_policy SET revision=1")
 
 
 with tempfile.TemporaryDirectory() as td, socketserver.TCPServer(("127.0.0.1", 0), Bind) as fixture:
@@ -271,7 +317,8 @@ with tempfile.TemporaryDirectory() as td, socketserver.TCPServer(("127.0.0.1", 0
         with sp.Popen(["target/debug/server"], env=env) as proc:
             try:
                 test()
-                test_totp_enrollment(env["DATABASE_URL"])
+                password, codes = test_totp_enrollment(env["DATABASE_URL"])
+                test_authentication_policy(env["DATABASE_URL"], password, codes)
                 test_google(env["DATABASE_URL"])
             finally:
                 proc.terminate()

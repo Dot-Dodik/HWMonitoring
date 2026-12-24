@@ -303,6 +303,88 @@ pub async fn authentication_policy(
     ))
 }
 
+
+#[cfg(unix)]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthenticationPolicyChange {
+    revision: i64,
+    google_oidc_enabled: bool,
+    totp_enabled: bool,
+    password: String,
+    second_factor: Option<String>,
+}
+
+#[cfg(unix)]
+pub async fn change_authentication_policy(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    h: HeaderMap,
+    Json(change): Json<AuthenticationPolicyChange>,
+) -> Result<impl axum::response::IntoResponse> {
+    use ring::digest::{digest, SHA256};
+
+    user.require(Role::Admin)?;
+    let token = bearer(&h).filter(|token| token.starts_with("s.")).ok_or(Code::FORBIDDEN)?;
+    let (provider, subject, username) = if user.actor == LOCAL_ACCOUNT {
+        ("local", "hwadmin", LOCAL_ACCOUNT)
+    } else if let Some(uid) = user.actor.strip_prefix("ldap/") {
+        ("ldap", uid, uid)
+    } else {
+        return Err(Code::FORBIDDEN);
+    };
+    let row = a
+        .db
+        .query_one("SELECT revision,totp_enabled FROM authentication_policy WHERE singleton", &[])
+        .await.map_err(db_err)?;
+    let revision: i64 = row.get(0);
+    if revision != change.revision {
+        return Err(Code::CONFLICT);
+    }
+    if provider == "local" {
+        local_password(&a, change.password, false).await?;
+    } else {
+        let directory = a.directory.as_ref().ok_or(Code::FORBIDDEN)?;
+        let role = tokio::time::timeout(Duration::from_secs(6), directory.bind(subject, &change.password))
+            .await.map_err(|_| Code::GATEWAY_TIMEOUT)??;
+        if role != Role::Admin {
+            return Err(Code::FORBIDDEN);
+        }
+    }
+    if change.google_oidc_enabled && a.google.is_none() {
+        return Err(Code::CONFLICT);
+    }
+    if change.totp_enabled {
+        // Keep the local recovery account and the initiating Admin usable.
+        totp_login::require_enrolled(&a, "local", "hwadmin").await?;
+        if provider != "local" {
+            totp_login::require_enrolled(&a, provider, subject).await?;
+        }
+    }
+    let proof = if row.get::<_, bool>(1) {
+        Some(totp_login::prove(&a, provider, subject, change.second_factor.as_deref(), revision).await?)
+    } else {
+        None
+    };
+    let (generation, step, recovery) =
+        proof.map_or((None, None, None), |p| (Some(p.generation), p.step, p.recovery));
+    let digest = digest(&SHA256, token.as_bytes());
+    let row = a.db.query_one(
+        "SELECT change_authentication_policy($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+        &[&digest.as_ref(), &username, &provider, &subject, &revision,
+          &change.google_oidc_enabled, &change.totp_enabled, &generation, &step, &recovery],
+    ).await.map_err(db_err)?;
+    let revision: i64 = row.get::<_, Option<i64>>(0).ok_or(Code::CONFLICT)?;
+    Ok((
+        [("cache-control", "no-store")],
+        Json(serde_json::json!({
+            "revision": revision,
+            "google_oidc_enabled": change.google_oidc_enabled,
+            "totp_enabled": change.totp_enabled
+        })),
+    ))
+}
+
 pub async fn audit(State(a): Shared, Extension(user): Extension<User>) -> Result<Json<Value>> {
     user.require(Role::Admin)?;
     let row=a.db.query_one("SELECT coalesce(jsonb_agg(e ORDER BY id DESC),'[]') FROM (SELECT * FROM access_audit ORDER BY id DESC LIMIT 100)e",&[]).await.map_err(db_err)?;
@@ -339,10 +421,6 @@ pub async fn local_login(
     h: HeaderMap,
     Json(c): Json<LocalLogin>,
 ) -> Result<impl axum::response::IntoResponse> {
-    use ring::pbkdf2;
-    use ring::rand::{SecureRandom, SystemRandom};
-    use std::num::NonZeroU32;
-
     if c.username != "hwadmin" || c.password.len() > 1024 {
         return Err(Code::UNAUTHORIZED);
     }
@@ -358,6 +436,18 @@ pub async fn local_login(
         {
             return Err(Code::BAD_REQUEST);
         }
+    }
+    local_password(&a, c.password, setup).await?;
+    session(&a, LOCAL_ACCOUNT, Role::Admin, c.second_factor.as_deref()).await
+}
+
+async fn local_password(a: &App, password: String, setup: bool) -> Result<()> {
+    use ring::pbkdf2;
+    use ring::rand::{SecureRandom, SystemRandom};
+    use std::num::NonZeroU32;
+
+    if password.len() > 1024 {
+        return Err(Code::UNAUTHORIZED);
     }
     let permit = HASH_SLOTS
         .try_acquire()
@@ -381,7 +471,7 @@ pub async fn local_login(
     let result: Result<_> = tokio::task::spawn_blocking(move || {
         let algo = pbkdf2::PBKDF2_HMAC_SHA256;
         let iterations = NonZeroU32::new(600_000).unwrap();
-        let password = c.password.as_bytes();
+        let password = password.as_bytes();
         if let Some(expected) = expected {
             pbkdf2::verify(algo, iterations, &salt, password, &expected)
                 .map_err(|_| Code::UNAUTHORIZED)?;
@@ -410,5 +500,5 @@ pub async fn local_login(
             return Err(Code::CONFLICT);
         }
     }
-    session(&a, LOCAL_ACCOUNT, Role::Admin, c.second_factor.as_deref()).await
+    Ok(())
 }

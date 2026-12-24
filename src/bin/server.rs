@@ -780,6 +780,17 @@ async fn main() {
                 .await
                 .expect("Google TOTP session verification");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (40) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("authentication policy change migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../auth-policy-change.sql"))
+                .await
+                .expect("reauthenticated authentication policy changes");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -882,8 +893,11 @@ async fn main() {
         }
     });
     let router = Router::new();
+    #[cfg(not(unix))]
+    let router = router.route("/api/auth-policy", get(identity::authentication_policy));
     #[cfg(unix)]
     let router = router
+        .route("/api/auth-policy", get(identity::authentication_policy).post(identity::change_authentication_policy))
         .route("/api/auth/totp/enroll", post(totp_login::enroll))
         .route("/api/auth/totp/confirm", post(totp_login::confirm))
         .route(
@@ -937,7 +951,6 @@ async fn main() {
         .route("/api/notifications/{id}/read", post(rules::read))
         .route("/api/delivery", get(delivery::summary))
         .route("/api/audit", get(identity::audit))
-        .route("/api/auth-policy", get(identity::authentication_policy))
         .route("/api/logout", post(identity::logout))
         .route_layer(axum::middleware::from_fn_with_state(
             a.clone(),

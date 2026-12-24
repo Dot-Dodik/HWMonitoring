@@ -200,7 +200,6 @@ pub(super) async fn prove(
     let answer = answer
         .filter(|value| !value.is_empty())
         .ok_or(Code::PRECONDITION_REQUIRED)?;
-    let key = a.totp.as_ref().ok_or(Code::SERVICE_UNAVAILABLE)?;
     let row =
         a.db.query_opt(
             "SELECT generation,sealed,last_step FROM totp_factors WHERE provider=$1 AND subject=$2",
@@ -223,6 +222,7 @@ pub(super) async fn prove(
         return Err(Code::TOO_MANY_REQUESTS);
     }
     if answer.len() == 6 {
+        let key = a.totp.as_ref().ok_or(Code::SERVICE_UNAVAILABLE)?;
         let factor = key
             .open(
                 provider,
@@ -257,4 +257,17 @@ pub(super) async fn prove(
         step: None,
         recovery: Some(recovery.to_vec()),
     })
+}
+
+pub(super) async fn require_enrolled(a: &App, provider: &str, subject: &str) -> Result<()> {
+    let key = a.totp.as_ref().ok_or(Code::CONFLICT)?;
+    let row = a.db.query_opt(
+        "SELECT generation,sealed FROM totp_factors WHERE provider=$1 AND subject=$2",
+        &[&provider,&subject],
+    ).await.map_err(db_err)?.ok_or(Code::CONFLICT)?;
+    let generation: Vec<u8> = row.get(0);
+    let sealed: Vec<u8> = row.get(1);
+    let generation = generation.as_slice().try_into().map_err(|_| Code::CONFLICT)?;
+    key.open(provider, subject, generation, &sealed).map_err(|_| Code::CONFLICT)?;
+    Ok(())
 }
