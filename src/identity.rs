@@ -109,6 +109,10 @@ async fn identify(a: &App, h: &HeaderMap) -> Result<User> {
     } else if Some(key) == a.viewer.as_deref() {
         Role::Viewer
     } else {
+        #[cfg(unix)]
+        if key.starts_with("g.") {
+            return google_login::identify(a, key).await;
+        }
         if !key.starts_with("s.") || key.len() != 66 {
             return Err(Code::UNAUTHORIZED);
         }
@@ -163,6 +167,10 @@ async fn session(a: &App, name: &str, role: Role) -> Result<impl axum::response:
 }
 pub async fn logout(State(a): Shared, h: HeaderMap) -> Result<Code> {
     let key = bearer(&h).ok_or(Code::UNAUTHORIZED)?;
+    #[cfg(unix)]
+    if key.starts_with("g.") {
+        return google_login::logout(&a, key).await;
+    }
     a.db.execute(
         "DELETE FROM directory_sessions WHERE digest=sha256(convert_to($1,'UTF8'))",
         &[&key],

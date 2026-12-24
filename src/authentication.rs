@@ -68,11 +68,15 @@ pub struct OidcSecrets {
     pub verifier: Zeroizing<String>,
 }
 
+pub fn new_opaque_secret() -> Result<Zeroizing<String>, ring::error::Unspecified> {
+    Ok(Zeroizing::new(random_url_token(&SystemRandom::new())?))
+}
+
 const OPAQUE_LEN: usize = 43;
 const PLAINTEXT_LEN: usize = OPAQUE_LEN * 2;
 const SEALED_LEN: usize = 12 + PLAINTEXT_LEN + 16;
 
-fn opaque_digest(token: &str) -> Result<[u8; 32], ring::error::Unspecified> {
+pub fn opaque_digest(token: &str) -> Result<[u8; 32], ring::error::Unspecified> {
     if token.len() != OPAQUE_LEN || BASE64URL_NOPAD.decode(token.as_bytes()).is_err() {
         return Err(ring::error::Unspecified);
     }
@@ -91,7 +95,7 @@ impl OidcBinding {
     }
 
     pub fn new_browser_secret() -> Result<Zeroizing<String>, ring::error::Unspecified> {
-        Ok(Zeroizing::new(random_url_token(&SystemRandom::new())?))
+        new_opaque_secret()
     }
 
     fn aad(&self) -> [u8; 64] {

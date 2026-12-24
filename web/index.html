@@ -691,6 +691,8 @@
       </form>
       <p id="localStatus" role="status">Memeriksa akun lokal…</p>
       <div class="err" role="alert" id="localError"></div>
+      <button class="green" type="button" id="googleLogin" hidden>Masuk dengan Google</button>
+      <div class="err" role="alert" id="googleError"></div>
       <details id="tokenLogin">
         <summary>Masuk dengan token</summary>
         <form id="signin">
@@ -2476,6 +2478,31 @@
       }
     }
     localStatus();
+    $("googleLogin").onclick = () => location.assign("/api/auth/google/start");
+    async function googleStatus() {
+      if (location.protocol !== "https:") return;
+      if (location.hash === "#google-login") {
+        history.replaceState(null, "", location.pathname + location.search);
+        try {
+          const login = await api("auth/google/finish", {});
+          if (typeof login.token !== "string" || !login.token.startsWith("g.")) throw Error();
+          if (!token) {
+            token = login.token;
+            await refresh();
+          }
+          return;
+        } catch {
+          token = "";
+          $("googleError").textContent = "Sesi Google gagal dibuat. Coba masuk kembali.";
+        }
+      }
+      try {
+        $("googleLogin").hidden = (await api("auth/google")).enabled !== true;
+      } catch {
+        $("googleLogin").hidden = true;
+      }
+    }
+    googleStatus();
     $("localForm").onsubmit = async e => {
       e.preventDefault();
       if (!trustedLogin || $("localSubmit").disabled) return;

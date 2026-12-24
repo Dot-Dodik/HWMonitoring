@@ -314,3 +314,11 @@ Checkpoint `10ffa17` lulus [Rust push dan uji TLS loopback](https://github.com/D
 ### Handoff browser dan sesi Google
 
 Migrasi 35 menyimpan digest handoff sekali pakai dan sesi Google. Handoff terikat browser, berlaku satu menit, dan dikonsumsi dalam transaksi yang membuat sesi 30 menit. Pencarian sesi memeriksa ulang status akun dan revisi kebijakan. Jalur ini menolak penerbitan dan penggunaan sesi saat TOTP aktif sampai verifikasi faktor kedua terintegrasi. Uji PostgreSQL mencakup penukaran serentak, browser salah, kedaluwarsa dan perubahan kebijakan. Salinan pemulihan laboratorium membersihkan sesi dan handoff setelah pembandingan snapshot. Endpoint Google dan pengaktifan operator masih terbuka. Versi paket tetap 0.3.0.
+
+Checkpoint `031f63d` lulus [uji lab PostgreSQL](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51658604280/job/159682004443), [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51658595216), [registrasi agen asli](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51658595155), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51658604278) dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51658604250).
+
+### Rute browser Google
+
+Rute Google menyiapkan PKCE, memvalidasi callback, lalu menukar handoff melalui POST dengan Origin yang sama dengan callback terkonfigurasi. Browser menerima cookie sementara Secure dan HttpOnly. Token sesi diterima melalui respons JSON dan dipakai di header Authorization seperti sesi lain. Tombol Google muncul hanya pada HTTPS saat konfigurasi tersedia dan kebijakan efektif aktif. Variabel opsionalnya adalah `GOOGLE_OIDC_CLIENT_ID`, `GOOGLE_OIDC_CLIENT_SECRET`, `GOOGLE_OIDC_REDIRECT_URI` dengan jalur `/api/auth/google/callback`, dan `GOOGLE_OIDC_STATE_KEY` berupa 32 byte acak dalam Base64url tanpa padding.
+
+Fixture loopback tidak mengikuti redirect Google. Fixture menguji kebijakan OFF, pembuatan redirect, penolakan Origin lain, cookie duplikat, handoff sekali pakai, izin Viewer, logout dan pencabutan sesi. Pertukaran kode dengan penyedia tiruan dalam alur browser penuh, pengaturan operator, dan 2FA pada semua metode login masih terbuka. Paket tetap 0.3.0.

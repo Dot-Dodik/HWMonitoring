@@ -1,4 +1,6 @@
 """Local-only LDAPS simple bind fixture and role/session/audit integration."""
+import base64
+import hashlib
 import http.client
 import json
 import os
@@ -10,6 +12,7 @@ import subprocess as sp
 import tempfile
 import threading
 import time
+from urllib.parse import parse_qs, urlparse
 
 PASSWORD = secrets.token_hex(16)
 ADMIN = secrets.token_hex(24)
@@ -74,6 +77,70 @@ def test():
     print("PASS local LDAPS bind, role, logout, audit access and redaction")
 
 
+def google_request(method, path, expected, headers=None):
+    conn = http.client.HTTPConnection("127.0.0.1", 18084, timeout=10)
+    try:
+        conn.request(method, "/api/auth/google/" + path, headers=headers or {})
+        res = conn.getresponse()
+        assert res.status == expected, (path, res.status, expected)
+        output = res.read()
+        return res.headers, json.loads(output) if output else None
+    finally:
+        conn.close()
+
+
+def test_google(database):
+    def sql(statement):
+        return sp.check_output(["psql", database, "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", statement],
+                               text=True).strip()
+
+    assert api("auth/google") == {"enabled": False}
+    google_request("GET", "start", 404)
+    sql("""INSERT INTO google_oidc_identities(issuer,subject,role)
+           VALUES ('https://accounts.google.com','loopback-subject','viewer');
+           UPDATE authentication_policy SET google_oidc_enabled=true""")
+    assert api("auth/google") == {"enabled": True}
+    headers, _ = google_request("GET", "start", 303)
+    url = urlparse(headers["Location"])
+    assert url.scheme == "https" and url.hostname == "accounts.google.com"
+    params = parse_qs(url.query)
+    assert params["code_challenge_method"] == ["S256"]
+    assert params["scope"] == ["openid"]
+    assert "client_secret" not in params and "code_verifier" not in params
+    assert headers["Cache-Control"] == "no-store" and headers["Referrer-Policy"] == "no-referrer"
+    browser_cookie = headers["Set-Cookie"]
+    assert all(flag in browser_cookie for flag in ("Secure", "HttpOnly", "SameSite=Lax", "Path=/"))
+    browser_pair = browser_cookie.split(";", 1)[0]
+    browser = browser_pair.split("=", 1)[1]
+    grant = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+    grant_digest = hashlib.sha256(grant.encode()).hexdigest()
+    browser_digest = hashlib.sha256(browser.encode()).hexdigest()
+    assert sql(f"""SELECT stage_google_grant(decode('{grant_digest}','hex'),
+        decode('{browser_digest}','hex'),'https://accounts.google.com','loopback-subject',1)""") == "t"
+    cookies = browser_pair + "; __Host-hwmon-grant=" + grant
+    trusted = {"Cookie": cookies, "Origin": "https://monitor.test"}
+    google_request("POST", "finish", 403, dict(trusted, Origin="https://other.test"))
+    google_request("POST", "finish", 401, dict(trusted, Cookie=cookies + "; " + browser_pair))
+    headers, response = google_request("POST", "finish", 200, trusted)
+    key = response["token"]
+    assert key.startswith("g.")
+    assert len(headers.get_all("Set-Cookie")) == 2
+    assert all("Max-Age=0" in value for value in headers.get_all("Set-Cookie"))
+    google_request("POST", "finish", 401, trusted)
+    assert api("dashboard", key)["actor"] == "google/loopback-subject"
+    api("audit", key, expected=403)
+    logout_token = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+    logout_digest = hashlib.sha256(logout_token.encode()).hexdigest()
+    sql(f"""INSERT INTO google_oidc_sessions(digest,issuer,subject,policy_revision)
+           VALUES(decode('{logout_digest}','hex'),'https://accounts.google.com','loopback-subject',1)""")
+    api("logout", "g." + logout_token, {}, 204)
+    api("dashboard", "g." + logout_token, expected=401)
+    sql("UPDATE authentication_policy SET totp_enabled=true,revision=revision+1")
+    assert api("auth/google") == {"enabled": False}
+    api("dashboard", key, expected=401)
+    print("PASS Google browser start, same-origin handoff, cookie clearing and bearer policy")
+
+
 with tempfile.TemporaryDirectory() as td, socketserver.TCPServer(("127.0.0.1", 0), Bind) as fixture:
     cert, key, data = [Path(td) / name for name in ("cert", "key", "db")]
     sp.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -93,10 +160,14 @@ with tempfile.TemporaryDirectory() as td, socketserver.TCPServer(("127.0.0.1", 0
                    LDAP_ROLES="localtest=operator", LDAP_BASE_DN="dc=lab",
                    ADMIN_TOKEN=ADMIN, AGENT_TOKEN=secrets.token_hex(24),
                    DATABASE_URL="postgresql://postgres@127.0.0.1:55646/postgres",
+                   GOOGLE_OIDC_CLIENT_ID="fixture-client", GOOGLE_OIDC_CLIENT_SECRET="fixture-secret",
+                   GOOGLE_OIDC_REDIRECT_URI="https://monitor.test/api/auth/google/callback",
+                   GOOGLE_OIDC_STATE_KEY=base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("="),
                    BIND_ADDR="127.0.0.1:18084", POLL_ROLE="central")
         with sp.Popen(["target/debug/server"], env=env) as proc:
             try:
                 test()
+                test_google(env["DATABASE_URL"])
             finally:
                 proc.terminate()
     finally:

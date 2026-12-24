@@ -17,6 +17,9 @@ type Code = StatusCode;
 type Result<T> = std::result::Result<T, Code>;
 #[path = "../cmkagent.rs"]
 mod cmkagent;
+#[cfg(unix)]
+#[path = "../google_login.rs"]
+mod google_login;
 #[path = "../ingestion.rs"]
 mod ingestion;
 #[path = "../layouts.rs"]
@@ -34,6 +37,8 @@ struct App {
     #[cfg(unix)]
     enrollment: Option<receiver_lab::EnrollmentSite>,
     directory: Option<identity::Directory>,
+    #[cfg(unix)]
+    google: Option<google_login::GoogleLogin>,
     pull: management::Pull,
     db: Client,
     writers: ingestion::Writers,
@@ -770,6 +775,8 @@ async fn main() {
         },
         views: Default::default(),
         directory: identity::Directory::load(),
+        #[cfg(unix)]
+        google: (role != "worker").then(google_login::GoogleLogin::load).flatten(),
         viewer,
         operator,
         writers: ingestion::Writers::open().await,
@@ -881,7 +888,14 @@ async fn main() {
             a.clone(),
             identity::guard,
         ))
-        .route("/api/login", post(identity::login))
+        .route("/api/login", post(identity::login));
+    #[cfg(unix)]
+    let router = router
+        .route("/api/auth/google", get(google_login::status))
+        .route("/api/auth/google/start", get(google_login::start))
+        .route("/api/auth/google/callback", get(google_login::callback))
+        .route("/api/auth/google/finish", post(google_login::finish));
+    let router = router
         .route(
             "/api/local-admin",
             get(identity::local_status).post(identity::local_login),
