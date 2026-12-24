@@ -437,6 +437,146 @@ pub fn verify_local(
     verify_local_bytes(&root, site, role, &cert, &key, leaf_pin)
 }
 
+/// Public key extracted from a verified CSR, never an agent private key.
+struct AgentPublicKey<'a>(&'a [u8]);
+
+impl rcgen::PublicKeyData for AgentPublicKey<'_> {
+    fn der_bytes(&self) -> &[u8] {
+        self.0
+    }
+
+    fn algorithm(&self) -> &rcgen::SignatureAlgorithm {
+        &rcgen::PKCS_RSA_SHA256
+    }
+}
+
+fn valid_agent_uuid(uuid: &str) -> bool {
+    uuid.len() == 36
+        && uuid.as_bytes()[14] == b'4'
+        && matches!(uuid.as_bytes()[19], b'8' | b'9' | b'a' | b'b')
+        && uuid.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit() || matches!(b, b'a'..=b'f')
+            }
+        })
+}
+
+/// Sign a PKCS#10 request for the UUID already authorized by the caller.
+/// No registration, token consumption, persistence or network calls happen here.
+/// The result is public certificate DER. All CSR extensions are ignored; only
+/// the server's fixed agent profile is issued.
+pub fn issue_agent_csr(
+    ca: &Path,
+    site: &str,
+    ca_pin: Fingerprint,
+    uuid: &str,
+    request: &[u8],
+) -> io::Result<Vec<u8>> {
+    use x509_parser::{
+        certification_request::X509CertificationRequest,
+        extensions::GeneralName,
+        prelude::FromDer,
+        public_key::PublicKey,
+    };
+
+    if !valid_agent_uuid(uuid)
+        || request.len() as u64 > MAX_DER
+        || !request.starts_with(b"-----BEGIN CERTIFICATE REQUEST-----")
+    {
+        return Err(invalid());
+    }
+    let (tail, pem) = x509_parser::pem::parse_x509_pem(request).map_err(|_| invalid())?;
+    if pem.label != "CERTIFICATE REQUEST" || !tail.iter().all(u8::is_ascii_whitespace) {
+        return Err(invalid());
+    }
+    let (rest, csr) = X509CertificationRequest::from_der(&pem.contents).map_err(|_| invalid())?;
+    let info = &csr.certification_request_info;
+    let spki = &info.subject_pki;
+    if !rest.is_empty()
+        || info.subject.iter_attributes().count() != 1
+        || info.subject.iter_common_name().next().and_then(|n| n.as_str().ok()) != Some(uuid)
+        || spki.algorithm.algorithm.to_id_string() != "1.2.840.113549.1.1.1"
+        || csr.signature_algorithm.algorithm.to_id_string() != "1.2.840.113549.1.1.11"
+    {
+        return Err(invalid());
+    }
+    let PublicKey::RSA(rsa) = spki.parsed().map_err(|_| invalid())? else {
+        return Err(invalid());
+    };
+    if rsa.modulus.len() != 513
+        || rsa.modulus[0] != 0
+        || rsa.modulus[1] & 0x80 == 0
+        || rsa.exponent != [1, 0, 1]
+        || csr.verify_signature().is_err()
+    {
+        return Err(invalid());
+    }
+
+    let bundle = Bundle::load(ca, site, ca_pin)?;
+    let (_, root) = parse_x509_certificate(&bundle.cert).map_err(|_| invalid())?;
+    let ca_key = KeyPair::try_from(bundle.key.as_slice()).map_err(|_| invalid())?;
+    let issuer = ca_params(
+        site,
+        root.validity().not_before.to_datetime(),
+        root.validity().not_after.to_datetime(),
+    )?
+    .self_signed(&ca_key)
+    .map_err(|_| invalid())?;
+    let mut params = CertificateParams::new(vec![uuid.to_owned()]).map_err(|_| invalid())?;
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, uuid);
+    params.distinguished_name = dn;
+    let now = OffsetDateTime::now_utc();
+    params.not_before = (now - Duration::minutes(5)).max(issuer.params().not_before);
+    params.not_after = (now + Duration::days(90)).min(issuer.params().not_after);
+    if params.not_after <= now {
+        return Err(invalid());
+    }
+    params.is_ca = IsCa::ExplicitNoCa;
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![
+        rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+        rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+    ];
+    params.use_authority_key_identifier_extension = true;
+    let key = AgentPublicKey(spki.subject_public_key.data.as_ref());
+    let cert = params.signed_by(&key, &issuer, &ca_key).map_err(|_| invalid())?;
+    let (rest, leaf) = parse_x509_certificate(cert.der()).map_err(|_| invalid())?;
+    let constraints = leaf.basic_constraints().map_err(|_| invalid())?.ok_or_else(invalid)?;
+    let usage = leaf.key_usage().map_err(|_| invalid())?.ok_or_else(invalid)?;
+    let eku = leaf.extended_key_usage().map_err(|_| invalid())?.ok_or_else(invalid)?;
+    let san = leaf.subject_alternative_name().map_err(|_| invalid())?.ok_or_else(invalid)?;
+    if !rest.is_empty()
+        || leaf.subject().iter_common_name().next().and_then(|n| n.as_str().ok()) != Some(uuid)
+        || leaf.subject().iter_attributes().count() != 1
+        || !matches!(san.value.general_names.as_slice(), [GeneralName::DNSName(name)] if *name == uuid)
+        || leaf.issuer() != root.subject()
+        || leaf.public_key().subject_public_key.data.as_ref() != key.0
+        || constraints.value.ca
+        || constraints.value.path_len_constraint.is_some()
+        || !usage.value.digital_signature()
+        || usage.value.key_cert_sign()
+        || usage.value.crl_sign()
+        || !eku.value.server_auth
+        || !eku.value.client_auth
+        || eku.value.any
+        || eku.value.code_signing
+        || eku.value.email_protection
+        || eku.value.time_stamping
+        || eku.value.ocsp_signing
+        || !eku.value.other.is_empty()
+        || !leaf.validity().is_valid()
+        || leaf.validity().not_before.timestamp() < root.validity().not_before.timestamp()
+        || leaf.validity().not_after.timestamp() > root.validity().not_after.timestamp()
+        || leaf.verify_signature(Some(root.public_key())).is_err()
+    {
+        return Err(invalid());
+    }
+    Ok(cert.der().to_vec())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,6 +597,45 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).expect("remove synthetic CA lab");
         }
+    }
+
+    #[test]
+    fn agent_csr_proof_uuid_role_and_site_pin() {
+        let lab = Lab::new();
+        let ca = lab.0.join("a");
+        let other = lab.0.join("b");
+        let pin = provision(&ca, "site-a").unwrap();
+        let other_pin = provision(&other, "site-b").unwrap();
+        let uuid = "12345678-1234-4234-8234-123456789abc";
+        let good = include_bytes!("../tests/fixtures/agent-csr-good.pem");
+        let extra = include_bytes!("../tests/fixtures/agent-csr-extra.pem");
+        let small = include_bytes!("../tests/fixtures/agent-csr-small.pem");
+        let mut damaged = good.to_vec();
+        // Change one base64 character in the signature, not the subject.
+        let i = damaged.len() - 50;
+        damaged[i] = if damaged[i] == b'A' { b'B' } else { b'A' };
+        let concatenated = [good.as_slice(), good.as_slice()].concat();
+        assert!(issue_agent_csr(&ca, "site-a", pin, uuid, &damaged).is_err());
+        assert!(issue_agent_csr(&ca, "site-a", pin, uuid, &concatenated).is_err());
+        assert!(issue_agent_csr(&ca, "site-a", pin, uuid, small).is_err());
+        assert!(issue_agent_csr(&ca, "site-a", pin, "12345678-1234-4234-8234-123456789abd", good).is_err());
+        assert!(issue_agent_csr(&ca, "site-a", other_pin, uuid, good).is_err());
+        assert!(issue_agent_csr(&ca, "site-b", pin, uuid, good).is_err());
+        let public = issue_agent_csr(&ca, "site-a", pin, uuid, good).unwrap();
+        // A signed extension request for CA:TRUE and an attacker SAN must
+        // not be copied. The fixed certificate profile is verified internally.
+        let restricted = issue_agent_csr(&ca, "site-a", pin, uuid, extra).unwrap();
+        let (_, leaf) = parse_x509_certificate(&public).unwrap();
+        let (_, restricted_leaf) = parse_x509_certificate(&restricted).unwrap();
+        assert_eq!(
+            leaf.public_key().subject_public_key.data,
+            restricted_leaf.public_key().subject_public_key.data
+        );
+        assert!(!restricted_leaf.basic_constraints().unwrap().unwrap().value.ca);
+        let other_root = fs::read(other.join(CERT)).unwrap();
+        let (_, other_root) = parse_x509_certificate(&other_root).unwrap();
+        assert!(leaf.verify_signature(Some(other_root.public_key())).is_err());
+        assert_eq!(fs::read_dir(&lab.0).unwrap().count(), 2);
     }
 
     #[test]
