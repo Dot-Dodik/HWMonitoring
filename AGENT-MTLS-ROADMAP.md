@@ -45,3 +45,29 @@ Implementasi B memerlukan pemilihan pustaka PKI Rust yang terawat dan kompatibel
 Target usulan 0.3.2: Google OIDC dan 2FA TOTP native Rust, dua sakelar independen default OFF. Admin mengatur kebijakan setelah autentikasi ulang, audit tanpa rahasia, status tersimpan di DB, sesi terdampak dicabut saat kebijakan berubah. Google memakai authorization code, PKCE, state, nonce, validasi issuer/audience/signature/expiry, identitas issuer+sub dan daftar izin; tidak ada Admin otomatis atau tautan berdasarkan email saja. 2FA harus mencakup jalur login interaktif lokal, LDAP dan Google; kode pemulihan di-hash dan dikonsumsi atomik, rahasia TOTP dienkripsi dengan kunci terpisah. Lindungi jalur token agar tidak menjadi bypass. Login lokal hwadmin dan pemulihan tetap tersedia. Uji empat kombinasi ON/OFF dengan penyedia OIDC tiruan, tanpa Google sungguhan.
 
 Gerbang periode 24 jam/10.000 host, pemulihan VM Ubuntu/OMV dan kesetaraan fungsional Ultimate masih terbuka. UI mengikuti kebutuhan workflow dengan desain HWMonitoring yang berbeda. Semua uji di lab terisolasi, bukan Checkmk Raw 8081, agen atau OMV produksi. Tidak ada merge, rilis atau deployment dalam tahap ini.
+
+## Bukti tahap A · checkpoint 24 Desember 2026
+
+- HWMonitoring commit `8629db1`: [Rust and Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51501535626), [push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51501521537), [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51501535588) dan [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51501535580) lulus.
+- Agen sumber commit `7184ff2`: [CI Linux](https://github.com/Dot-Dodik/cmkagent-rust/actions/runs/51264726588/job/158478181530) mencatat unit test TLS dan build x86_64 lulus. Workflow melewati upload ke Actions artifact; staging pre-release sementara dibersihkan. Bukti ini belum menguji interoperabilitas binary dengan HWMonitoring.
+- `tests/test-cmkagent-binary.py` adalah probe opt-in untuk binary agen asli yang sudah tersedia secara lokal. Self-test menguji frame sintetis valid, versi framing salah, nama host salah, truncation, trailing data dan batas dekompresi. Probe menolak mulai di luar container non-root, rootfs read-only dan antarmuka loopback saja. Full probe belum dieksekusi karena binary terverifikasi tidak tersedia di workspace/Actions artifact.
+
+### Jalankan full probe pada lab kosong
+
+Siapkan image lab lokal berisi Python 3.12 dan OpenSSL serta binary Linux x86_64 yang dibangun dari commit sumber terkunci. Gunakan SHA-256 yang dicatat terpisah dari build tepercaya atau manifest terverifikasi, bukan checksum yang baru dihitung untuk file yang asalnya tidak diketahui. Jangan memakai binary dari agen terpasang atau tag mutable tanpa bukti SHA sumber.
+
+```sh
+# Di checkout HWMonitoring yang bersih pada mesin lab, bukan produksi.
+# LAB_IMAGE = image lokal tepercaya dengan Python+OpenSSL, dipin digest.
+# AGENT_BIN = path absolut binary executable yang dapat dibaca UID 65534.
+# AGENT_SHA256 = digest yang dicatat dari build sumber 7184ff2.
+: "${LAB_IMAGE:?}" "${AGENT_BIN:?}" "${AGENT_SHA256:?}"
+docker run --rm --pull never --network none --read-only \
+  --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \
+  --pids-limit 64 --memory 256m --cpus 1 \
+  --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 \
+  -v "$PWD/tests:/tests:ro" -v "$AGENT_BIN:/input/cmkagent:ro" \
+  --entrypoint python3 "$LAB_IMAGE" /tests/test-cmkagent-binary.py /input/cmkagent "$AGENT_SHA256"
+```
+
+Probe membuat CA dan registry sintetis di /tmp, menonaktifkan import legacy, renewal, ping, push, update dan bagian hardware. Tetap wajib gunakan container disposable tanpa perangkat host atau mount selain yang ditunjukkan, karena agen desktop memiliki worker cleanup legacy saat startup. Probe memeriksa transfer positif, UUID SNI yang salah, sertifikat klien hilang, CA klien asing, CN UUID klien dan pull positif setelah penolakan. Probe tidak melakukan registrasi/renewal jaringan atau menguji receiver Rust. Simpan keluarannya dan hash binary bersama bukti commit. Jangan menandai tahap A penuh atau mengaktifkan tahap B sebelum uji sumber aktual ini lulus.
