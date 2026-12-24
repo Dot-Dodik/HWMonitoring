@@ -637,13 +637,7 @@ async fn register_pinned_binary(
 
     tokio::time::timeout(Duration::from_secs(30), async {
         let mut child = tokio::process::Command::new("/input/cmkagent")
-            .args([
-                "register",
-                "--server",
-                &addr.to_string(),
-                "--site",
-                site,
-            ])
+            .args(["register", "--server", &addr.to_string(), "--site", site])
             .args(["--hostname", "lab-node", "--config"])
             .arg(cfg)
             .current_dir(agent_dir)
@@ -966,14 +960,8 @@ async fn build_isolation_site(lab: &Lab, site: &str, agent: SocketAddr) -> SiteP
     let leaf = lab.dir.join(format!("{site}-receiver"));
     let poller = lab.dir.join(format!("{site}-poller"));
     let ca_pin = provision(&ca, site).unwrap();
-    let receiver_pin = issue_local(
-        &ca,
-        &leaf,
-        site,
-        ca_pin,
-        LocalRole::Receiver("127.0.0.1"),
-    )
-    .unwrap();
+    let receiver_pin =
+        issue_local(&ca, &leaf, site, ca_pin, LocalRole::Receiver("127.0.0.1")).unwrap();
     let poller_pin = issue_local(&ca, &poller, site, ca_pin, LocalRole::Poller).unwrap();
     let reserve = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let receiver = reserve.local_addr().unwrap();
@@ -989,8 +977,14 @@ async fn build_isolation_site(lab: &Lab, site: &str, agent: SocketAddr) -> SiteP
     });
     let target = format!("{site}/lab-node=cmkagent-mtls:{agent}");
     drop(reserve);
-    let (server, api) =
-        candidate_server(&lab.dir, &target, &pull_config, Some(&receiver_config), false).await;
+    let (server, api) = candidate_server(
+        &lab.dir,
+        &target,
+        &pull_config,
+        Some(&receiver_config),
+        false,
+    )
+    .await;
     let host = json!({
         "site":site, "host":"lab-node", "mode":"pull", "status":"enabled", "alias":"Isolation lab"
     })
@@ -1056,13 +1050,33 @@ async fn m_tls_site_revocation_isolated_in_networkless_lab() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    register_pinned_binary(&directory, &cfg, a.receiver, "site-a", a.receiver_pin, &token_a).await;
-    register_pinned_binary(&directory, &cfg, b.receiver, "site-b", b.receiver_pin, &token_b).await;
+    register_pinned_binary(
+        &directory,
+        &cfg,
+        a.receiver,
+        "site-a",
+        a.receiver_pin,
+        &token_a,
+    )
+    .await;
+    register_pinned_binary(
+        &directory,
+        &cfg,
+        b.receiver,
+        "site-b",
+        b.receiver_pin,
+        &token_b,
+    )
+    .await;
     let registry: serde_json::Value =
         serde_json::from_slice(&fs::read(directory.join("registered_connections.json")).unwrap())
             .unwrap();
-    let uuid_a = registry["pull"]["127.0.0.1/site-a"]["uuid"].as_str().unwrap();
-    let uuid_b = registry["pull"]["127.0.0.1/site-b"]["uuid"].as_str().unwrap();
+    let uuid_a = registry["pull"]["127.0.0.1/site-a"]["uuid"]
+        .as_str()
+        .unwrap();
+    let uuid_b = registry["pull"]["127.0.0.1/site-b"]["uuid"]
+        .as_str()
+        .unwrap();
     assert_ne!(uuid_a, uuid_b);
 
     drop(reserve);
