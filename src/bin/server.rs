@@ -15,6 +15,9 @@ use std::{sync::Arc, time::Duration};
 use tokio_postgres::{Client, NoTls};
 type Code = StatusCode;
 type Result<T> = std::result::Result<T, Code>;
+#[cfg(unix)]
+#[path = "../receiver_lab.rs"]
+mod receiver_lab;
 #[path = "../cmkagent.rs"]
 mod cmkagent;
 #[path = "../ingestion.rs"]
@@ -535,6 +538,13 @@ async fn main() {
         assert!(admin != agent, "separate keys required");
         (admin, agent)
     };
+    #[cfg(unix)]
+    let receiver = receiver_lab::LabConfig::load(&role);
+    #[cfg(not(unix))]
+    assert!(
+        std::env::var_os("HWMON_AGENT_RECEIVER_LAB").is_none(),
+        "agent receiver lab requires Unix"
+    );
     let mut db = ingestion::connect().await;
     if role != "worker" {
         // Never repeat DDL while another replica is preparing queries.
@@ -793,5 +803,13 @@ async fn main() {
     let addr = std::env::var("BIND_ADDR").unwrap_or("127.0.0.1:8080".into());
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
     println!("RustMon listening on {addr}");
+    #[cfg(unix)]
+    if let Some(receiver) = receiver {
+        tokio::select! {
+            result = receiver.run() => result.expect("agent receiver lab failed"),
+            result = axum::serve(listener, router) => result.expect("API server failed"),
+        }
+        return;
+    }
     axum::serve(listener, router).await.unwrap();
 }

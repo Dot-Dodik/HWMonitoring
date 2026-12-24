@@ -31,7 +31,7 @@ Jalankan `python3 tests/test-cmkagent-wire.py` untuk fixture sintetis. Fixture m
 |---|---|---|
 | A | Audit sumber terkunci, fixture wire dan identitas; verifikasi terhadap agen asli di lab tanpa koneksi luar | Lulus audit wire dan binary asli; isolasi antarsite tetap terbuka di H |
 | B | CA independen; kunci privat di penyimpanan terbatas, rotasi dan restore teruji. Jangan salin CA Caddy atau Checkmk. | Lulus offline; aktivasi rotasi/restore operasional di E |
-| C | Receiver HTTPS port 8001 dapat dikonfigurasi; token sekali pakai yang terikat site/host, TTL, validasi CSR dan transaksi konflik | Parsial: registri dan handler teruji; HTTPS loopback menunggu CI |
+| C | Receiver HTTPS port 8001 dapat dikonfigurasi; token sekali pakai yang terikat site/host, TTL, validasi CSR dan transaksi konflik | Parsial: registrasi binary asli lulus, konfigurasi server lab menunggu CI |
 | D | Pull mTLS 6556 dengan SNI UUID, verifikasi rantai dan identitas kedua sisi, batas waktu menyeluruh dan batas ukuran dekompresi; gagal tertutup pada sertifikat palsu, kedaluwarsa, frame rusak | Terbuka |
 | E | Renewal, revocation dan pemulihan; audit aman tanpa rahasia | Terbuka |
 | F | Manajemen agen melalui API dan UI sesuai RBAC; operator hanya melihat status, Admin mengubah identitas | Terbuka |
@@ -156,3 +156,9 @@ Checkpoint `41b9051`: [Rust push](https://github.com/Dot-Dodik/HWMonitoring/acti
 ### Tahap C: registrasi binary cmkagent-rust
 
 Workflow kandidat `cmkagent-registration.yml` menyiapkan binary agen asli yang sudah dipin pada tahap A, native Rust integration test dan runtime Ubuntu+PostgreSQL sebelum eksekusi. Container network-none, non-root, read-only, hanya /tmp sekali pakai dan mount input read-only; test kembali memeriksa rootfs, antarmuka lo saja dan checksum agen. PostgreSQL hanya Unix socket privat. Subprocess agen memakai perintah register, site dan port loopback eksplisit; token melalui environment sementara, tidak lewat argumen dan log. Test tidak memakai --trust-cert: hanya mengonfirmasi prompt jika fingerprint receiver yang dicetak agen cocok dengan pin independen. Setelah registrasi periksa UUID, receiver_port, CA, DER terdaftar dan token telah dihapus, tanpa menampilkan registry/kunci. CI sintetik standar melewati test binary khusus ini karena runner tersebut bukan container network-none. Hasil workflow baru belum tersedia. Jangan aktifkan endpoint nyata, tahap C masih parsial.
+
+Checkpoint `1bf78b0`: [registrasi binary asli](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51559086006/job/159349547646) lulus 1/1 dalam 2,39 detik. Fingerprint receiver diperiksa sebelum agen mengirim token. Bukti meliputi UUID, CA dan DER yang cocok di registry agen dan PostgreSQL serta konsumsi token. CI: [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51559085779), [Rust PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51559092304), [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51559092262) dan [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51559092510).
+
+### Tahap C: konfigurasi receiver di proses server lab
+
+Server Unix dapat mengaktifkan receiver hanya jika variabel `HWMON_AGENT_RECEIVER_LAB` diisi JSON. Field wajib `site`, `ca` dan `leaf` (path absolut generasi PKI), serta `ca_pin` dan `leaf_pin` (SHA-256 hex lowercase). Field `bind` opsional, default `127.0.0.1:8001`, hanya menerima alamat loopback. SAN sertifikat receiver harus cocok dengan IP bind. Server menolak konfigurasi yang salah, dan poller standalone tidak menerima pengaturan ini. Koneksi database receiver terpisah dan memakai statement timeout 4 detik. Gunakan hanya di lab terisolasi. Otorisasi Admin, audit dan pengujian melalui entry point server masih menjadi pekerjaan tahap C.
