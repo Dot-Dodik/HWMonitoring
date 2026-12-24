@@ -475,9 +475,7 @@ pub fn issue_agent_csr(
     request: &[u8],
 ) -> io::Result<Vec<u8>> {
     use x509_parser::{
-        certification_request::X509CertificationRequest,
-        extensions::GeneralName,
-        prelude::FromDer,
+        certification_request::X509CertificationRequest, extensions::GeneralName, prelude::FromDer,
         public_key::PublicKey,
     };
 
@@ -496,7 +494,12 @@ pub fn issue_agent_csr(
     let spki = &info.subject_pki;
     if !rest.is_empty()
         || info.subject.iter_attributes().count() != 1
-        || info.subject.iter_common_name().next().and_then(|n| n.as_str().ok()) != Some(uuid)
+        || info
+            .subject
+            .iter_common_name()
+            .next()
+            .and_then(|n| n.as_str().ok())
+            != Some(uuid)
         || spki.algorithm.algorithm.to_id_string() != "1.2.840.113549.1.1.1"
         || csr.signature_algorithm.algorithm.to_id_string() != "1.2.840.113549.1.1.11"
     {
@@ -542,14 +545,33 @@ pub fn issue_agent_csr(
     ];
     params.use_authority_key_identifier_extension = true;
     let key = AgentPublicKey(spki.subject_public_key.data.as_ref());
-    let cert = params.signed_by(&key, &issuer, &ca_key).map_err(|_| invalid())?;
+    let cert = params
+        .signed_by(&key, &issuer, &ca_key)
+        .map_err(|_| invalid())?;
     let (rest, leaf) = parse_x509_certificate(cert.der()).map_err(|_| invalid())?;
-    let constraints = leaf.basic_constraints().map_err(|_| invalid())?.ok_or_else(invalid)?;
-    let usage = leaf.key_usage().map_err(|_| invalid())?.ok_or_else(invalid)?;
-    let eku = leaf.extended_key_usage().map_err(|_| invalid())?.ok_or_else(invalid)?;
-    let san = leaf.subject_alternative_name().map_err(|_| invalid())?.ok_or_else(invalid)?;
+    let constraints = leaf
+        .basic_constraints()
+        .map_err(|_| invalid())?
+        .ok_or_else(invalid)?;
+    let usage = leaf
+        .key_usage()
+        .map_err(|_| invalid())?
+        .ok_or_else(invalid)?;
+    let eku = leaf
+        .extended_key_usage()
+        .map_err(|_| invalid())?
+        .ok_or_else(invalid)?;
+    let san = leaf
+        .subject_alternative_name()
+        .map_err(|_| invalid())?
+        .ok_or_else(invalid)?;
     if !rest.is_empty()
-        || leaf.subject().iter_common_name().next().and_then(|n| n.as_str().ok()) != Some(uuid)
+        || leaf
+            .subject()
+            .iter_common_name()
+            .next()
+            .and_then(|n| n.as_str().ok())
+            != Some(uuid)
         || leaf.subject().iter_attributes().count() != 1
         || !matches!(san.value.general_names.as_slice(), [GeneralName::DNSName(name)] if *name == uuid)
         || leaf.issuer() != root.subject()
@@ -618,7 +640,14 @@ mod tests {
         assert!(issue_agent_csr(&ca, "site-a", pin, uuid, &damaged).is_err());
         assert!(issue_agent_csr(&ca, "site-a", pin, uuid, &concatenated).is_err());
         assert!(issue_agent_csr(&ca, "site-a", pin, uuid, small).is_err());
-        assert!(issue_agent_csr(&ca, "site-a", pin, "12345678-1234-4234-8234-123456789abd", good).is_err());
+        assert!(issue_agent_csr(
+            &ca,
+            "site-a",
+            pin,
+            "12345678-1234-4234-8234-123456789abd",
+            good
+        )
+        .is_err());
         assert!(issue_agent_csr(&ca, "site-a", other_pin, uuid, good).is_err());
         assert!(issue_agent_csr(&ca, "site-b", pin, uuid, good).is_err());
         let public = issue_agent_csr(&ca, "site-a", pin, uuid, good).unwrap();
@@ -631,10 +660,19 @@ mod tests {
             leaf.public_key().subject_public_key.data,
             restricted_leaf.public_key().subject_public_key.data
         );
-        assert!(!restricted_leaf.basic_constraints().unwrap().unwrap().value.ca);
+        assert!(
+            !restricted_leaf
+                .basic_constraints()
+                .unwrap()
+                .unwrap()
+                .value
+                .ca
+        );
         let other_root = fs::read(other.join(CERT)).unwrap();
         let (_, other_root) = parse_x509_certificate(&other_root).unwrap();
-        assert!(leaf.verify_signature(Some(other_root.public_key())).is_err());
+        assert!(leaf
+            .verify_signature(Some(other_root.public_key()))
+            .is_err());
         assert_eq!(fs::read_dir(&lab.0).unwrap().count(), 2);
     }
 
