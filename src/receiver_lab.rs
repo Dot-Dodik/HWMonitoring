@@ -1,3 +1,9 @@
+use super::{db_err, Code, Role, Shared, User};
+use axum::{
+    extract::{Path, State},
+    response::IntoResponse,
+    Extension, Json,
+};
 use rustmon::{
     agent_pki::Fingerprint,
     agent_receiver::{AgentReceiver, ReceiverConfig},
@@ -32,7 +38,66 @@ fn pin(value: &str) -> Option<Fingerprint> {
         .ok()
 }
 
+pub(super) struct EnrollmentSite {
+    site: String,
+    pin: Fingerprint,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EnrollmentRequest {
+    revision: i64,
+    ttl_seconds: i32,
+}
+
+pub(super) async fn issue_enrollment(
+    State(app): Shared,
+    Extension(user): Extension<User>,
+    Path(id): Path<i64>,
+    Json(input): Json<EnrollmentRequest>,
+) -> super::Result<impl IntoResponse> {
+    user.require(Role::Admin)?;
+    let site = app.enrollment.as_ref().ok_or(Code::NOT_FOUND)?;
+    if id <= 0 || input.revision <= 0 || !(1..=900).contains(&input.ttl_seconds) {
+        return Err(Code::BAD_REQUEST);
+    }
+
+    // Lock the exact host row before invoking the shared staging transaction.
+    let token = app
+        .db
+        .query_opt(
+            "WITH target AS MATERIALIZED (
+                SELECT site, host, revision FROM monitored_hosts
+                WHERE id=$1 AND revision=$2 AND site=$3 FOR UPDATE
+             )
+             SELECT stage_agent_enrollment(site,host,revision,$4,$5) FROM target",
+            &[
+                &id,
+                &input.revision,
+                &site.site,
+                &site.pin.as_slice(),
+                &input.ttl_seconds,
+            ],
+        )
+        .await
+        .map_err(db_err)?
+        .and_then(|row| row.get::<_, Option<String>>(0))
+        .ok_or(Code::CONFLICT)?;
+
+    Ok((
+        [("cache-control", "no-store")],
+        Json(serde_json::json!({"token": token, "ttl_seconds": input.ttl_seconds})),
+    ))
+}
+
 impl LabConfig {
+    pub(super) fn enrollment_site(&self) -> EnrollmentSite {
+        EnrollmentSite {
+            site: self.site.clone(),
+            pin: pin(&self.ca_pin).expect("validated CA pin"),
+        }
+    }
+
     fn parse(value: &str) -> Option<Self> {
         if value.len() > 4096 {
             return None;

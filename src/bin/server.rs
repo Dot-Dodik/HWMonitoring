@@ -31,6 +31,8 @@ mod rules;
 #[path = "../snmp.rs"]
 mod snmp;
 struct App {
+    #[cfg(unix)]
+    enrollment: Option<receiver_lab::EnrollmentSite>,
     directory: Option<identity::Directory>,
     pull: management::Pull,
     db: Client,
@@ -679,6 +681,10 @@ async fn main() {
         .expect("MAX_PENDING_PUSH must be numeric");
     assert!((1..=1024).contains(&limit), "invalid MAX_PENDING_PUSH");
     let a = Arc::new(App {
+        #[cfg(unix)]
+        enrollment: receiver
+            .as_ref()
+            .map(receiver_lab::LabConfig::enrollment_site),
         push_slots: Arc::new(tokio::sync::Semaphore::new(limit)),
         search: if role == "worker" {
             None
@@ -738,7 +744,13 @@ async fn main() {
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
     });
-    let router = Router::new()
+    let router = Router::new();
+    #[cfg(unix)]
+    let router = router.route(
+        "/api/hosts/{id}/agent-enrollment",
+        post(receiver_lab::issue_enrollment),
+    );
+    let router = router
         .route("/api/hosts", get(management::list).post(management::save))
         .route("/api/folder-preview", post(folder_preview))
         .route("/api/host-changes", post(management::apply_group))

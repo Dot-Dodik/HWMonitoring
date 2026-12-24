@@ -605,3 +605,148 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
     drop(db);
     db_task.await.unwrap().unwrap();
 }
+
+async fn admin_api(
+    addr: SocketAddr,
+    path: &str,
+    bearer: &str,
+    body: Option<&str>,
+) -> (StatusCode, serde_json::Value, bool) {
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
+    let task = tokio::spawn(connection);
+    let mut request = Request::builder()
+        .method(if body.is_some() { "POST" } else { "GET" })
+        .uri(path)
+        .header("Host", addr.to_string())
+        .header("Connection", "close")
+        .header("Content-Type", "application/json");
+    if !bearer.is_empty() {
+        request = request.header("Authorization", format!("Bearer {bearer}"));
+    }
+    let response = sender
+        .send_request(
+            request
+                .body(Full::new(Bytes::copy_from_slice(
+                    body.unwrap_or_default().as_bytes(),
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let no_store = response
+        .headers()
+        .get("cache-control")
+        .is_some_and(|h| h == "no-store");
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    drop(sender);
+    task.await.unwrap().unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or_default(),
+        no_store,
+    )
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL and loopback"]
+async fn server_issues_enrollment_only_to_admin_and_audits_without_token() {
+    use std::{process::Stdio, time::Duration};
+
+    const ADMIN: &str = "synthetic_admin_0000000000000000";
+    const VIEWER: &str = "synthetic_viewer_000000000000000";
+    const AGENT: &str = "synthetic_agent_0000000000000000";
+    let lab = Lab::new();
+    let (db, db_task) = lab.connect().await;
+    let ca = lab.dir.join("ca");
+    let leaf = lab.dir.join("leaf");
+    let ca_pin = provision(&ca, "site-a").unwrap();
+    let leaf_pin = issue_local(
+        &ca,
+        &leaf,
+        "site-a",
+        ca_pin,
+        LocalRole::Receiver("127.0.0.1"),
+    )
+    .unwrap();
+    let reserve = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = reserve.local_addr().unwrap();
+    let config = json!({
+        "bind": "127.0.0.1:0", "site": "site-a", "ca": ca, "leaf": leaf,
+        "ca_pin": data_encoding::HEXLOWER.encode(&ca_pin),
+        "leaf_pin": data_encoding::HEXLOWER.encode(&leaf_pin)
+    });
+    drop(reserve);
+    let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_server"))
+        .env_clear()
+        .env("POLL_ROLE", "central")
+        .env("BIND_ADDR", addr.to_string())
+        .env("ADMIN_TOKEN", ADMIN)
+        .env("VIEWER_TOKEN", VIEWER)
+        .env("AGENT_TOKEN", AGENT)
+        .env("HWMON_AGENT_RECEIVER_LAB", config.to_string())
+        .env(
+            "DATABASE_URL",
+            format!("host={} user=postgres dbname=postgres", lab.dir.display()),
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut output = tokio::io::BufReader::new(server.stdout.take().unwrap());
+    tokio::time::timeout(Duration::from_secs(15), async {
+        use tokio::io::AsyncBufReadExt;
+        let mut line = String::new();
+        loop {
+            assert!(output.read_line(&mut line).await.unwrap() > 0);
+            if line.starts_with("Agent receiver lab listening on ") {
+                break;
+            }
+            line.clear();
+        }
+    })
+    .await
+    .expect("lab server did not start receiver");
+    let id: i64 = db
+        .query_one(
+            "INSERT INTO monitored_hosts(site,host,mode)
+             VALUES ('site-a','lab-node','pull') RETURNING id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let path = format!("/api/hosts/{id}/agent-enrollment");
+    let inputs = Some(r#"{"revision":1,"ttl_seconds":60}"#);
+    assert_eq!(
+        admin_api(addr, &path, "", inputs).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        admin_api(addr, &path, VIEWER, inputs).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, issued, no_store) = admin_api(addr, &path, ADMIN, inputs).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(no_store);
+    let token = issued["token"].as_str().unwrap();
+    let row = db
+        .query_one(
+            "SELECT token_digest FROM agent_enrollments WHERE host_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    assert!(row.get::<_, Vec<u8>>(0) == digest(&SHA256, token.as_bytes()).as_ref());
+    let (status, audit, _) = admin_api(addr, "/api/audit", ADMIN, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!audit.to_string().contains(token), "audit contained credential");
+    assert!(audit.as_array().unwrap().iter().any(|entry| {
+        entry["role"] == "admin" && entry["action"] == path && entry["status"] == 200
+    }));
+    server.kill().await.unwrap();
+    drop(db);
+    db_task.await.unwrap().unwrap();
+}
