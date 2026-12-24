@@ -1,8 +1,22 @@
 //! Bounded decoder for the zlib frame returned by a registered pull agent.
+use crate::agent_pki::{self, Fingerprint, LocalRole};
 use miniz_oxide::{
     inflate::stream::{inflate, InflateState},
     DataFormat, MZFlush, MZStatus,
 };
+
+use ring::digest::{digest, SHA256};
+use rustls::{
+    client::{
+        danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+        WebPkiServerVerifier,
+    },
+    pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime},
+    ClientConfig, DigitallySignedStruct, Error, RootCertStore, SignatureScheme,
+};
+use std::{io, net::SocketAddr, path::Path, sync::Arc, time::Duration};
+use tokio::{io::AsyncReadExt, net::TcpStream, time::timeout};
+use tokio_rustls::TlsConnector;
 
 pub const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
@@ -39,6 +53,149 @@ pub fn decode_frame(frame: &[u8]) -> Result<String, FrameError> {
         return Err(FrameError::Text);
     }
     Ok(text)
+}
+
+pub struct PullConfig<'a> {
+    pub site: &'a str,
+    pub ca: &'a Path,
+    pub ca_pin: Fingerprint,
+    pub poller: &'a Path,
+    pub poller_pin: Fingerprint,
+    pub uuid: &'a str,
+    pub agent_pin: Fingerprint,
+}
+
+#[derive(Debug)]
+struct PinnedVerifier {
+    delegate: Arc<WebPkiServerVerifier>,
+    pin: Fingerprint,
+}
+
+impl ServerCertVerifier for PinnedVerifier {
+    fn verify_server_cert(
+        &self,
+        certificate: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        name: &ServerName<'_>,
+        ocsp: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, Error> {
+        if digest(&SHA256, certificate.as_ref()).as_ref() != self.pin.as_slice() {
+            return Err(Error::InvalidCertificate(
+                rustls::CertificateError::ApplicationVerificationFailure,
+            ));
+        }
+        self.delegate
+            .verify_server_cert(certificate, intermediates, name, ocsp, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        self.delegate
+            .verify_tls12_signature(message, certificate, signature)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        self.delegate
+            .verify_tls13_signature(message, certificate, signature)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.delegate.supported_verify_schemes()
+    }
+}
+
+pub struct AgentPull {
+    connector: TlsConnector,
+    name: ServerName<'static>,
+}
+
+fn invalid_identity() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid pull TLS identity")
+}
+
+impl AgentPull {
+    pub fn new(config: PullConfig<'_>) -> io::Result<Self> {
+        if !agent_pki::valid_agent_uuid(config.uuid) {
+            return Err(invalid_identity());
+        }
+        let name = ServerName::try_from(config.uuid.to_owned()).map_err(|_| invalid_identity())?;
+        let root = agent_pki::public_root(config.ca, config.site, config.ca_pin)?;
+        let poller = agent_pki::load_local_identity(
+            config.ca,
+            config.poller,
+            config.site,
+            config.ca_pin,
+            LocalRole::Poller,
+            config.poller_pin,
+        )?;
+        let mut roots = RootCertStore::empty();
+        roots.add(root.into()).map_err(|_| invalid_identity())?;
+        // Match the receiver's existing classical TLS provider.
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let delegate = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+            .build()
+            .map_err(|_| invalid_identity())?;
+        let tls = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|_| invalid_identity())?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinnedVerifier {
+                delegate,
+                pin: config.agent_pin,
+            }))
+            .with_client_auth_cert(
+                vec![poller.cert.into()],
+                PrivatePkcs8KeyDer::from(poller.key.to_vec()).into(),
+            )
+            .map_err(|_| invalid_identity())?;
+        Ok(Self {
+            connector: TlsConnector::from(Arc::new(tls)),
+            name,
+        })
+    }
+
+    /// The first transport checkpoint accepts only a disposable local agent.
+    pub async fn fetch(&self, address: SocketAddr) -> io::Result<String> {
+        if !address.ip().is_loopback() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "agent pull lab requires loopback",
+            ));
+        }
+        let frame = timeout(Duration::from_secs(8), async {
+            let mut socket = TcpStream::connect(address).await?;
+            let mut preamble = [0; 2];
+            socket.read_exact(&mut preamble).await?;
+            if &preamble != b"16" {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid agent TLS preamble",
+                ));
+            }
+            let stream = self.connector.connect(self.name.clone(), socket).await?;
+            let mut bytes = Vec::new();
+            stream
+                .take(MAX_FRAME_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .await?;
+            Ok::<_, io::Error>(bytes)
+        })
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "agent pull deadline exceeded"))??;
+        decode_frame(&frame)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid agent frame"))
+    }
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ use ring::{
 use rustls::{pki_types::ServerName, ClientConfig, RootCertStore};
 use rustmon::{
     agent_pki::{issue_local, provision, Fingerprint, LocalRole},
+    agent_pull::{AgentPull, PullConfig},
     agent_receiver::{AgentReceiver, ReceiverConfig},
     agent_registration::{EnrollmentAuthority, RegisterError},
 };
@@ -481,7 +482,7 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
     let receiver = AgentReceiver::new(
         ReceiverConfig {
             site: "site-a".into(),
-            ca,
+            ca: ca.clone(),
             ca_pin,
             leaf,
             leaf_pin,
@@ -600,10 +601,79 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
         .unwrap()
         .get(0);
     assert_eq!(count, 0);
+    let agent_pin = digest(&SHA256, &cert.contents).as_ref().try_into().unwrap();
+    verify_binary_pull(&agent_dir, &cfg, &ca, ca_pin, uuid, agent_pin).await;
     stop.send(()).unwrap();
     receiver_task.await.unwrap().unwrap();
     drop(db);
     db_task.await.unwrap().unwrap();
+}
+
+async fn verify_binary_pull(
+    agent_dir: &std::path::Path,
+    cfg: &std::path::Path,
+    ca: &std::path::Path,
+    ca_pin: Fingerprint,
+    uuid: &str,
+    agent_pin: Fingerprint,
+) {
+    use std::{process::Stdio, time::Duration};
+
+    let poller = ca.parent().unwrap().join("poller");
+    let poller_pin = issue_local(ca, &poller, "site-a", ca_pin, LocalRole::Poller).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = port.local_addr().unwrap();
+    let config = fs::read_to_string(cfg).unwrap().replace(
+        "hostname = \"lab-node\"",
+        &format!("hostname = \"lab-node\"\nport = {}", address.port()),
+    );
+    let mut config = config + "\n[sections]\nagent_status = true\n";
+    for name in "uptime cpu_load cpu_util memory win_license hw_sw_inventory transport_status cpu_info fan_health battery_health ram_usage ram_health storage_usage storage_health network_info os_office_info remote_support".split_whitespace() {
+        config.push_str(name);
+        config.push_str(" = false\n");
+    }
+    fs::write(cfg, config).unwrap();
+    drop(port);
+    let mut agent = tokio::process::Command::new("/input/cmkagent")
+        .args(["run", "--config"])
+        .arg(cfg)
+        .current_dir(agent_dir)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", agent_dir)
+        .env("TMPDIR", agent_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while TcpStream::connect(address).await.is_err() {
+            assert!(agent.try_wait().unwrap().is_none());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("pinned agent startup deadline");
+
+    let connect = |pin| {
+        AgentPull::new(PullConfig {
+            site: "site-a",
+            ca,
+            ca_pin,
+            poller: &poller,
+            poller_pin,
+            uuid,
+            agent_pin: pin,
+        })
+        .unwrap()
+    };
+    let mut wrong_pin = agent_pin;
+    wrong_pin[0] ^= 1;
+    assert!(connect(wrong_pin).fetch(address).await.is_err());
+    let payload = connect(agent_pin).fetch(address).await.unwrap();
+    assert!(payload.lines().any(|line| line == "Hostname: lab-node"));
+    agent.kill().await.unwrap();
 }
 
 async fn admin_api(

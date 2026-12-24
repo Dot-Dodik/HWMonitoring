@@ -178,3 +178,9 @@ Checkpoint `74e8cfa`: tahap C lulus di lab. [Registrasi binary asli](https://git
 ### Tahap D: decoder data pull
 
 Decoder Rust menerima satu frame dengan awalan `00 00 01` dan satu stream zlib. Batas frame dan hasil dekompresi masing-masing 2 MiB. Stream wajib selesai dan mengonsumsi seluruh masukan. Uji mencakup checksum rusak, truncation, stream ganda, versi frame, UTF-8 invalid, batas tepat dan hasil melebihi batas. Dependensi miniz_oxide dipin ke versi sumber agen. TLS client, pin sertifikat, pencocokan UUID/host dan integrasi poller masih terbuka.
+
+Checkpoint `13b37ba`: [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51565462560), [Rust PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51565469229), [registrasi binary](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51565462567), Windows dan Android lulus.
+
+### Tahap D: pull dengan TLS client dan pin sertifikat
+
+Klien lab menerima preamble ASCII `16` lalu memakai UUID sebagai SNI. Verifier memeriksa pin leaf sebelum melanjutkan validasi rantai, nama dan tanda tangan melalui WebPKI dengan root site yang dipin. Klien mengirim sertifikat poller dan membatasi koneksi, handshake dan pembacaan ke total delapan detik. Pengujian binary asli memakai registry hasil registrasi, menolak pin salah dan memeriksa hostname yang dikembalikan oleh pull sah. Kode masih dibatasi ke loopback dan belum terhubung ke scheduler atau parser data host. Hasil menunggu CI.
