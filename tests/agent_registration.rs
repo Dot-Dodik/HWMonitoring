@@ -465,15 +465,6 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
     require_binary_lab();
     let lab = Lab::new();
     let (db, db_task) = lab.connect().await;
-    let mut bootstrap = candidate_server(&lab.dir, None).await;
-    bootstrap.kill().await.unwrap();
-    db.execute(
-        "INSERT INTO monitored_hosts(site,host,mode,next_poll)
-         VALUES ('site-a','lab-node','pull',now())",
-        &[],
-    )
-    .await
-    .unwrap();
     let ca = lab.dir.join("ca");
     let leaf = lab.dir.join("receiver");
     let ca_pin = provision(&ca, "site-a").unwrap();
@@ -484,6 +475,37 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
         ca_pin,
         LocalRole::Receiver("127.0.0.1"),
     )
+    .unwrap();
+    let setup = json!({
+        "site":"site-a", "ca":ca, "poller":lab.dir.join("poller"),
+        "ca_pin":data_encoding::HEXLOWER.encode(&ca_pin),
+        "poller_pin":"ab".repeat(32)
+    });
+    let (mut bootstrap, admin_addr) =
+        candidate_server(
+            &lab.dir,
+            "site-a/lab-node=cmkagent-mtls:127.0.0.1:6556",
+            &setup,
+            false,
+        )
+        .await;
+    let host = json!({
+        "site":"site-a", "host":"lab-node", "mode":"pull",
+        "status":"enabled", "alias":"Synthetic mTLS discovery"
+    })
+    .to_string();
+    assert_eq!(
+        admin_api(admin_addr, "/api/hosts", LAB_ADMIN, Some(&host))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    bootstrap.kill().await.unwrap();
+    db.execute(
+        "UPDATE monitored_hosts SET next_poll=now() WHERE site='site-a' AND host='lab-node'",
+        &[],
+    )
+    .await
     .unwrap();
     let token = stage(&db, "site-a", "lab-node", ca_pin).await;
     let db = Arc::new(db);
@@ -680,7 +702,11 @@ async fn verify_binary_pull(
     let mut config = config + "\n[sections]\nagent_status = true\n";
     for name in "uptime cpu_load cpu_util memory win_license hw_sw_inventory transport_status cpu_info fan_health battery_health ram_usage ram_health storage_usage storage_health network_info os_office_info remote_support".split_whitespace() {
         config.push_str(name);
-        config.push_str(" = false\n");
+        config.push_str(if name == "transport_status" {
+            " = true\n"
+        } else {
+            " = false\n"
+        });
     }
     fs::write(cfg, config).unwrap();
     drop(port);
@@ -745,7 +771,8 @@ async fn verify_binary_pull(
         "poller_pin": data_encoding::HEXLOWER.encode(&poller_pin)
     });
     let target = format!("site-a/lab-node=cmkagent-mtls:{address}");
-    let mut scheduler = candidate_server(ca.parent().unwrap(), Some((&target, &settings))).await;
+    let (mut scheduler, admin_addr) =
+        candidate_server(ca.parent().unwrap(), &target, &settings, true).await;
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let stored: bool = db
@@ -767,22 +794,114 @@ async fn verify_binary_pull(
     })
     .await
     .expect("scheduler did not ingest the agent local check");
+    check_binary_discovery(admin_addr, db).await;
     scheduler.kill().await.unwrap();
     agent.kill().await.unwrap();
 }
 
+async fn check_binary_discovery(address: SocketAddr, db: &Client) {
+    let id: i64 = db
+        .query_one(
+            "SELECT id FROM monitored_hosts WHERE site='site-a' AND host='lab-node'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let path = format!("/api/hosts/{id}");
+    let poll = format!("{path}/poll");
+    assert_eq!(
+        admin_api(address, &poll, LAB_ADMIN, Some("{}")).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, first, _) = admin_api(address, &path, LAB_ADMIN, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let services = first["services"].as_array().unwrap();
+    assert!(services.len() >= 2);
+    let ignored = services
+        .iter()
+        .find(|service| service["name"] == "Agent_Status")
+        .unwrap();
+    let ignored_id = ignored["id"].as_i64().unwrap();
+    let ignore = json!({
+        "decision":"ignored", "seen":ignored["seen"], "misses":ignored["misses"],
+        "previous":ignored["decision"]
+    })
+    .to_string();
+    let decision = format!("{path}/services/{ignored_id}");
+    assert_eq!(
+        admin_api(address, &decision, LAB_ADMIN, Some(&ignore)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        admin_api(address, &poll, LAB_ADMIN, Some("{}")).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, second, _) = admin_api(address, &path, LAB_ADMIN, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let after = second["services"].as_array().unwrap();
+    assert_eq!(services.len(), after.len());
+    assert!(services.iter().all(|old| {
+        after
+            .iter()
+            .filter(|new| new["id"] == old["id"] && new["name"] == old["name"])
+            .count()
+            == 1
+    }));
+    assert!(after
+        .iter()
+        .any(|item| item["id"] == ignored_id && item["decision"] == "ignored"));
+    let pending: Vec<_> = after
+        .iter()
+        .filter(|item| item["decision"] == "new")
+        .collect();
+    assert!(!pending.is_empty());
+    let accept = json!({
+        "revision": second["host"]["revision"],
+        "ids": pending.iter().map(|item| &item["id"]).collect::<Vec<_>>(),
+        "seen": pending.iter().map(|item| &item["seen"]).collect::<Vec<_>>()
+    })
+    .to_string();
+    let accept_path = format!("{path}/accept-all");
+    assert_eq!(
+        admin_api(address, &accept_path, LAB_ADMIN, Some(&accept)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, final_state, _) = admin_api(address, &path, LAB_ADMIN, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let final_services = final_state["services"].as_array().unwrap();
+    assert_eq!(final_services.len(), services.len());
+    assert!(final_services.iter().all(|item| {
+        let expected = if item["id"] == ignored_id {
+            "ignored"
+        } else {
+            "active"
+        };
+        item["decision"] == expected
+    }));
+}
+
+const LAB_ADMIN: &str = "synthetic_admin_0000000000000000";
+
 async fn candidate_server(
     directory: &std::path::Path,
-    pull: Option<(&str, &serde_json::Value)>,
-) -> tokio::process::Child {
+    target: &str,
+    config: &serde_json::Value,
+    embedded: bool,
+) -> (tokio::process::Child, SocketAddr) {
     use std::{process::Stdio, time::Duration};
     use tokio::io::AsyncBufReadExt;
 
+    let reserve = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = reserve.local_addr().unwrap();
     let mut command = tokio::process::Command::new("/input/server");
     command
         .env_clear()
-        .env("BIND_ADDR", "127.0.0.1:0")
-        .env("ADMIN_TOKEN", "synthetic_admin_0000000000000000")
+        .env("BIND_ADDR", address.to_string())
+        .env("ADMIN_TOKEN", LAB_ADMIN)
+        .env("POLL_ROLE", if embedded { "embedded" } else { "central" })
+        .env("PULL_TARGETS", target)
+        .env("HWMON_AGENT_PULL_LAB", config.to_string())
         .env("AGENT_TOKEN", "synthetic_agent_0000000000000000")
         .env(
             "DATABASE_URL",
@@ -791,14 +910,7 @@ async fn candidate_server(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    if let Some((target, config)) = pull {
-        command
-            .env("POLL_ROLE", "embedded")
-            .env("PULL_TARGETS", target)
-            .env("HWMON_AGENT_PULL_LAB", config.to_string());
-    } else {
-        command.env("POLL_ROLE", "central");
-    }
+    drop(reserve);
     let mut server = command.spawn().expect("candidate server");
     let mut stdout = tokio::io::BufReader::new(server.stdout.take().unwrap());
     tokio::time::timeout(Duration::from_secs(15), async {
@@ -815,7 +927,7 @@ async fn candidate_server(
     .expect("candidate server startup deadline");
     // Keep the stdout pipe open for the lifetime of the server.
     server.stdout = Some(stdout.into_inner());
-    server
+    (server, address)
 }
 
 async fn admin_api(

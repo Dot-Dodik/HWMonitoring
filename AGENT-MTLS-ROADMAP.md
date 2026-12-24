@@ -34,8 +34,8 @@ Jalankan `python3 tests/test-cmkagent-wire.py` untuk fixture sintetis. Fixture m
 | C | Receiver HTTPS port 8001 dapat dikonfigurasi; token sekali pakai yang terikat site/host, TTL, validasi CSR dan transaksi konflik | Lulus di lab pada 74e8cfa |
 | D | Pull mTLS 6556 dengan SNI UUID, verifikasi rantai dan identitas kedua sisi, batas waktu menyeluruh dan batas ukuran dekompresi; gagal tertutup pada sertifikat palsu, kedaluwarsa, frame rusak | Lulus di lab pada 2af6975 |
 | E | Renewal, revocation dan pemulihan; audit aman tanpa rahasia | Lulus di lab pada a58c00d |
-| F | Manajemen agen melalui API dan UI sesuai RBAC; operator hanya melihat status, Admin mengubah identitas | Parsial: API status menunggu CI |
-| G | Add Host, Rescan dua kali, Accept All; layanan tidak diduplikasi, Ignore tetap berlaku | Terbuka untuk mTLS |
+| F | Manajemen agen melalui API dan UI sesuai RBAC; operator hanya melihat status, Admin mengubah identitas | Lulus di lab pada 3264afd |
+| G | Add Host, Rescan dua kali, Accept All; layanan tidak diduplikasi, Ignore tetap berlaku | Parsial: probe API binary asli menunggu CI |
 | H | Dua site sintetis, dua identitas; pencabutan satu tidak memutus yang lain | Terbuka |
 
 Implementasi B memerlukan pemilihan pustaka PKI Rust yang terawat dan kompatibel dengan MSRV 1.88 serta Cargo.lock. Desain minimal: CA agen terpisah dari CA HTTPS UI, kunci signer tidak tersedia bagi sesi browser, peran sertifikat receiver/poller/agen dibatasi, prosedur backup dan restore menguji fingerprint sebelum pemakaian kembali. Jangan menjalankan receiver atau mengubah konfigurasi default sebelum B dan C lolos uji. Pertahankan versi paket 0.3.0 selama cabang kandidat belum siap.
@@ -248,3 +248,9 @@ Checkpoint `4c94795`: [Rust push](https://github.com/Dot-Dodik/HWMonitoring/acti
 ### Tahap F: tampilan identitas pada Discovery
 
 Tombol Identitas agen mTLS tersedia untuk target pull cmkagent bagi Operator dan Admin. Operator melihat status dan masa berlaku. Admin dapat menerbitkan token 300 detik, mencabut leaf aktif dengan konfirmasi, atau menerbitkan token pengganti untuk identitas tercabut. Token dalam dialog dikosongkan saat muat ulang, kembali, menutup dialog, atau sebelum aksi berikutnya. Tes DOM dengan respons sintetis memeriksa batas hak Operator, recovery Admin serta pembersihan token. Uji sintaks JS lokal lulus; CI masih berjalan.
+
+Checkpoint `3264afd`: tahap F lulus di lab. [Rust push dan tes DOM](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51607049519), [Rust PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51607061025), Android dan Windows lulus. Uji DOM memakai respons API sintetis; RBAC server diuji terpisah.
+
+### Tahap G: Discovery dari binary asli
+
+Probe membuat host melalui API, mendaftarkan agen nyata, lalu menjalankan dua rescan, Ignore pada check status agen, dan Accept All untuk layanan baru yang tersisa. Uji memeriksa satu baris per ID dan nama, keputusan Ignore yang bertahan setelah rescan, dan status akhir di API. Tempat pengujian tetap container tanpa jaringan eksternal. Menunggu CI.
