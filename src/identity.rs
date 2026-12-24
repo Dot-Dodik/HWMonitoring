@@ -303,7 +303,6 @@ pub async fn authentication_policy(
     ))
 }
 
-
 #[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -325,7 +324,9 @@ pub async fn change_authentication_policy(
     use ring::digest::{digest, SHA256};
 
     user.require(Role::Admin)?;
-    let token = bearer(&h).filter(|token| token.starts_with("s.")).ok_or(Code::FORBIDDEN)?;
+    let token = bearer(&h)
+        .filter(|token| token.starts_with("s."))
+        .ok_or(Code::FORBIDDEN)?;
     let (provider, subject, username) = if user.actor == LOCAL_ACCOUNT {
         ("local", "hwadmin", LOCAL_ACCOUNT)
     } else if let Some(uid) = user.actor.strip_prefix("ldap/") {
@@ -333,10 +334,13 @@ pub async fn change_authentication_policy(
     } else {
         return Err(Code::FORBIDDEN);
     };
-    let row = a
-        .db
-        .query_one("SELECT revision,totp_enabled FROM authentication_policy WHERE singleton", &[])
-        .await.map_err(db_err)?;
+    let row =
+        a.db.query_one(
+            "SELECT revision,totp_enabled FROM authentication_policy WHERE singleton",
+            &[],
+        )
+        .await
+        .map_err(db_err)?;
     let revision: i64 = row.get(0);
     if revision != change.revision {
         return Err(Code::CONFLICT);
@@ -345,8 +349,12 @@ pub async fn change_authentication_policy(
         local_password(&a, change.password, false).await?;
     } else {
         let directory = a.directory.as_ref().ok_or(Code::FORBIDDEN)?;
-        let role = tokio::time::timeout(Duration::from_secs(6), directory.bind(subject, &change.password))
-            .await.map_err(|_| Code::GATEWAY_TIMEOUT)??;
+        let role = tokio::time::timeout(
+            Duration::from_secs(6),
+            directory.bind(subject, &change.password),
+        )
+        .await
+        .map_err(|_| Code::GATEWAY_TIMEOUT)??;
         if role != Role::Admin {
             return Err(Code::FORBIDDEN);
         }
@@ -362,18 +370,41 @@ pub async fn change_authentication_policy(
         }
     }
     let proof = if row.get::<_, bool>(1) {
-        Some(totp_login::prove(&a, provider, subject, change.second_factor.as_deref(), revision).await?)
+        Some(
+            totp_login::prove(
+                &a,
+                provider,
+                subject,
+                change.second_factor.as_deref(),
+                revision,
+            )
+            .await?,
+        )
     } else {
         None
     };
-    let (generation, step, recovery) =
-        proof.map_or((None, None, None), |p| (Some(p.generation), p.step, p.recovery));
+    let (generation, step, recovery) = proof.map_or((None, None, None), |p| {
+        (Some(p.generation), p.step, p.recovery)
+    });
     let digest = digest(&SHA256, token.as_bytes());
-    let row = a.db.query_one(
-        "SELECT change_authentication_policy($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-        &[&digest.as_ref(), &username, &provider, &subject, &revision,
-          &change.google_oidc_enabled, &change.totp_enabled, &generation, &step, &recovery],
-    ).await.map_err(db_err)?;
+    let row =
+        a.db.query_one(
+            "SELECT change_authentication_policy($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+            &[
+                &digest.as_ref(),
+                &username,
+                &provider,
+                &subject,
+                &revision,
+                &change.google_oidc_enabled,
+                &change.totp_enabled,
+                &generation,
+                &step,
+                &recovery,
+            ],
+        )
+        .await
+        .map_err(db_err)?;
     let revision: i64 = row.get::<_, Option<i64>>(0).ok_or(Code::CONFLICT)?;
     Ok((
         [("cache-control", "no-store")],

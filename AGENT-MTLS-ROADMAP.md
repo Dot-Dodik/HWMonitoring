@@ -362,3 +362,5 @@ Checkpoint `34b860a` lulus [lab handoff Google dan TOTP](https://github.com/Dot-
 ### Perubahan kebijakan autentikasi oleh Admin
 
 Migrasi 40 menyediakan perubahan kedua toggle melalui API Admin. Perubahan memerlukan sesi interaktif dan verifikasi ulang kata sandi lokal atau LDAP. Jika kebijakan lama mewajibkan TOTP, transaksi juga memverifikasi konsumsi faktor saat perubahan disimpan. Revisi mencegah perubahan bersamaan dari menimpa satu sama lain dan membuat sesi revisi lama tidak berlaku. Aktivasi TOTP memerlukan faktor lokal hwadmin yang dapat dibuka dengan kunci aktif serta faktor Admin LDAP jika ia yang mengaktifkan. Audit merekam identitas pelaku, jalur, dan status HTTP. Kedua toggle masih default OFF, paket tetap 0.3.0, dan UI pengaturan serta UI pendaftaran tetap terbuka.
+
+[Rust push `99bf7d4`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51665954076/job/159706379073) berhenti pada pemeriksaan format. Koreksi ini mengikuti rustfmt. Uji perubahan toggle dan autentikasi ulang menunggu run koreksi.

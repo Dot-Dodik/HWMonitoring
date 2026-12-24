@@ -897,7 +897,10 @@ async fn main() {
     let router = router.route("/api/auth-policy", get(identity::authentication_policy));
     #[cfg(unix)]
     let router = router
-        .route("/api/auth-policy", get(identity::authentication_policy).post(identity::change_authentication_policy))
+        .route(
+            "/api/auth-policy",
+            get(identity::authentication_policy).post(identity::change_authentication_policy),
+        )
         .route("/api/auth/totp/enroll", post(totp_login::enroll))
         .route("/api/auth/totp/confirm", post(totp_login::confirm))
         .route(
