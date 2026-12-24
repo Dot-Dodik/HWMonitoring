@@ -687,6 +687,7 @@
         <label id="setupLabel" hidden>Kunci aktivasi<input id="setupKey" type="password" autocomplete="off" disabled></label>
         <label><span id="passLabel">Kata sandi</span><input id="localPassword" name="password" type="password" autocomplete="current-password" maxlength="1024" required></label>
         <label id="repeatLabel" hidden>Ulangi kata sandi baru<input id="repeatPassword" type="password" autocomplete="new-password" disabled></label>
+        <label id="localFactorLabel" hidden>Kode 2FA atau pemulihan<input id="localFactor" type="password" autocomplete="one-time-code" maxlength="26"></label>
         <button class="green" id="localSubmit">Masuk</button>
       </form>
       <p id="localStatus" role="status">Memeriksa akun lokal…</p>
@@ -705,6 +706,7 @@
         <form id="directoryLogin">
           <label>UID <input id="uid" autocomplete="username" required maxlength="100"></label>
           <label>Kata sandi <input id="password" type="password" autocomplete="current-password" required></label>
+          <label id="directoryFactorLabel" hidden>Kode 2FA atau pemulihan<input id="directoryFactor" type="password" autocomplete="one-time-code" maxlength="26"></label>
           <button class="green">Masuk LDAP</button>
         </form>
       </details>
@@ -2503,6 +2505,17 @@
       }
     }
     googleStatus();
+    function showTotpLogin(enabled) {
+      $("localFactorLabel").hidden = !enabled;
+      $("directoryFactorLabel").hidden = !enabled;
+      $("tokenLogin").hidden = !trustedLogin || enabled;
+    }
+    async function loginOptions() {
+      if (!trustedLogin) return;
+      try { showTotpLogin((await api("auth/options")).totp_enabled === true); }
+      catch { showTotpLogin(false); }
+    }
+    loginOptions();
     $("localForm").onsubmit = async e => {
       e.preventDefault();
       if (!trustedLogin || $("localSubmit").disabled) return;
@@ -2519,16 +2532,21 @@
         data.confirmation = data.password;
         headers.Authorization = "Bearer " + $("setupKey").value.trim();
       }
+      const factor = $("localFactor").value.trim();
+      if (factor) data.second_factor = factor;
       $("localSubmit").disabled = true;
-      for (const id of ["setupKey","localPassword","repeatPassword"]) $(id).value = "";
+      for (const id of ["setupKey","localPassword","repeatPassword","localFactor"]) $(id).value = "";
       try {
         const res = await fetch("/api/local-admin", {method:"POST", headers, body:JSON.stringify(data), cache:"no-store"});
         if (!res.ok) {
           if (res.status === 409) await localStatus();
-          $("localError").textContent = res.status === 409 ? "Akun sudah aktif. Masuk dengan kata sandi yang dibuat." :
+          if (res.status === 428) showTotpLogin(true);
+          $("localError").textContent = res.status === 428 ? "Masukkan kembali kata sandi dan kode 2FA atau pemulihan." :
+            res.status === 409 ? "Akun sudah aktif. Masuk dengan kata sandi yang dibuat." :
             res.status === 429 ? "Terlalu banyak permintaan. Coba lagi sebentar." :
             res.status === 400 ? "Gunakan minimal 15 karakter dan jangan pakai token sebagai kata sandi." :
-            setup ? "Aktivasi gagal. Periksa kunci aktivasi." : "Login gagal. Periksa kata sandi.";
+            setup ? "Aktivasi gagal. Periksa kunci aktivasi." :
+            $("localFactorLabel").hidden ? "Login gagal. Periksa kata sandi." : "Login gagal. Periksa kata sandi dan kode.";
           return;
         }
         token = (await res.json()).token;
@@ -2543,20 +2561,26 @@
     $("directoryLogin").onsubmit = async e => {
       e.preventDefault();
       const password = $("password").value;
+      const factor = $("directoryFactor").value.trim();
       $("password").value = "";
+      $("directoryFactor").value = "";
       token = "";
       try {
-        const login = await api("login", {username:$("uid").value.trim(), password});
+        const data = {username:$("uid").value.trim(), password};
+        if (factor) data.second_factor = factor;
+        const login = await api("login", data);
         token = login.token;
         await refresh();
-      } catch {
-        $("error").textContent = "Login gagal. Periksa akun atau ketersediaan LDAP.";
+      } catch (e) {
+        if (e.status === 428) showTotpLogin(true);
+        $("error").textContent = e.status === 428 ? "Masukkan kembali kata sandi dan kode 2FA atau pemulihan." :
+          e.status === 429 ? "Terlalu banyak permintaan. Coba lagi sebentar." : "Login LDAP gagal. Periksa akun, kata sandi, dan kode bila digunakan.";
       }
     };
     $("logout").onclick = async () => {
       { drafts.clear(); updateChangeCount(); }
       try {
-        if (token.startsWith("s.")) await api("logout", {});
+        if (token.startsWith("s.") || token.startsWith("g.")) await api("logout", {});
       } catch {
         alert("Sesi belum dapat dibatalkan di server. Sesi berakhir otomatis dalam 30 menit.");
       } finally { token = ""; location.reload(); }

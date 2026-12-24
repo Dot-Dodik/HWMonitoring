@@ -116,7 +116,7 @@ async fn identify(a: &App, h: &HeaderMap) -> Result<User> {
         if !key.starts_with("s.") || key.len() != 66 {
             return Err(Code::UNAUTHORIZED);
         }
-        let row=a.db.query_opt("SELECT username FROM directory_sessions WHERE digest=sha256(convert_to($1,'UTF8')) AND expires>now()", &[&key]).await.map_err(db_err)?.ok_or(Code::UNAUTHORIZED)?;
+        let row=a.db.query_opt("SELECT s.username FROM directory_sessions s JOIN authentication_policy p ON p.singleton AND p.revision=s.policy_revision WHERE s.digest=sha256(convert_to($1,'UTF8')) AND s.expires>now()", &[&key]).await.map_err(db_err)?.ok_or(Code::UNAUTHORIZED)?;
         let name: String = row.get(0);
         if name == LOCAL_ACCOUNT {
             return Ok(User {
@@ -131,6 +131,10 @@ async fn identify(a: &App, h: &HeaderMap) -> Result<User> {
             role,
         });
     };
+    let policy = a.db.query_one("SELECT totp_enabled FROM authentication_policy WHERE singleton", &[]).await.map_err(db_err)?;
+    if policy.get::<_, bool>(0) {
+        return Err(Code::UNAUTHORIZED);
+    }
     Ok(User {
         actor: format!("token/{}", role.label()),
         role,
@@ -141,6 +145,7 @@ async fn identify(a: &App, h: &HeaderMap) -> Result<User> {
 pub struct Credentials {
     username: String,
     password: String,
+    second_factor: Option<String>,
 }
 
 pub async fn login(
@@ -152,19 +157,48 @@ pub async fn login(
     let role = tokio::time::timeout(Duration::from_secs(6), directory.bind(&name, &c.password))
         .await
         .map_err(|_| Code::GATEWAY_TIMEOUT)??;
-    session(&a, &name, role).await
+    session(&a, &name, role, c.second_factor.as_deref()).await
 }
 
-async fn session(a: &App, name: &str, role: Role) -> Result<impl axum::response::IntoResponse> {
-    let row=a.db.query_one("WITH material AS (SELECT 's.'||replace(gen_random_uuid()::text||gen_random_uuid()::text,'-','') AS token),
-    saved AS (INSERT INTO directory_sessions(digest,username) SELECT sha256(convert_to(token,'UTF8')),$1 FROM material)
-    SELECT token FROM material",&[&name]).await.map_err(db_err)?;
+async fn session(a: &App, name: &str, role: Role, factor: Option<&str>) -> Result<impl axum::response::IntoResponse> {
+    let (provider, subject) = if name == LOCAL_ACCOUNT {
+        ("local", "hwadmin")
+    } else {
+        ("ldap", name)
+    };
+    let policy = a.db.query_one("SELECT revision,totp_enabled FROM authentication_policy WHERE singleton", &[]).await.map_err(db_err)?;
+    let revision: i64 = policy.get(0);
+    let (generation, step, recovery): (Option<Vec<u8>>, Option<i64>, Option<Vec<u8>>) =
+        if policy.get::<_, bool>(1) {
+            #[cfg(unix)]
+            {
+                let proof = totp_login::prove(a, provider, subject, factor, revision).await?;
+                (Some(proof.generation), proof.step, proof.recovery)
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = factor;
+                return Err(Code::SERVICE_UNAVAILABLE);
+            }
+        } else {
+            (None, None, None)
+        };
+    let row = a.db.query_one(
+        "WITH material AS (SELECT 's.'||replace(gen_random_uuid()::text||gen_random_uuid()::text,'-','') AS token)
+         SELECT token,open_directory_session(sha256(convert_to(token,'UTF8')),$1,$2,$3,$4,$5,$6,$7)
+         FROM material",
+        &[&name, &provider, &subject, &generation, &step, &recovery, &revision],
+    ).await.map_err(db_err)?;
+    if !row.get::<_, bool>(1) {
+        return Err(Code::UNAUTHORIZED);
+    }
     let token: String = row.get(0);
     Ok((
         [("cache-control", "no-store")],
         Json(serde_json::json!({"token":token,"role":role.label()})),
     ))
 }
+
 pub async fn logout(State(a): Shared, h: HeaderMap) -> Result<Code> {
     let key = bearer(&h).ok_or(Code::UNAUTHORIZED)?;
     #[cfg(unix)]
@@ -216,6 +250,15 @@ pub async fn guard(State(a): Shared, mut req: Request, next: Next) -> Result<Res
     }
     Ok(response)
 }
+pub async fn authentication_options(State(a): Shared) -> Result<impl axum::response::IntoResponse> {
+    let row = a.db.query_one("SELECT totp_enabled FROM authentication_policy WHERE singleton", &[])
+        .await.map_err(db_err)?;
+    Ok((
+        [("cache-control", "no-store")],
+        Json(serde_json::json!({ "totp_enabled": row.get::<_, bool>(0) })),
+    ))
+}
+
 pub async fn authentication_policy(
     State(a): Shared,
     Extension(user): Extension<User>,
@@ -254,6 +297,7 @@ pub struct LocalLogin {
     username: String,
     password: String,
     confirmation: Option<String>,
+    second_factor: Option<String>,
 }
 
 pub async fn local_status(State(a): Shared) -> Result<impl axum::response::IntoResponse> {
@@ -344,5 +388,5 @@ pub async fn local_login(
             return Err(Code::CONFLICT);
         }
     }
-    session(&a, LOCAL_ACCOUNT, Role::Admin).await
+    session(&a, LOCAL_ACCOUNT, Role::Admin, c.second_factor.as_deref()).await
 }

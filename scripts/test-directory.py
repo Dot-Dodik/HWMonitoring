@@ -181,7 +181,37 @@ def test_totp_enrollment(database):
         assert hashlib.sha256(base64.b32decode(unpadded)).hexdigest() in digests
     sql("UPDATE directory_sessions SET expires=now()+interval '20 minutes'")
     api("auth/totp/enroll", other, {}, 403)
+
+    ldap = api("login", payload=dict(username="localtest", password=PASSWORD))["token"]
+    ldap_enrollment = api("auth/totp/enroll", ldap, {})
+    api("auth/totp/confirm", ldap, dict(enrollment=ldap_enrollment["enrollment"],
+                                       code=otp(ldap_enrollment["secret"])))
+    sql("""UPDATE authentication_policy SET totp_enabled=true,revision=revision+1;
+           UPDATE totp_factors SET last_step=NULL WHERE provider='ldap'""")
+    api("dashboard", local, expected=401)
+    api("dashboard", ADMIN, expected=401)
+    assert api("auth/options") == {"totp_enabled": True}
+    primary = dict(username="hwadmin", password=local_password)
+    api("local-admin", payload=primary, expected=428)
+    local_mfa = api("local-admin", payload=dict(primary, second_factor=codes[0]))["token"]
+    assert api("dashboard", local_mfa)["actor"] == "local/hwadmin"
+    api("local-admin", payload=dict(primary, second_factor=codes[0]), expected=401)
+
+    directory = dict(username="localtest", password=PASSWORD)
+    api("login", payload=directory, expected=428)
+    current = otp(ldap_enrollment["secret"])
+    ldap_mfa = api("login", payload=dict(directory, second_factor=current))["token"]
+    assert api("dashboard", ldap_mfa)["actor"] == "ldap/localtest"
+    api("login", payload=dict(directory, second_factor=current), expected=401)
+    for _ in range(4):
+        api("login", payload=dict(directory, second_factor="invalid-recovery-code"), expected=401)
+    api("login", payload=dict(directory, second_factor="invalid-recovery-code"), expected=429)
+
+    sql("UPDATE authentication_policy SET totp_enabled=false,revision=revision+1")
+    api("dashboard", ldap_mfa, expected=401)
+    sql("DELETE FROM directory_sessions; UPDATE authentication_policy SET revision=1")
     print("PASS TOTP enrollment proof, session binding, encrypted storage and recovery digests")
+    print("PASS local and LDAP TOTP, recovery replay, attempt limits and static token rejection")
 
 
 with tempfile.TemporaryDirectory() as td, socketserver.TCPServer(("127.0.0.1", 0), Bind) as fixture:
