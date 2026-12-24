@@ -213,9 +213,8 @@ pub async fn authentication_policy(
     Extension(user): Extension<User>,
 ) -> Result<impl axum::response::IntoResponse> {
     user.require(Role::Admin)?;
-    let row = a
-        .db
-        .query_one(
+    let row =
+        a.db.query_one(
             "SELECT revision,google_oidc_enabled,totp_enabled FROM authentication_policy",
             &[],
         )
