@@ -457,7 +457,8 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
     let mut bootstrap = candidate_server(&lab.dir, None).await;
     bootstrap.kill().await.unwrap();
     db.execute(
-        "INSERT INTO monitored_hosts(site,host,mode) VALUES ('site-a','lab-node','pull')",
+        "INSERT INTO monitored_hosts(site,host,mode,next_poll)
+         VALUES ('site-a','lab-node','pull',now())",
         &[],
     )
     .await
@@ -698,8 +699,8 @@ async fn verify_binary_pull(
             let stored: bool = db
                 .query_one(
                     "SELECT EXISTS(SELECT 1 FROM checks
-                     WHERE site='site-a' AND host='lab-node' AND decision='new'
-                     AND agent_output IS NOT NULL)",
+                     WHERE site='site-a' AND host='lab-node' AND service='Agent_Status'
+                     AND decision='new' AND agent_output IS NOT NULL)",
                     &[],
                 )
                 .await
