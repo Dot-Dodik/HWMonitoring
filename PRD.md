@@ -543,3 +543,7 @@ Sebelum setiap pekerjaan, cek status PR, HEAD, CI terakhir dan pekerjaan aktif. 
 ## 18. Kandidat berikutnya (0.3.1 dan 0.3.2)
 
 Lanjutkan dari versi 0.3.0 setelah PR #35. [Roadmap mTLS](AGENT-MTLS-ROADMAP.md) menetapkan tahapan A–H, sumber agen yang terkunci, fixture wire, gerbang penerimaan dan urutan autentikasi Google OIDC serta 2FA TOTP native Rust. Kedua fitur login memiliki sakelar independen default OFF. Jangan mengaktifkan fitur mTLS atau mengubah versi paket sebelum uji penerimaan. Kriteria v3.2–v20 yang masih terbuka tetap berlaku.
+
+### Bukti kandidat autentikasi · 25 Desember 2026
+
+PR #36 membuktikan callback Google OIDC dengan penyedia TLS tiruan di loopback, empat kombinasi toggle, registrasi TOTP, autentikasi ulang Admin, kontrol daftar izin dan pencabutan sesi di lab. Uji salinan PostgreSQL membuktikan bahwa kode pemulihan terpakai tetap ditolak dan kode tersisa memulihkan akses Admin saat kunci penyimpanan TOTP absen. Toggle default OFF dan versi paket tetap 0.3.0. Gerbang kapasitas kontinu, pemulihan mesin Ubuntu/OMV, dan uji penerimaan Ultimate mengikuti dokumen upgrade. [Roadmap](AGENT-MTLS-ROADMAP.md) · [Bukti CI](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51709437804/job/159849817257)
