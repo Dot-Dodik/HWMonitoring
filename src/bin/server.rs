@@ -791,6 +791,17 @@ async fn main() {
                 .await
                 .expect("reauthenticated authentication policy changes");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (41) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("Google identity management migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../google-identity-management.sql"))
+                .await
+                .expect("Google identity revision and Admin allowlist");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -906,6 +917,10 @@ async fn main() {
             get(totp_login::status).post(totp_login::enroll),
         )
         .route("/api/auth/totp/confirm", post(totp_login::confirm))
+        .route(
+            "/api/auth/google/identities",
+            get(google_login::identity_entry).post(google_login::save_identity),
+        )
         .route(
             "/api/hosts/{id}/agent-enrollment",
             get(receiver_lab::enrollment_status).post(receiver_lab::issue_enrollment),

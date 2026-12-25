@@ -274,7 +274,7 @@ pub async fn finish(
          JOIN authentication_policy p ON p.singleton AND p.revision=g.policy_revision
          JOIN google_oidc_identities i USING (issuer,subject)
          WHERE g.digest=$1 AND g.browser_digest=$2 AND g.expires_at>clock_timestamp()
-           AND p.google_oidc_enabled AND i.enabled",
+           AND p.google_oidc_enabled AND i.enabled AND i.revision=g.identity_revision",
             &[
                 &binding.state_digest.as_slice(),
                 &binding.browser_digest.as_slice(),
@@ -358,4 +358,77 @@ pub async fn logout(a: &App, key: &str) -> Result<Code> {
     .await
     .map_err(db_err)?;
     Ok(Code::NO_CONTENT)
+}
+
+fn valid_subject(value: &str) -> bool {
+    (1..=255).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+#[derive(Deserialize)]
+pub struct IdentityQuery {
+    subject: String,
+}
+
+pub async fn identity_entry(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Query(query): Query<IdentityQuery>,
+) -> Result<impl IntoResponse> {
+    user.require(Role::Admin)?;
+    if !valid_subject(&query.subject) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let row = a.db.query_opt(
+        "SELECT role,enabled,revision FROM google_oidc_identities
+         WHERE issuer='https://accounts.google.com' AND subject=$1",
+        &[&query.subject],
+    ).await.map_err(db_err)?.ok_or(Code::NOT_FOUND)?;
+    Ok((no_store(), Json(serde_json::json!({
+        "subject": query.subject, "role": row.get::<_, String>(0),
+        "enabled": row.get::<_, bool>(1), "revision": row.get::<_, i64>(2)
+    }))))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum GoogleRole {
+    Viewer,
+    Operator,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdentityChange {
+    subject: String,
+    revision: Option<i64>,
+    role: GoogleRole,
+    enabled: bool,
+    password: String,
+    second_factor: Option<String>,
+}
+
+pub async fn save_identity(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    headers: HeaderMap,
+    Json(change): Json<IdentityChange>,
+) -> Result<impl IntoResponse> {
+    if !valid_subject(&change.subject) || change.revision.is_some_and(|revision| revision < 1) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let admin = identity::verify_admin(&a, &user, &headers, change.password, change.second_factor.as_deref(), None).await?;
+    let role = match change.role {
+        GoogleRole::Viewer => "viewer",
+        GoogleRole::Operator => "operator",
+    };
+    let row = a.db.query_one(
+        "SELECT save_google_identity($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+        &[&admin.digest.as_slice(), &admin.username, &admin.provider, &admin.subject, &admin.revision,
+          &change.subject, &change.revision, &role, &change.enabled, &admin.generation,
+          &admin.step, &admin.recovery],
+    ).await.map_err(db_err)?;
+    let revision: i64 = row.get::<_, Option<i64>>(0).ok_or(Code::CONFLICT)?;
+    Ok((no_store(), Json(serde_json::json!({
+        "subject": change.subject, "role": role, "enabled": change.enabled, "revision": revision
+    }))))
 }

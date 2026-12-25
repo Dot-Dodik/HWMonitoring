@@ -675,7 +675,7 @@
     #folderLayers fieldset { min-width:0; border:1px solid var(--line); margin:10px 0; padding:10px }
     #folderLayers legend, #folderResult { overflow-wrap:anywhere }
     #folderLayers input { max-width:100% }
-    #authPolicyForm input[type=checkbox] { width:auto; margin-right:0.4rem; accent-color:var(--green) }
+    #authPolicyForm input[type=checkbox], #googleIdentityEdit input[type=checkbox] { width:auto; margin-right:0.4rem; accent-color:var(--green) }
     #authPolicyForm label, #totpDialog label { display:block; margin:0.6rem 0 }
     #authPolicyForm label[hidden], #totpDialog label[hidden] { display:none }
     #totpRecovery { max-width:100%; font-family:monospace }
@@ -941,8 +941,25 @@
       </form>
       <div class="row">
         <button id="authSignIn" class="green" hidden>Masuk kembali</button>
+        <button id="googleIdentitySettings" type="button" disabled>Identitas Google</button>
         <button id="authClose" class="end">Tutup</button>
       </div>
+    </dialog>
+    <dialog id="googleIdentityDialog" aria-labelledby="googleIdentityTitle">
+      <h2 id="googleIdentityTitle">Identitas Google</h2>
+      <form id="googleIdentityLookup">
+        <label>Subject Google<input id="googleIdentitySubject" maxlength="255" required autocomplete="off"></label>
+        <button id="googleIdentityLoad">Periksa identitas</button>
+      </form>
+      <p id="googleIdentityMessage" role="status"></p>
+      <form id="googleIdentityEdit" hidden>
+        <label>Peran <select id="googleIdentityRole"><option value="viewer">Viewer</option><option value="operator">Operator</option></select></label>
+        <label><input id="googleIdentityEnabled" type="checkbox" checked> Aktif</label>
+        <label>Kata sandi saat ini<input id="googleIdentityPassword" type="password" autocomplete="current-password" maxlength="1024" required></label>
+        <label id="googleIdentityFactorLabel" hidden>Kode 2FA atau pemulihan<input id="googleIdentityFactor" type="password" autocomplete="one-time-code" maxlength="26"></label>
+        <button id="googleIdentitySave" class="green">Simpan identitas</button>
+      </form>
+      <div class="row"><button id="googleIdentityClose" class="end" type="button">Tutup</button></div>
     </dialog>
     <dialog id="totpDialog" aria-labelledby="totpTitle">
       <h2 id="totpTitle">Aplikasi autentikator</h2>
@@ -2662,6 +2679,7 @@
       $("authPolicyForm").reset();
       $("authPolicyForm").hidden = true;
       $("authSignIn").hidden = true;
+      $("googleIdentitySettings").disabled = true;
       $("authMessage").textContent = "Memuat kebijakan…";
       $("authDialog").showModal();
       try {
@@ -2675,6 +2693,7 @@
         $("authCode").required = policy.totp_enabled === true;
         $("authSave").disabled = false;
         $("authPolicyForm").hidden = false;
+        $("googleIdentitySettings").disabled = false;
         $("authMessage").textContent = "Konfirmasi dengan kata sandi saat ini.";
       } catch {
         if (view === authView && $("authDialog").open) $("authMessage").textContent = "Kebijakan gagal dimuat.";
@@ -2707,6 +2726,7 @@
           authRevision = null;
           $("authPolicyForm").hidden = true;
           $("authSignIn").hidden = false;
+          $("googleIdentitySettings").disabled = true;
           $("authMessage").textContent = "Kebijakan disimpan. Masuk kembali untuk melanjutkan.";
           $("authSignIn").focus();
         } else {
@@ -2720,6 +2740,82 @@
           "Kata sandi, kode, atau sesi tidak valid.";
       } finally {
         if (view === authView) $("authSave").disabled = false;
+      }
+    };
+
+    let identityView = 0, identityEntry = null;
+    $("googleIdentityClose").onclick = () => $("googleIdentityDialog").close();
+    $("googleIdentityDialog").addEventListener("close", () => {
+      identityView++;
+      identityEntry = null;
+      $("googleIdentityEdit").reset();
+    });
+    $("googleIdentitySettings").onclick = () => {
+      $("googleIdentityLookup").reset();
+      $("googleIdentityLoad").disabled = false;
+      $("googleIdentityEdit").hidden = true;
+      $("googleIdentityMessage").textContent = "Gunakan subject dari akun Google yang telah diverifikasi.";
+      $("googleIdentityDialog").showModal();
+    };
+    $("googleIdentitySubject").oninput = () => {
+      identityView++;
+      identityEntry = null;
+      $("googleIdentityEdit").reset();
+      $("googleIdentityEdit").hidden = true;
+      $("googleIdentityLoad").disabled = false;
+    };
+    $("googleIdentityLookup").onsubmit = async e => {
+      e.preventDefault();
+      const view = ++identityView, subject = $("googleIdentitySubject").value.trim();
+      if (!subject) return;
+      $("googleIdentityEdit").reset();
+      $("googleIdentityEdit").hidden = true;
+      $("googleIdentityLoad").disabled = true;
+      try {
+        let entry;
+        try {
+          entry = await api("auth/google/identities?" + new URLSearchParams({subject}));
+        } catch (error) {
+          if (error.status !== 404) throw error;
+          entry = {subject,revision:null,role:"viewer",enabled:true};
+        }
+        if (view !== identityView || !$("googleIdentityDialog").open) return;
+        identityEntry = entry;
+        $("googleIdentityRole").value = identityEntry.role;
+        $("googleIdentityEnabled").checked = identityEntry.enabled;
+        $("googleIdentityFactorLabel").hidden = $("authFactorLabel").hidden;
+        $("googleIdentityFactor").required = !$("authFactorLabel").hidden;
+        $("googleIdentitySave").disabled = false;
+        $("googleIdentityMessage").textContent = identityEntry.revision === null ? "Identitas baru" : "Ubah akses identitas";
+        $("googleIdentityEdit").hidden = false;
+      } catch {
+        if (view === identityView && $("googleIdentityDialog").open) $("googleIdentityMessage").textContent = "Identitas gagal diperiksa.";
+      } finally {
+        if (view === identityView) $("googleIdentityLoad").disabled = false;
+      }
+    };
+    $("googleIdentityEdit").onsubmit = async e => {
+      e.preventDefault();
+      if (!identityEntry || $("googleIdentitySave").disabled) return;
+      const view = identityView;
+      const payload = {subject:identityEntry.subject,revision:identityEntry.revision,
+        role:$("googleIdentityRole").value,enabled:$("googleIdentityEnabled").checked,password:$("googleIdentityPassword").value};
+      const code = $("googleIdentityFactor").value.trim();
+      if (code) payload.second_factor = code;
+      $("googleIdentityPassword").value = "";
+      $("googleIdentityFactor").value = "";
+      $("googleIdentitySave").disabled = true;
+      try {
+        const saved = await api("auth/google/identities", payload);
+        if (view !== identityView || !$("googleIdentityDialog").open) return;
+        identityEntry = saved;
+        $("googleIdentityMessage").textContent = "Identitas disimpan.";
+      } catch (e) {
+        if (view !== identityView || !$("googleIdentityDialog").open) return;
+        $("googleIdentityMessage").textContent = e.status === 409 ?
+          "Perubahan ditolak. Periksa kembali identitas dan kode." : "Identitas gagal disimpan. Periksa kredensial.";
+      } finally {
+        if (view === identityView) $("googleIdentitySave").disabled = false;
       }
     };
     function resetTotpDialog() {

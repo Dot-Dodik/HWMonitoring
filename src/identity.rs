@@ -315,16 +315,30 @@ pub struct AuthenticationPolicyChange {
 }
 
 #[cfg(unix)]
-pub async fn change_authentication_policy(
-    State(a): Shared,
-    Extension(user): Extension<User>,
-    h: HeaderMap,
-    Json(change): Json<AuthenticationPolicyChange>,
-) -> Result<impl axum::response::IntoResponse> {
+pub(super) struct VerifiedAdmin<'a> {
+    pub(super) digest: [u8; 32],
+    pub(super) username: &'a str,
+    pub(super) provider: &'static str,
+    pub(super) subject: &'a str,
+    pub(super) revision: i64,
+    pub(super) generation: Option<Vec<u8>>,
+    pub(super) step: Option<i64>,
+    pub(super) recovery: Option<Vec<u8>>,
+}
+
+#[cfg(unix)]
+pub(super) async fn verify_admin<'a>(
+    a: &App,
+    user: &'a User,
+    headers: &HeaderMap,
+    password: String,
+    factor: Option<&str>,
+    expected: Option<i64>,
+) -> Result<VerifiedAdmin<'a>> {
     use ring::digest::{digest, SHA256};
 
     user.require(Role::Admin)?;
-    let token = bearer(&h)
+    let token = bearer(headers)
         .filter(|token| token.starts_with("s."))
         .ok_or(Code::FORBIDDEN)?;
     let (provider, subject, username) = if user.actor == LOCAL_ACCOUNT {
@@ -342,16 +356,16 @@ pub async fn change_authentication_policy(
         .await
         .map_err(db_err)?;
     let revision: i64 = row.get(0);
-    if revision != change.revision {
+    if expected.is_some_and(|expected| expected != revision) {
         return Err(Code::CONFLICT);
     }
     if provider == "local" {
-        local_password(&a, change.password, false).await?;
+        local_password(a, password, false).await?;
     } else {
         let directory = a.directory.as_ref().ok_or(Code::FORBIDDEN)?;
         let role = tokio::time::timeout(
             Duration::from_secs(6),
-            directory.bind(subject, &change.password),
+            directory.bind(subject, &password),
         )
         .await
         .map_err(|_| Code::GATEWAY_TIMEOUT)??;
@@ -359,23 +373,13 @@ pub async fn change_authentication_policy(
             return Err(Code::FORBIDDEN);
         }
     }
-    if change.google_oidc_enabled && a.google.is_none() {
-        return Err(Code::CONFLICT);
-    }
-    if change.totp_enabled {
-        // Keep the local recovery account and the initiating Admin usable.
-        totp_login::require_enrolled(&a, "local", "hwadmin").await?;
-        if provider != "local" {
-            totp_login::require_enrolled(&a, provider, subject).await?;
-        }
-    }
     let proof = if row.get::<_, bool>(1) {
         Some(
             totp_login::prove(
-                &a,
+                a,
                 provider,
                 subject,
-                change.second_factor.as_deref(),
+                factor,
                 revision,
             )
             .await?,
@@ -386,21 +390,42 @@ pub async fn change_authentication_policy(
     let (generation, step, recovery) = proof.map_or((None, None, None), |p| {
         (Some(p.generation), p.step, p.recovery)
     });
-    let digest = digest(&SHA256, token.as_bytes());
+    let digest = digest(&SHA256, token.as_bytes()).as_ref().try_into().map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+    Ok(VerifiedAdmin { digest, username, provider, subject, revision, generation, step, recovery })
+}
+
+#[cfg(unix)]
+pub async fn change_authentication_policy(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    h: HeaderMap,
+    Json(change): Json<AuthenticationPolicyChange>,
+) -> Result<impl axum::response::IntoResponse> {
+    let admin = verify_admin(&a, &user, &h, change.password, change.second_factor.as_deref(), Some(change.revision)).await?;
+    if change.google_oidc_enabled && a.google.is_none() {
+        return Err(Code::CONFLICT);
+    }
+    if change.totp_enabled {
+        // Keep the local recovery account and the initiating Admin usable.
+        totp_login::require_enrolled(&a, "local", "hwadmin").await?;
+        if admin.provider != "local" {
+            totp_login::require_enrolled(&a, admin.provider, admin.subject).await?;
+        }
+    }
     let row =
         a.db.query_one(
             "SELECT change_authentication_policy($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
             &[
-                &digest.as_ref(),
-                &username,
-                &provider,
-                &subject,
-                &revision,
+                &admin.digest.as_slice(),
+                &admin.username,
+                &admin.provider,
+                &admin.subject,
+                &admin.revision,
                 &change.google_oidc_enabled,
                 &change.totp_enabled,
-                &generation,
-                &step,
-                &recovery,
+                &admin.generation,
+                &admin.step,
+                &admin.recovery,
             ],
         )
         .await

@@ -293,6 +293,53 @@ def test_authentication_policy(database, password, codes):
     sql("DELETE FROM directory_sessions; UPDATE authentication_policy SET revision=1")
 
 
+def test_google_identity_admin(database, password):
+    def sql(statement):
+        return sp.check_output(["psql", database, "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", statement],
+                               text=True).strip()
+
+    credentials = dict(username="hwadmin", password=password)
+    key = api("local-admin", payload=credentials)["token"]
+    path = "auth/google/identities"
+    lookup = path + "?subject=managed-fixture"
+    change = dict(subject="managed-fixture", revision=None, role="viewer", enabled=True, password=password)
+    api(lookup, key, expected=404)
+    api(path, ADMIN, change, 403)
+    api(path, key, dict(change, role="admin"), 422)
+    assert api(path, key, change)["revision"] == 1
+    api(path, key, change, 409)
+    assert api(lookup, key) == dict(subject="managed-fixture",role="viewer",enabled=True,revision=1)
+    sql("UPDATE authentication_policy SET google_oidc_enabled=true")
+
+    def grant(marker):
+        browser = "decode(repeat('ab',32),'hex')"
+        token = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        stored = f"decode('{marker * 64}','hex')"
+        assert sql(f"""SELECT stage_google_grant({stored},{browser},
+            'https://accounts.google.com','managed-fixture',1)""") == "t"
+        return "g." + token, f"SELECT consume_google_grant({stored},{browser},decode('{digest}','hex'))"
+
+    old, issued = grant("a")
+    assert sql(issued) == "t"
+    assert api("dashboard", old)["role"] == "viewer"
+    _, pending = grant("b")
+    assert api(path, key, dict(change, revision=1, role="operator"))["revision"] == 2
+    api("dashboard", old, expected=401)
+    assert sql(pending) == "f"
+    api(path, key, dict(change, revision=1, enabled=False), 409)
+    token, issued = grant("c")
+    assert sql(issued) == "t"
+    assert api("dashboard", token)["role"] == "operator"
+    assert api(path, key, dict(change, revision=2, role="operator", enabled=False))["revision"] == 3
+    assert api(path, key, dict(change, revision=3, role="operator"))["revision"] == 4
+    api("dashboard", token, expected=401)
+    assert api("dashboard", key)["role"] == "admin"
+    sql("DELETE FROM google_oidc_identities WHERE subject='managed-fixture'; "
+        "DELETE FROM directory_sessions; UPDATE authentication_policy SET google_oidc_enabled=false")
+    print("PASS Admin Google allowlist edits, stale revision rejection and identity-scoped revocation")
+
+
 with tempfile.TemporaryDirectory() as td, socketserver.TCPServer(("127.0.0.1", 0), Bind) as fixture:
     cert, key, data = [Path(td) / name for name in ("cert", "key", "db")]
     sp.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -322,6 +369,7 @@ with tempfile.TemporaryDirectory() as td, socketserver.TCPServer(("127.0.0.1", 0
                 test()
                 password, codes = test_totp_enrollment(env["DATABASE_URL"])
                 test_authentication_policy(env["DATABASE_URL"], password, codes)
+                test_google_identity_admin(env["DATABASE_URL"], password)
                 test_google(env["DATABASE_URL"])
             finally:
                 proc.terminate()

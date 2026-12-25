@@ -372,3 +372,9 @@ Checkpoint `4e081a2` lulus [perubahan kebijakan Admin dan audit](https://github.
 Sesi Admin interaktif menampilkan dialog Autentikasi untuk dua toggle, kata sandi ulang, dan faktor saat kebijakan saat ini mewajibkannya. Jika perubahan menaikkan revisi, dialog meminta pengguna masuk kembali. Sesi interaktif juga menampilkan 2FA saya untuk melihat status dan mendaftarkan aplikasi autentikator dengan kunci manual. Konfirmasi menampilkan kode pemulihan sekali. Menutup dialog membersihkan isinya, termasuk jika respons pendaftaran datang terlambat. Uji DOM menyimulasikan respons pengaturan. Daftar izin Google lewat API Admin dan uji callback utuh dengan penyedia tiruan masih terbuka.
 
 [Rust push `c5b7c3b`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51667406646/job/159711140805) meminta format pada rute pendaftaran. Koreksi mengikuti rustfmt dan menjalankan ulang verifikasi UI serta lab.
+
+Checkpoint `8f2d6e9` lulus [uji UI dan lab](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51667651798), [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51667642314), [registrasi agen](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51667642343), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51667651695), dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51667651708).
+
+### Pengelolaan akses Google
+
+Migrasi 41 mengikat handoff dan sesi Google ke revisi identitas. Admin mencari subject Google dan mengatur status aktif serta peran Viewer atau Operator. Penyimpanan meminta autentikasi ulang dan faktor kedua sesuai kebijakan. Perubahan hanya mencabut sesi dan handoff identitas terkait. Mengaktifkan kembali identitas memerlukan login baru. Fixture PostgreSQL menguji revisi basi, pencabutan dan pembatasan peran. Alur lengkap dengan penyedia tiruan, uji 24 jam, pemulihan VM Ubuntu/OMV dan penerimaan Checkmk Ultimate tetap terbuka.
