@@ -147,9 +147,7 @@ impl GoogleClient {
             .header("content-type", "application/x-www-form-urlencoded")
             .body(Full::new(Bytes::from_owner(form)))
             .map_err(|_| GoogleClientError::Configuration)?;
-        let response = self
-            .provider_request(TOKEN_HOST, request, 32_768)
-            .await?;
+        let response = self.provider_request(TOKEN_HOST, request, 32_768).await?;
         let token: TokenResponse =
             serde_json::from_slice(&response).map_err(|_| GoogleClientError::Token)?;
         let token = Zeroizing::new(token.id_token);
@@ -158,9 +156,7 @@ impl GoogleClient {
             .header("host", JWKS_HOST)
             .body(Full::new(Bytes::new()))
             .map_err(|_| GoogleClientError::Configuration)?;
-        let jwks = self
-            .provider_request(JWKS_HOST, request, 65_536)
-            .await?;
+        let jwks = self.provider_request(JWKS_HOST, request, 65_536).await?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| GoogleClientError::Configuration)?
@@ -180,7 +176,12 @@ impl GoogleClient {
         #[cfg(all(feature = "oidc-loopback-lab", target_os = "linux"))]
         if let Some(port) = self.lab_port {
             return self
-                .request("localhost", (std::net::Ipv4Addr::LOCALHOST, port), request, max_bytes)
+                .request(
+                    "localhost",
+                    (std::net::Ipv4Addr::LOCALHOST, port),
+                    request,
+                    max_bytes,
+                )
                 .await;
         }
         self.request(host, (host, 443), request, max_bytes).await
@@ -236,24 +237,31 @@ fn is_disposable_loopback() -> bool {
     let Ok(interfaces) = std::fs::read_to_string("/proc/net/dev") else {
         return false;
     };
-    let mut names = interfaces.lines().skip(2).filter_map(|line| {
-        line.split_once(':').map(|(name, _)| name.trim())
-    });
+    let mut names = interfaces
+        .lines()
+        .skip(2)
+        .filter_map(|line| line.split_once(':').map(|(name, _)| name.trim()));
     if names.next() != Some("lo") || names.next().is_some() {
         return false;
     }
     let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
         return false;
     };
-    let capless = status.lines().find_map(|line| line.strip_prefix("CapEff:"))
+    let capless = status
+        .lines()
+        .find_map(|line| line.strip_prefix("CapEff:"))
         .is_some_and(|value| !value.trim().is_empty() && value.trim().bytes().all(|c| c == b'0'));
     let Ok(mounts) = std::fs::read_to_string("/proc/self/mountinfo") else {
         return false;
     };
-    capless && mounts.lines().any(|line| {
-        let mut fields = line.split_whitespace().skip(4);
-        fields.next() == Some("/") && fields.next().is_some_and(|flags| flags.split(',').any(|flag| flag == "ro"))
-    })
+    capless
+        && mounts.lines().any(|line| {
+            let mut fields = line.split_whitespace().skip(4);
+            fields.next() == Some("/")
+                && fields
+                    .next()
+                    .is_some_and(|flags| flags.split(',').any(|flag| flag == "ro"))
+        })
 }
 
 #[cfg(test)]

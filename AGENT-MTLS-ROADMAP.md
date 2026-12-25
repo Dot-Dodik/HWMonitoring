@@ -388,3 +388,5 @@ Checkpoint `f5169ca` lulus [pengelolaan akses dan pencabutan sesi Google](https:
 ### Uji callback Google lengkap di loopback
 
 Job PR khusus membangun binary penerimaan dengan fitur `oidc-loopback-lab`. Jalur fixture hanya bisa dipilih di Linux non-root dengan satu antarmuka loopback, tanpa kapabilitas efektif, dan rootfs read-only. Binary paket memakai konfigurasi standar. Penyedia TLS sementara menerbitkan authorization code satu kali, memeriksa PKCE, dan menandatangani ID token sintetis. Uji menjalankan callback, JWKS, nonce salah, browser salah, penolakan replay, enkripsi faktor, dan empat kombinasi toggle dengan PostgreSQL sementara. Uji memakai Docker `--network none`. Kedua toggle tetap OFF secara default, versi paket tetap 0.3.0, dan gerbang infrastruktur serta penerimaan Ultimate tetap terbuka.
+
+[Rust push `965275d`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51708080099/job/159845307108) meminta format adapter lab. Koreksi ini mengikuti rustfmt. Bukti callback lengkap menunggu Actions.
