@@ -378,3 +378,5 @@ Checkpoint `8f2d6e9` lulus [uji UI dan lab](https://github.com/Dot-Dodik/HWMonit
 ### Pengelolaan akses Google
 
 Migrasi 41 mengikat handoff dan sesi Google ke revisi identitas. Admin mencari subject Google dan mengatur status aktif serta peran Viewer atau Operator. Penyimpanan meminta autentikasi ulang dan faktor kedua sesuai kebijakan. Perubahan hanya mencabut sesi dan handoff identitas terkait. Mengaktifkan kembali identitas memerlukan login baru. Fixture PostgreSQL menguji revisi basi, pencabutan dan pembatasan peran. Alur lengkap dengan penyedia tiruan, uji 24 jam, pemulihan VM Ubuntu/OMV dan penerimaan Checkmk Ultimate tetap terbuka.
+
+[Rust push `054f664`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51705993547/job/159838402078) meminta format handler identitas dan autentikasi ulang. Koreksi mengikuti rustfmt. Uji pengelolaan identitas masih menunggu hasil CI.

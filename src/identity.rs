@@ -363,35 +363,35 @@ pub(super) async fn verify_admin<'a>(
         local_password(a, password, false).await?;
     } else {
         let directory = a.directory.as_ref().ok_or(Code::FORBIDDEN)?;
-        let role = tokio::time::timeout(
-            Duration::from_secs(6),
-            directory.bind(subject, &password),
-        )
-        .await
-        .map_err(|_| Code::GATEWAY_TIMEOUT)??;
+        let role = tokio::time::timeout(Duration::from_secs(6), directory.bind(subject, &password))
+            .await
+            .map_err(|_| Code::GATEWAY_TIMEOUT)??;
         if role != Role::Admin {
             return Err(Code::FORBIDDEN);
         }
     }
     let proof = if row.get::<_, bool>(1) {
-        Some(
-            totp_login::prove(
-                a,
-                provider,
-                subject,
-                factor,
-                revision,
-            )
-            .await?,
-        )
+        Some(totp_login::prove(a, provider, subject, factor, revision).await?)
     } else {
         None
     };
     let (generation, step, recovery) = proof.map_or((None, None, None), |p| {
         (Some(p.generation), p.step, p.recovery)
     });
-    let digest = digest(&SHA256, token.as_bytes()).as_ref().try_into().map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
-    Ok(VerifiedAdmin { digest, username, provider, subject, revision, generation, step, recovery })
+    let digest = digest(&SHA256, token.as_bytes())
+        .as_ref()
+        .try_into()
+        .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+    Ok(VerifiedAdmin {
+        digest,
+        username,
+        provider,
+        subject,
+        revision,
+        generation,
+        step,
+        recovery,
+    })
 }
 
 #[cfg(unix)]
@@ -401,7 +401,15 @@ pub async fn change_authentication_policy(
     h: HeaderMap,
     Json(change): Json<AuthenticationPolicyChange>,
 ) -> Result<impl axum::response::IntoResponse> {
-    let admin = verify_admin(&a, &user, &h, change.password, change.second_factor.as_deref(), Some(change.revision)).await?;
+    let admin = verify_admin(
+        &a,
+        &user,
+        &h,
+        change.password,
+        change.second_factor.as_deref(),
+        Some(change.revision),
+    )
+    .await?;
     if change.google_oidc_enabled && a.google.is_none() {
         return Err(Code::CONFLICT);
     }

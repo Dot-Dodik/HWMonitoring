@@ -378,15 +378,22 @@ pub async fn identity_entry(
     if !valid_subject(&query.subject) {
         return Err(Code::BAD_REQUEST);
     }
-    let row = a.db.query_opt(
-        "SELECT role,enabled,revision FROM google_oidc_identities
+    let row =
+        a.db.query_opt(
+            "SELECT role,enabled,revision FROM google_oidc_identities
          WHERE issuer='https://accounts.google.com' AND subject=$1",
-        &[&query.subject],
-    ).await.map_err(db_err)?.ok_or(Code::NOT_FOUND)?;
-    Ok((no_store(), Json(serde_json::json!({
-        "subject": query.subject, "role": row.get::<_, String>(0),
-        "enabled": row.get::<_, bool>(1), "revision": row.get::<_, i64>(2)
-    }))))
+            &[&query.subject],
+        )
+        .await
+        .map_err(db_err)?
+        .ok_or(Code::NOT_FOUND)?;
+    Ok((
+        no_store(),
+        Json(serde_json::json!({
+            "subject": query.subject, "role": row.get::<_, String>(0),
+            "enabled": row.get::<_, bool>(1), "revision": row.get::<_, i64>(2)
+        })),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -416,19 +423,44 @@ pub async fn save_identity(
     if !valid_subject(&change.subject) || change.revision.is_some_and(|revision| revision < 1) {
         return Err(Code::BAD_REQUEST);
     }
-    let admin = identity::verify_admin(&a, &user, &headers, change.password, change.second_factor.as_deref(), None).await?;
+    let admin = identity::verify_admin(
+        &a,
+        &user,
+        &headers,
+        change.password,
+        change.second_factor.as_deref(),
+        None,
+    )
+    .await?;
     let role = match change.role {
         GoogleRole::Viewer => "viewer",
         GoogleRole::Operator => "operator",
     };
-    let row = a.db.query_one(
-        "SELECT save_google_identity($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
-        &[&admin.digest.as_slice(), &admin.username, &admin.provider, &admin.subject, &admin.revision,
-          &change.subject, &change.revision, &role, &change.enabled, &admin.generation,
-          &admin.step, &admin.recovery],
-    ).await.map_err(db_err)?;
+    let row =
+        a.db.query_one(
+            "SELECT save_google_identity($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+            &[
+                &admin.digest.as_slice(),
+                &admin.username,
+                &admin.provider,
+                &admin.subject,
+                &admin.revision,
+                &change.subject,
+                &change.revision,
+                &role,
+                &change.enabled,
+                &admin.generation,
+                &admin.step,
+                &admin.recovery,
+            ],
+        )
+        .await
+        .map_err(db_err)?;
     let revision: i64 = row.get::<_, Option<i64>>(0).ok_or(Code::CONFLICT)?;
-    Ok((no_store(), Json(serde_json::json!({
-        "subject": change.subject, "role": role, "enabled": change.enabled, "revision": revision
-    }))))
+    Ok((
+        no_store(),
+        Json(serde_json::json!({
+            "subject": change.subject, "role": role, "enabled": change.enabled, "revision": revision
+        })),
+    ))
 }
