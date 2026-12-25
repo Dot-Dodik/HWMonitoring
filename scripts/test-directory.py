@@ -48,7 +48,8 @@ def api(path, token=None, payload=None, expected=200):
         res = conn.getresponse()
         assert res.status == expected, (path, res.status, expected)
         body = res.read()
-        return json.loads(body) if body else None
+        json_response = res.getheader("Content-Type", "").startswith("application/json")
+        return json.loads(body) if body and (json_response or res.status < 400) else None
     finally:
         conn.close()
 
