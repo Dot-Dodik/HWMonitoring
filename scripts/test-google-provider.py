@@ -1,5 +1,6 @@
 """Run the Google callback against a TLS provider in a disposable, networkless lab."""
 import base64
+from contextlib import contextmanager
 import hashlib
 import hmac
 import http.client
@@ -190,11 +191,75 @@ def test(port, provider, tls_context, admin):
     headers = oidc()
     api("auth/google/finish", 428, payload={}, headers=headers)
     _, result = api("auth/google/finish", payload={"second_factor": google_codes[0]}, headers=headers)
-    assert api("dashboard", token=result["token"])[1]["actor"] == "google/" + SUBJECT
+    google_session = result["token"]
+    assert api("dashboard", token=google_session)[1]["actor"] == "google/" + SUBJECT
     headers = oidc()
     api("auth/google/finish", 401, payload={"second_factor": google_codes[0]}, headers=headers)
     api("auth/google/finish", payload={"second_factor": google_codes[1]}, headers=headers)
     print("PASS networkless Google callback, PKCE, TLS token/JWKS, browser binding, replay and four toggle combinations")
+    return primary, local_codes, google_session
+
+
+
+@contextmanager
+def running_server(binary, environment, port):
+    with sp.Popen([binary], env=environment) as child:
+        try:
+            for _ in range(120):
+                try:
+                    app(port, "/healthz")
+                    break
+                except ConnectionRefusedError:
+                    assert child.poll() is None, "acceptance server exited"
+                    time.sleep(.1)
+            else:
+                raise RuntimeError("acceptance server did not become ready")
+            yield
+        finally:
+            child.terminate()
+
+
+def restore_authentication(binary, environment, port, root, primary, recovery, old_google):
+    source = environment["DATABASE_URL"]
+    restored = source.rsplit("/", 1)[0] + "/oidc_restore"
+    dump = root / "auth.dump"
+
+    def sql(database, statement):
+        return sp.check_output(["psql", database, "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", statement],
+                               text=True).strip()
+
+    policy = "SELECT revision, google_oidc_enabled, totp_enabled FROM authentication_policy"
+    expected = "4|t|t"
+    assert sql(source, policy) == expected
+    sp.run(["pg_dump", "-Fc", "-f", dump, source], check=True)
+    sql(source, "CREATE DATABASE oidc_restore")
+    sp.run(["pg_restore", "--exit-on-error", "--single-transaction", "-d", restored, dump], check=True)
+    assert sql(restored, policy) == expected
+    for table in ("totp_factors", "totp_recovery_codes"):
+        manifest = f"SELECT md5(string_agg(to_jsonb(r)::text, '' ORDER BY to_jsonb(r)::text)) FROM {table} r"
+        assert sql(source, manifest) == sql(restored, manifest)
+    assert int(sql(restored, "SELECT count(*) FROM google_oidc_sessions")) > 0
+    sql(restored, """DELETE FROM directory_sessions; DELETE FROM google_oidc_sessions;
+        DELETE FROM oidc_login_attempts; DELETE FROM google_oidc_grants; DELETE FROM totp_enrollment_requests""")
+
+    changed = dict(environment, DATABASE_URL=restored)
+    changed.pop("TOTP_STORAGE_KEY")
+    with running_server(binary, changed, port):
+        app(port, "/api/dashboard", 401, token=old_google)
+        assert app(port, "/api/auth/options")[1] == {"totp_enabled": True}
+        assert app(port, "/api/auth/google")[1] == {"enabled": False}
+        app(port, "/api/local-admin", 401, payload={**primary, "second_factor": recovery[0]})
+        _, login = app(port, "/api/local-admin", payload={**primary, "second_factor": recovery[2]})
+        _, state = app(port, "/api/auth-policy", token=login["token"], payload={
+            "revision": 4, "google_oidc_enabled": False, "totp_enabled": False,
+            "password": primary["password"], "second_factor": recovery[3],
+        })
+        assert state == {"revision": 5, "google_oidc_enabled": False, "totp_enabled": False}
+        app(port, "/api/dashboard", 401, token=login["token"])
+        _, login = app(port, "/api/local-admin", payload=primary)
+        assert app(port, "/api/dashboard", token=login["token"])[1]["actor"] == "local/hwadmin"
+    assert sql(source, policy) == expected
+    print("PASS isolated PostgreSQL restore, old-session cleanup, spent-code rejection and Admin recovery without the vault key")
 
 
 def free_port():
@@ -254,23 +319,13 @@ def main(binary):
                            GOOGLE_OIDC_STATE_KEY=encoded(secrets.token_bytes(32)),
                            TOTP_STORAGE_KEY=encoded(secrets.token_bytes(32)),
                            HWM_GOOGLE_OIDC_LOOPBACK_LAB=str(provider.server_port))
-                with sp.Popen([binary], env=env) as child:
+                with running_server(binary, env, app_port):
                     try:
-                        for _ in range(120):
-                            try:
-                                app(app_port, "/healthz")
-                                break
-                            except ConnectionRefusedError:
-                                assert child.poll() is None, "acceptance server exited"
-                                time.sleep(.1)
-                        else:
-                            raise RuntimeError("acceptance server did not become ready")
-                        test(app_port, provider, ssl.create_default_context(cafile=str(ca)), admin)
+                        primary, codes, old_google = test(app_port, provider, ssl.create_default_context(cafile=str(ca)), admin)
                     except Exception:
                         print("Synthetic provider requests:", provider.requests, flush=True)
                         raise
-                    finally:
-                        child.terminate()
+                restore_authentication(binary, env, app_port, root, primary, codes, old_google)
             finally:
                 sp.run(ctl + ["-m", "fast", "stop"], check=True)
                 provider.shutdown()

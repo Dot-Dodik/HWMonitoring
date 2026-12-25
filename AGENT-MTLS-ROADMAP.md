@@ -392,3 +392,9 @@ Job PR khusus membangun binary penerimaan dengan fitur `oidc-loopback-lab`. Jalu
 [Rust push `965275d`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51708080099/job/159845307108) meminta format adapter lab. Koreksi ini mengikuti rustfmt. Bukti callback lengkap menunggu Actions.
 
 [Lab `b8e10e8`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51708202112/job/159845718195) mencapai callback dan menerima 503. Fixture berikut membuat CA dan sertifikat server localhost terpisah, membingkai respons HTTP dengan panjang yang eksplisit, dan mencatat nama rute sintetis bila terjadi kegagalan. Uji ulang menentukan hasilnya.
+
+Checkpoint `59127ba` lulus [callback Google lengkap dan empat kombinasi toggle](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51708490901/job/159846663968), [Rust PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51708490856), [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51708484684), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51708490860), dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51708490841).
+
+### Pemulihan akses dari salinan PostgreSQL
+
+Uji lanjutan menyalin database autentikasi sintetis ke database baru di kontainer loopback. Uji membandingkan ciphertext dan digest pemulihan, membersihkan percobaan sementara serta sesi pada salinan, lalu memulai server salinan tanpa kunci TOTP. Uji memeriksa penolakan kode yang sudah habis dan pemulihan akses Admin dengan kode tersisa. Skenario memeriksa konsistensi aplikasi dan database. Pemulihan mesin Ubuntu/OMV secara penuh dan uji 10.000 host selama 24 jam tetap terbuka.
