@@ -382,3 +382,9 @@ Migrasi 41 mengikat handoff dan sesi Google ke revisi identitas. Admin mencari s
 [Rust push `054f664`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51705993547/job/159838402078) meminta format handler identitas dan autentikasi ulang. Koreksi mengikuti rustfmt. Uji pengelolaan identitas masih menunggu hasil CI.
 
 [Lab `3c44426`](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51706177686/job/159839005682) menerima HTTP 422 saat fixture mencoba peran Admin. Helper Python kemudian keliru membaca respons teks sebagai JSON. Koreksi membedakan tipe respons untuk status kegagalan.
+
+Checkpoint `f5169ca` lulus [pengelolaan akses dan pencabutan sesi Google](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51706837688/job/159841175830), [Rust push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51706830386), [Windows](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51706837727) dan [Android](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51706837784).
+
+### Uji callback Google lengkap di loopback
+
+Job PR khusus membangun binary penerimaan dengan fitur `oidc-loopback-lab`. Jalur fixture hanya bisa dipilih di Linux non-root dengan satu antarmuka loopback, tanpa kapabilitas efektif, dan rootfs read-only. Binary paket memakai konfigurasi standar. Penyedia TLS sementara menerbitkan authorization code satu kali, memeriksa PKCE, dan menandatangani ID token sintetis. Uji menjalankan callback, JWKS, nonce salah, browser salah, penolakan replay, enkripsi faktor, dan empat kombinasi toggle dengan PostgreSQL sementara. Uji memakai Docker `--network none`. Kedua toggle tetap OFF secara default, versi paket tetap 0.3.0, dan gerbang infrastruktur serta penerimaan Ultimate tetap terbuka.

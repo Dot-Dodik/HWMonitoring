@@ -29,6 +29,8 @@ pub struct GoogleClient {
     client_secret: Zeroizing<String>,
     redirect_uri: Url,
     connector: TlsConnector,
+    #[cfg(all(feature = "oidc-loopback-lab", target_os = "linux"))]
+    lab_port: Option<u16>,
 }
 
 #[derive(Debug)]
@@ -86,11 +88,27 @@ impl GoogleClient {
             client_secret,
             redirect_uri,
             connector: TlsConnector::from(Arc::new(config)),
+            #[cfg(all(feature = "oidc-loopback-lab", target_os = "linux"))]
+            lab_port: None,
         })
+    }
+
+    #[cfg(all(feature = "oidc-loopback-lab", target_os = "linux"))]
+    pub fn with_loopback_lab(mut self, port: u16) -> Result<Self, GoogleClientError> {
+        if port == 0 || !is_disposable_loopback() {
+            return Err(GoogleClientError::Configuration);
+        }
+        self.lab_port = Some(port);
+        Ok(self)
     }
 
     pub fn authorization_url(&self, attempt: &OidcAttempt) -> Url {
         let mut url = Url::parse(AUTHORIZATION_URL).expect("Google authorization URL");
+        #[cfg(all(feature = "oidc-loopback-lab", target_os = "linux"))]
+        if let Some(port) = self.lab_port {
+            url.set_host(Some("localhost")).expect("lab host");
+            url.set_port(Some(port)).expect("lab port");
+        }
         url.query_pairs_mut()
             .append_pair("client_id", &self.client_id)
             .append_pair("redirect_uri", self.redirect_uri.as_str())
@@ -130,7 +148,7 @@ impl GoogleClient {
             .body(Full::new(Bytes::from_owner(form)))
             .map_err(|_| GoogleClientError::Configuration)?;
         let response = self
-            .request(TOKEN_HOST, (TOKEN_HOST, 443), request, 32_768)
+            .provider_request(TOKEN_HOST, request, 32_768)
             .await?;
         let token: TokenResponse =
             serde_json::from_slice(&response).map_err(|_| GoogleClientError::Token)?;
@@ -141,7 +159,7 @@ impl GoogleClient {
             .body(Full::new(Bytes::new()))
             .map_err(|_| GoogleClientError::Configuration)?;
         let jwks = self
-            .request(JWKS_HOST, (JWKS_HOST, 443), request, 65_536)
+            .provider_request(JWKS_HOST, request, 65_536)
             .await?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -151,6 +169,21 @@ impl GoogleClient {
             GoogleTokenKeys::from_trusted_jwks(&jwks).map_err(|_| GoogleClientError::Token)?;
         keys.verify(&token, &self.client_id, &secrets.nonce, now)
             .map_err(|_| GoogleClientError::Token)
+    }
+
+    async fn provider_request(
+        &self,
+        host: &'static str,
+        request: Request<Full<Bytes>>,
+        max_bytes: usize,
+    ) -> Result<Bytes, GoogleClientError> {
+        #[cfg(all(feature = "oidc-loopback-lab", target_os = "linux"))]
+        if let Some(port) = self.lab_port {
+            return self
+                .request("localhost", (std::net::Ipv4Addr::LOCALHOST, port), request, max_bytes)
+                .await;
+        }
+        self.request(host, (host, 443), request, max_bytes).await
     }
 
     async fn request(
@@ -192,6 +225,35 @@ impl GoogleClient {
         .await
         .map_err(|_| GoogleClientError::Provider)?
     }
+}
+
+#[cfg(all(feature = "oidc-loopback-lab", target_os = "linux"))]
+fn is_disposable_loopback() -> bool {
+    // SAFETY: geteuid takes no arguments and has no side effects.
+    if unsafe { libc::geteuid() } == 0 {
+        return false;
+    }
+    let Ok(interfaces) = std::fs::read_to_string("/proc/net/dev") else {
+        return false;
+    };
+    let mut names = interfaces.lines().skip(2).filter_map(|line| {
+        line.split_once(':').map(|(name, _)| name.trim())
+    });
+    if names.next() != Some("lo") || names.next().is_some() {
+        return false;
+    }
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return false;
+    };
+    let capless = status.lines().find_map(|line| line.strip_prefix("CapEff:"))
+        .is_some_and(|value| !value.trim().is_empty() && value.trim().bytes().all(|c| c == b'0'));
+    let Ok(mounts) = std::fs::read_to_string("/proc/self/mountinfo") else {
+        return false;
+    };
+    capless && mounts.lines().any(|line| {
+        let mut fields = line.split_whitespace().skip(4);
+        fields.next() == Some("/") && fields.next().is_some_and(|flags| flags.split(',').any(|flag| flag == "ro"))
+    })
 }
 
 #[cfg(test)]

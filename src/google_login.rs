@@ -50,9 +50,18 @@ impl GoogleLogin {
             .as_slice()
             .try_into()
             .expect("invalid GOOGLE_OIDC_STATE_KEY length");
+        let provider = GoogleClient::new(client_id, secret, redirect)
+            .expect("invalid Google OIDC configuration");
+        #[cfg(all(feature = "oidc-loopback-lab", target_os = "linux"))]
+        let provider = match std::env::var("HWM_GOOGLE_OIDC_LOOPBACK_LAB") {
+            Ok(port) => provider
+                .with_loopback_lab(port.parse().expect("invalid OIDC lab port"))
+                .expect("OIDC lab requires a capability-free loopback container with a read-only root"),
+            Err(std::env::VarError::NotPresent) => provider,
+            Err(_) => panic!("invalid OIDC lab configuration"),
+        };
         Some(Self {
-            provider: GoogleClient::new(client_id, secret, redirect)
-                .expect("invalid Google OIDC configuration"),
+            provider,
             cipher: OidcAttemptCipher::new(key).expect("Google OIDC state encryption"),
             origin,
             starts: Mutex::new((Instant::now(), 0)),
