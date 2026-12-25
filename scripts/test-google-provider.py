@@ -36,17 +36,23 @@ def openssl(*args, data=None):
 
 
 class Provider(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, *_):
         return
 
     def json_response(self, body):
+        payload = json.dumps(body).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(json.dumps(body).encode())
+        self.wfile.write(payload)
 
     def do_GET(self):
         path = urlsplit(self.path)
+        self.server.requests.append(("GET", path.path))
         if path.path == "/oauth2/v3/certs":
             self.json_response({"keys": [self.server.jwk]})
             return
@@ -59,9 +65,12 @@ class Provider(http.server.BaseHTTPRequestHandler):
         self.server.codes[code] = (query["code_challenge"][0], query["nonce"][0])
         self.send_response(303)
         self.send_header("Location", REDIRECT + "?" + urlencode({"code": code, "state": query["state"][0]}))
+        self.send_header("Content-Length", "0")
+        self.send_header("Connection", "close")
         self.end_headers()
 
     def do_POST(self):
+        self.server.requests.append(("POST", urlsplit(self.path).path))
         assert self.path == "/token"
         data = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode(), strict_parsing=True)
         assert data["client_id"] == [CLIENT] and data["client_secret"] == [SECRET]
@@ -199,15 +208,27 @@ def main(binary):
     assert [line.split(":")[0].strip() for line in Path("/proc/net/dev").read_text().splitlines()[2:]] == ["lo"]
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
-        cert, key, signer = (root / name for name in ("tls.crt", "tls.key", "sign.key"))
+        ca, ca_key, cert, key, csr, extensions, signer = (
+            root / name for name in ("ca.crt", "ca.key", "tls.crt", "tls.key", "tls.csr", "tls.ext", "sign.key")
+        )
         openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-                "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
-                "-addext", "basicConstraints=critical,CA:FALSE",
-                "-out", str(cert), "-keyout", str(key))
+                "-subj", "/CN=HWMonitoring loopback test CA",
+                "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+                "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                "-out", str(ca), "-keyout", str(ca_key))
+        openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
+                "-out", str(csr), "-keyout", str(key))
+        extensions.write_text("basicConstraints=critical,CA:FALSE\n"
+                              "keyUsage=critical,digitalSignature,keyEncipherment\n"
+                              "extendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost\n")
+        openssl("x509", "-req", "-in", str(csr), "-CA", str(ca), "-CAkey", str(ca_key),
+                "-CAcreateserial", "-days", "1", "-extfile", str(extensions), "-out", str(cert))
+        openssl("verify", "-CAfile", str(ca), "-verify_hostname", "localhost", str(cert))
         openssl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", str(signer))
         modulus = openssl("rsa", "-in", str(signer), "-noout", "-modulus").decode().strip().split("=")[1]
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
             provider.signer, provider.codes, provider.wrong_nonce = signer, {}, False
+            provider.requests = []
             provider.jwk = {"kid": "synthetic-key", "kty": "RSA", "use": "sig", "alg": "RS256",
                             "n": encoded(bytes.fromhex(modulus)), "e": "AQAB"}
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -229,7 +250,7 @@ def main(binary):
                            BIND_ADDR=f"127.0.0.1:{app_port}",
                            DATABASE_URL=f"postgresql://postgres@127.0.0.1:{db_port}/postgres",
                            GOOGLE_OIDC_CLIENT_ID=CLIENT, GOOGLE_OIDC_CLIENT_SECRET=SECRET,
-                           GOOGLE_OIDC_REDIRECT_URI=REDIRECT, SSL_CERT_FILE=str(cert),
+                           GOOGLE_OIDC_REDIRECT_URI=REDIRECT, SSL_CERT_FILE=str(ca),
                            GOOGLE_OIDC_STATE_KEY=encoded(secrets.token_bytes(32)),
                            TOTP_STORAGE_KEY=encoded(secrets.token_bytes(32)),
                            HWM_GOOGLE_OIDC_LOOPBACK_LAB=str(provider.server_port))
@@ -244,7 +265,10 @@ def main(binary):
                                 time.sleep(.1)
                         else:
                             raise RuntimeError("acceptance server did not become ready")
-                        test(app_port, provider, ssl.create_default_context(cafile=str(cert)), admin)
+                        test(app_port, provider, ssl.create_default_context(cafile=str(ca)), admin)
+                    except Exception:
+                        print("Synthetic provider requests:", provider.requests, flush=True)
+                        raise
                     finally:
                         child.terminate()
             finally:
