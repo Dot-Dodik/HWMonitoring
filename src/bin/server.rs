@@ -17,18 +17,33 @@ type Code = StatusCode;
 type Result<T> = std::result::Result<T, Code>;
 #[path = "../cmkagent.rs"]
 mod cmkagent;
+#[cfg(unix)]
+#[path = "../google_login.rs"]
+mod google_login;
 #[path = "../ingestion.rs"]
 mod ingestion;
 #[path = "../layouts.rs"]
 mod layouts;
 #[path = "../management.rs"]
 mod management;
+#[cfg(unix)]
+#[path = "../receiver_lab.rs"]
+mod receiver_lab;
 #[path = "../rules.rs"]
 mod rules;
 #[path = "../snmp.rs"]
 mod snmp;
+#[cfg(unix)]
+#[path = "../totp_login.rs"]
+mod totp_login;
 struct App {
+    #[cfg(unix)]
+    enrollment: Option<receiver_lab::EnrollmentSite>,
     directory: Option<identity::Directory>,
+    #[cfg(unix)]
+    google: Option<google_login::GoogleLogin>,
+    #[cfg(unix)]
+    totp: Option<rustmon::authentication::totp::TotpStorageKey>,
     pull: management::Pull,
     db: Client,
     writers: ingestion::Writers,
@@ -405,7 +420,7 @@ async fn health(State(a): Shared) -> Result<Code> {
 }
 // A draft describes a single branch of the proposed folder tree.
 // The path is structural: no arbitrary parent pointers or cross-site moves.
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct DraftLayer {
     name: String,
@@ -413,20 +428,162 @@ struct DraftLayer {
     attributes: std::collections::BTreeMap<String, String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct DraftTarget {
     id: i64,
     revision: i64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct FolderDraft {
     site: String,
     targets: Vec<DraftTarget>,
     folders: Vec<DraftLayer>,
     overrides: DraftLayer,
+}
+
+fn folder_threshold(raw: &str, unit: &str) -> Result<[f64; 2]> {
+    let (warn, crit) = raw.split_once('/').ok_or(Code::BAD_REQUEST)?;
+    let warn: f64 = warn.trim().parse().map_err(|_| Code::BAD_REQUEST)?;
+    let crit: f64 = crit.trim().parse().map_err(|_| Code::BAD_REQUEST)?;
+    if !rules::valid_limits(unit, Some(warn), Some(crit)) {
+        return Err(Code::BAD_REQUEST);
+    }
+    Ok([warn, crit])
+}
+
+// Local check names are display names. Keep comma and equals reserved for the
+// folder editor's name=value list, and preserve exact case and inner spaces.
+fn valid_local_folder_key(key: &str) -> bool {
+    key.len() <= 100
+        && key.strip_prefix("hw.local.").is_some_and(|name| {
+            !name.is_empty()
+                && name.trim() == name
+                && !name
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, ',' | '='))
+        })
+}
+
+fn metric_limits(value: &str) -> Result<Value> {
+    let (unit, limits) = value.split_once('/').ok_or(Code::BAD_REQUEST)?;
+    let [warn, crit] = folder_threshold(limits, unit)?;
+    Ok(serde_json::json!([warn, crit, unit]))
+}
+
+fn schedule_minute(raw: &str) -> Result<u32> {
+    let (hour, minute) = raw.split_once(':').ok_or(Code::BAD_REQUEST)?;
+    let valid = |part: &str| part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit());
+    if !valid(hour) || !valid(minute) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let hour: u32 = hour.parse().map_err(|_| Code::BAD_REQUEST)?;
+    let minute: u32 = minute.parse().map_err(|_| Code::BAD_REQUEST)?;
+    if hour > 24 || minute > 59 || (hour == 24 && minute != 0) {
+        return Err(Code::BAD_REQUEST);
+    }
+    Ok(hour * 60 + minute)
+}
+
+#[derive(serde::Serialize)]
+struct ServiceWindow {
+    first_day: u32,
+    last_day: u32,
+    opens: u32,
+    closes: u32,
+}
+
+fn service_window(raw: &str) -> Result<(ServiceWindow, String)> {
+    let parts: Vec<_> = raw.split('/').collect();
+    let [days, opening, closing] = parts.as_slice() else {
+        return Err(Code::BAD_REQUEST);
+    };
+    let (first, last) = days.split_once('-').ok_or(Code::BAD_REQUEST)?;
+    if first.len() != 1 || last.len() != 1 {
+        return Err(Code::BAD_REQUEST);
+    }
+    let first_day: u32 = first.parse().map_err(|_| Code::BAD_REQUEST)?;
+    let last_day: u32 = last.parse().map_err(|_| Code::BAD_REQUEST)?;
+    let opens = schedule_minute(opening)?;
+    let closes = schedule_minute(closing)?;
+    if first_day == 0 || last_day > 7 || first_day > last_day || opens >= closes {
+        return Err(Code::BAD_REQUEST);
+    }
+    let window = ServiceWindow {
+        first_day,
+        last_day,
+        opens,
+        closes,
+    };
+    let label = format!("Hari ISO {first_day}–{last_day} {opening}–{closing}");
+    Ok((window, label))
+}
+
+fn service_schedule(raw: &str, source: &str) -> Result<Value> {
+    use serde_json::json;
+
+    let shifts: Vec<_> = raw.split('+').collect();
+    if shifts.len() > 4 {
+        return Err(Code::BAD_REQUEST);
+    }
+    let (windows, labels): (Vec<_>, Vec<_>) = shifts
+        .into_iter()
+        .map(service_window)
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .unzip();
+    for (i, window) in windows.iter().enumerate() {
+        if windows[..i].iter().any(|other| {
+            window.first_day <= other.last_day
+                && other.first_day <= window.last_day
+                && window.opens < other.closes
+                && other.opens < window.closes
+        }) {
+            return Err(Code::BAD_REQUEST);
+        }
+    }
+    let mut schedule = match windows.as_slice() {
+        [window] => serde_json::to_value(window).map_err(|_| Code::BAD_REQUEST)?,
+        _ => json!({"windows": windows}),
+    };
+    schedule["label"] = json!(labels.join(" + "));
+    schedule["source"] = json!(source);
+    Ok(schedule)
+}
+
+fn service_excluded_dates(raw: &str, source: &str) -> Result<Value> {
+    let mut dates = std::collections::BTreeSet::new();
+    if raw != "none" {
+        for date in raw.split('+') {
+            let parts: Vec<_> = date.split('-').collect();
+            let [year, month, day] = parts.as_slice() else {
+                return Err(Code::BAD_REQUEST);
+            };
+            if year.len() != 4
+                || month.len() != 2
+                || day.len() != 2
+                || parts
+                    .iter()
+                    .any(|part| !part.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return Err(Code::BAD_REQUEST);
+            }
+            let year: i32 = year.parse().map_err(|_| Code::BAD_REQUEST)?;
+            let month: u8 = month.parse().map_err(|_| Code::BAD_REQUEST)?;
+            let day: u8 = day.parse().map_err(|_| Code::BAD_REQUEST)?;
+            let month = time::Month::try_from(month).map_err(|_| Code::BAD_REQUEST)?;
+            if year == 0
+                || time::Date::from_calendar_date(year, month, day).is_err()
+                || !dates.insert(date)
+                || dates.len() > 12
+            {
+                return Err(Code::BAD_REQUEST);
+            }
+        }
+    }
+    Ok(serde_json::json!({"dates": dates, "source": source}))
 }
 
 fn resolve_folder(draft: &FolderDraft) -> Result<Value> {
@@ -441,6 +598,9 @@ fn resolve_folder(draft: &FolderDraft) -> Result<Value> {
     }
     let mut path = String::new();
     let mut effective = json!({"tags": {}, "attributes": {}});
+    let mut thresholds = json!({});
+    let mut service_hours = None;
+    let mut excluded_dates = None;
     let layers = draft.folders.iter().chain([&draft.overrides]);
     for (depth, layer) in layers.enumerate() {
         let source = if depth == draft.folders.len() {
@@ -458,18 +618,61 @@ fn resolve_folder(draft: &FolderDraft) -> Result<Value> {
                 return Err(Code::BAD_REQUEST);
             }
             for (key, value) in entries {
-                if !rustmon::valid_id(key)
+                let valid_key = if kind == "attributes" && key.starts_with("hw.local.") {
+                    valid_local_folder_key(key)
+                } else {
+                    rustmon::valid_id(key)
+                };
+                if !valid_key
                     || value.trim().is_empty()
                     || value.len() > 160
                     || value.chars().any(char::is_control)
                 {
                     return Err(Code::BAD_REQUEST);
                 }
+                if kind == "attributes" {
+                    let service = match key.as_str() {
+                        "hw.cpu_pct" => Some("CPU"),
+                        "hw.memory_pct" => Some("Memory"),
+                        "hw.disk_pct" => Some("Filesystem /"),
+                        _ => None,
+                    };
+                    if key == "hw.service_hours" {
+                        service_hours = Some(service_schedule(value, source)?);
+                    } else if key == "hw.service_excluded_dates" {
+                        excluded_dates = Some(service_excluded_dates(value, source)?);
+                    }
+                    if let Some(name) = service {
+                        let [warn, crit] = folder_threshold(value, "%")?;
+                        if warn >= crit {
+                            return Err(Code::BAD_REQUEST);
+                        }
+                        thresholds[name] = json!([warn, crit]);
+                    } else if let Some(name) = key.strip_prefix("hw.metric.") {
+                        if !rustmon::valid_id(name) || matches!(name, "CPU" | "Memory") {
+                            return Err(Code::BAD_REQUEST);
+                        }
+                        thresholds[name] = metric_limits(value)?;
+                    } else if let Some(name) = key.strip_prefix("hw.local.") {
+                        thresholds[format!("local:{name}")] = metric_limits(value)?;
+                    }
+                }
                 effective[kind][key.as_str()] = json!({"value": value, "source": source});
             }
         }
     }
-    Ok(json!({"path": path, "effective": effective}))
+    let mut resolved = json!({
+        "path": path,
+        "effective": effective,
+        "thresholds": thresholds
+    });
+    if let Some(hours) = service_hours {
+        resolved["service_hours"] = hours;
+    }
+    if let Some(exclusions) = excluded_dates {
+        resolved["service_excluded_dates"] = exclusions;
+    }
+    Ok(resolved)
 }
 
 async fn folder_preview(
@@ -515,6 +718,159 @@ async fn folder_preview(
     Ok(Json(preview))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FolderStorage {
+    site: String,
+    targets: Vec<DraftTarget>,
+    save: Option<FolderDraft>,
+    #[serde(default)]
+    activate: bool,
+    revision: Option<i64>,
+}
+
+async fn folder_storage(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Json(request): Json<FolderStorage>,
+) -> Result<Json<Value>> {
+    user.require(Role::Admin)?;
+    let site = request.site;
+    if !rustmon::valid_id(&site) || !(1..=50).contains(&request.targets.len()) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let mut targets = std::collections::BTreeMap::new();
+    for target in request.targets {
+        if target.id <= 0 || target.revision <= 0 {
+            return Err(Code::BAD_REQUEST);
+        }
+        if targets.insert(target.id, target.revision).is_some() {
+            return Err(Code::BAD_REQUEST);
+        }
+    }
+    let ids: Vec<i64> = targets.keys().copied().collect();
+    let versions: Vec<i64> = targets.values().copied().collect();
+    let revision = request.revision;
+    let body = match request.save {
+        Some(draft) => {
+            let resolved = resolve_folder(&draft)?;
+            if draft.site != site
+                || revision.is_none_or(|v| v < 0)
+                || draft.targets.len() != targets.len()
+            {
+                return Err(Code::BAD_REQUEST);
+            }
+            for item in &draft.targets {
+                if targets.remove(&item.id) != Some(item.revision) {
+                    return Err(Code::CONFLICT);
+                }
+            }
+            let value = serde_json::to_value(draft).map_err(|_| Code::BAD_REQUEST)?;
+            if request.activate {
+                Some(serde_json::json!({"draft":value,"resolved":resolved}))
+            } else {
+                Some(value)
+            }
+        }
+        None if revision.is_none() && !request.activate => None,
+        None => return Err(Code::BAD_REQUEST),
+    };
+    let sql = if request.activate {
+        "SELECT apply_folder_draft($1,$2,$3,$4,$5,$6)"
+    } else {
+        include_str!("../folder-storage.sql")
+    };
+    let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
+        &[&user.actor, &site, &ids, &versions, &body, &revision];
+    let row = a.db.query_opt(sql, params).await.map_err(db_err)?;
+    let result: Option<Value> = row.ok_or(Code::CONFLICT)?.get(0);
+    Ok(Json(result.ok_or(Code::CONFLICT)?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TreeRequest {
+    site: String,
+    #[serde(default)]
+    source: Vec<String>,
+    #[serde(default)]
+    destination: Vec<String>,
+    expected: Option<Value>,
+}
+
+async fn folder_tree(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Json(request): Json<TreeRequest>,
+) -> Result<Json<Value>> {
+    user.require(Role::Admin)?;
+    let TreeRequest {
+        site,
+        source,
+        destination,
+        expected,
+    } = request;
+    if !rustmon::valid_id(&site) {
+        return Err(Code::BAD_REQUEST);
+    }
+    if expected.is_some() {
+        let invalid = |s: &String| !rustmon::valid_id(s) || s == "." || s == "..";
+        for path in [&source, &destination] {
+            if !(1..=8).contains(&path.len()) || path.iter().any(invalid) {
+                return Err(Code::BAD_REQUEST);
+            }
+        }
+        if destination.starts_with(&source) {
+            return Err(Code::CONFLICT);
+        }
+    } else if !source.is_empty() || !destination.is_empty() {
+        return Err(Code::BAD_REQUEST);
+    }
+    let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
+        &[&user.actor, &site, &source, &destination, &expected];
+    let sql = "SELECT edit_folder_tree($1,$2,$3,$4,$5)";
+    let row = a.db.query_one(sql, params).await.map_err(db_err)?;
+    let result: Option<Value> = row.get(0);
+    Ok(Json(result.ok_or(Code::CONFLICT)?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActiveFolderFilter {
+    site: String,
+    #[serde(default)]
+    after: String,
+}
+
+async fn active_folders(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Query(filter): Query<ActiveFolderFilter>,
+) -> Result<Json<Value>> {
+    user.require(Role::Admin)?;
+    let valid_cursor = match filter.after.strip_prefix('/') {
+        Some(path) => {
+            let parts: Vec<_> = path.split('/').collect();
+            (1..=8).contains(&parts.len())
+                && parts
+                    .iter()
+                    .all(|name| rustmon::valid_id(name) && !matches!(*name, "." | ".."))
+        }
+        None => filter.after.is_empty(),
+    };
+    if !rustmon::valid_id(&filter.site) || !valid_cursor {
+        return Err(Code::BAD_REQUEST);
+    }
+    let row =
+        a.db.query_one(
+            include_str!("../folder-active.sql"),
+            &[&filter.site, &filter.after],
+        )
+        .await
+        .map_err(db_err)?;
+    Ok(Json(row.get(0)))
+}
+
 #[tokio::main]
 async fn main() {
     let role = std::env::var("POLL_ROLE").unwrap_or("embedded".into());
@@ -535,6 +891,13 @@ async fn main() {
         assert!(admin != agent, "separate keys required");
         (admin, agent)
     };
+    #[cfg(unix)]
+    let receiver = receiver_lab::LabConfig::load(&role);
+    #[cfg(not(unix))]
+    assert!(
+        std::env::var_os("HWMON_AGENT_RECEIVER_LAB").is_none(),
+        "agent receiver lab requires Unix"
+    );
     let mut db = ingestion::connect().await;
     if role != "worker" {
         // Never repeat DDL while another replica is preparing queries.
@@ -626,6 +989,201 @@ async fn main() {
                 .await
                 .expect("service maintenance history");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (28) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("agent registry migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../agent-enrollment.sql"))
+                .await
+                .expect("agent enrollment registry");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (29) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("agent rotation migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../agent-rotation.sql"))
+                .await
+                .expect("agent leaf rotation");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (30) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("agent revocation migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../agent-revocation.sql"))
+                .await
+                .expect("agent leaf revocation");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (31) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("agent recovery migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../agent-recovery.sql"))
+                .await
+                .expect("agent identity recovery");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (32) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("authentication policy migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../authentication-policy.sql"))
+                .await
+                .expect("authentication policy");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (33) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("OIDC attempt migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../oidc-attempt.sql"))
+                .await
+                .expect("OIDC attempt state");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (34) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("Google identity migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../google-identity.sql"))
+                .await
+                .expect("Google identity allowlist");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (35) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("Google session migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../google-session.sql"))
+                .await
+                .expect("Google login grants and sessions");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (36) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("TOTP factor migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../totp-factor.sql"))
+                .await
+                .expect("TOTP factor and recovery storage");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (37) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("TOTP enrollment migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../totp-enrollment.sql"))
+                .await
+                .expect("TOTP enrollment requests");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (38) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("TOTP login migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../totp-session.sql"))
+                .await
+                .expect("local and LDAP session policy");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (39) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("Google second-factor migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../google-totp.sql"))
+                .await
+                .expect("Google TOTP session verification");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (40) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("authentication policy change migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../auth-policy-change.sql"))
+                .await
+                .expect("reauthenticated authentication policy changes");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (41) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("Google identity management migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../google-identity-management.sql"))
+                .await
+                .expect("Google identity revision and Admin allowlist");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (42) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("folder migration") == 1 {
+            tx.batch_execute(include_str!("../folder-drafts.sql"))
+                .await
+                .expect("folder drafts");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (43) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("tree migration") == 1 {
+            tx.batch_execute(include_str!("../folder-tree.sql"))
+                .await
+                .expect("folder tree");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (44) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("folder history") == 1 {
+            tx.batch_execute(include_str!("../folder-history.sql"))
+                .await
+                .expect("folder activation history");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (45) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("folder rules") == 1 {
+            tx.batch_execute("ALTER TABLE monitored_hosts ADD COLUMN folder_thresholds jsonb")
+                .await
+                .expect("materialize active folder thresholds");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (46) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("layout sharing migration")
+            == 1
+        {
+            tx.batch_execute(layouts::SHARING_MIGRATION)
+                .await
+                .expect("layout readers");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (47) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("folder conflicts") == 1 {
+            tx.batch_execute(include_str!("../folder-activate.sql"))
+                .await
+                .expect("folder activation guard");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -658,6 +1216,10 @@ async fn main() {
         .expect("MAX_PENDING_PUSH must be numeric");
     assert!((1..=1024).contains(&limit), "invalid MAX_PENDING_PUSH");
     let a = Arc::new(App {
+        #[cfg(unix)]
+        enrollment: receiver
+            .as_ref()
+            .map(receiver_lab::LabConfig::enrollment_site),
         push_slots: Arc::new(tokio::sync::Semaphore::new(limit)),
         search: if role == "worker" {
             None
@@ -666,8 +1228,14 @@ async fn main() {
         },
         views: Default::default(),
         directory: identity::Directory::load(),
+        #[cfg(unix)]
+        google: (role != "worker")
+            .then(google_login::GoogleLogin::load)
+            .flatten(),
         viewer,
         operator,
+        #[cfg(unix)]
+        totp: (role != "worker").then(totp_login::load_key).flatten(),
         writers: ingestion::Writers::open().await,
         db,
         agent,
@@ -711,15 +1279,48 @@ async fn main() {
                 db_err(e);
             }
             if ticks == 0 {
-                if let Err(e)=maintenance.batch_execute("DELETE FROM directory_sessions WHERE expires<=now(); DELETE FROM access_audit WHERE ts<now()-interval '90 days'; DELETE FROM events WHERE ts<now()-interval '30 days'; DELETE FROM notifications WHERE ts<now()-interval '30 days'").await{db_err(e);}
+                if let Err(e)=maintenance.batch_execute("DELETE FROM directory_sessions WHERE expires<=now(); DELETE FROM oidc_login_attempts WHERE expires_at<=now(); DELETE FROM google_oidc_grants WHERE expires_at<=now(); DELETE FROM google_oidc_sessions WHERE expires_at<=now(); DELETE FROM totp_enrollment_requests WHERE expires_at<=now(); DELETE FROM totp_login_limits WHERE window_start<=now()-interval '5 minutes'; DELETE FROM access_audit WHERE ts<now()-interval '90 days'; DELETE FROM events WHERE ts<now()-interval '30 days'; DELETE FROM notifications WHERE ts<now()-interval '30 days'").await{db_err(e);}
             }
             ticks = (ticks + 1) % 240;
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
     });
-    let router = Router::new()
+    let router = Router::new();
+    #[cfg(not(unix))]
+    let router = router.route("/api/auth-policy", get(identity::authentication_policy));
+    #[cfg(unix)]
+    let router = router
+        .route(
+            "/api/auth-policy",
+            get(identity::authentication_policy).post(identity::change_authentication_policy),
+        )
+        .route(
+            "/api/auth/totp/enroll",
+            get(totp_login::status).post(totp_login::enroll),
+        )
+        .route("/api/auth/totp/confirm", post(totp_login::confirm))
+        .route(
+            "/api/auth/google/identities",
+            get(google_login::identity_entry).post(google_login::save_identity),
+        )
+        .route(
+            "/api/hosts/{id}/agent-enrollment",
+            get(receiver_lab::enrollment_status).post(receiver_lab::issue_enrollment),
+        )
+        .route(
+            "/api/hosts/{id}/agent-enrollment/revoke",
+            post(receiver_lab::revoke_enrollment),
+        )
+        .route(
+            "/api/hosts/{id}/agent-enrollment/recover",
+            post(receiver_lab::recover_enrollment),
+        );
+    let router = router
         .route("/api/hosts", get(management::list).post(management::save))
         .route("/api/folder-preview", post(folder_preview))
+        .route("/api/folder-drafts", post(folder_storage))
+        .route("/api/folder-tree", post(folder_tree))
+        .route("/api/folder-active", get(active_folders))
         .route("/api/host-changes", post(management::apply_group))
         .route("/api/hosts/{id}/history", get(management::history))
         .route("/api/hosts/{id}/observations", post(host_history::record))
@@ -762,6 +1363,14 @@ async fn main() {
             identity::guard,
         ))
         .route("/api/login", post(identity::login))
+        .route("/api/auth/options", get(identity::authentication_options));
+    #[cfg(unix)]
+    let router = router
+        .route("/api/auth/google", get(google_login::status))
+        .route("/api/auth/google/start", get(google_login::start))
+        .route("/api/auth/google/callback", get(google_login::callback))
+        .route("/api/auth/google/finish", post(google_login::finish));
+    let router = router
         .route(
             "/api/local-admin",
             get(identity::local_status).post(identity::local_login),
@@ -782,5 +1391,13 @@ async fn main() {
     let addr = std::env::var("BIND_ADDR").unwrap_or("127.0.0.1:8080".into());
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
     println!("RustMon listening on {addr}");
+    #[cfg(unix)]
+    if let Some(receiver) = receiver {
+        tokio::select! {
+            result = receiver.run() => result.expect("agent receiver lab failed"),
+            result = axum::serve(listener, router) => result.expect("API server failed"),
+        }
+        return;
+    }
     axum::serve(listener, router).await.unwrap();
 }

@@ -32,7 +32,24 @@ jobs:
           cargo +1.88.0 fmt --check
           cargo +1.88.0 clippy --locked --all-targets -- -D warnings
           cargo +1.88.0 test --locked
+          python3 tests/test-cmkagent-wire.py
+          python3 tests/test-cmkagent-binary.py --self-test
           python3 scripts/release-check.py 0.3.0
+
+      - name: Exercise OMV lab profile with the CI build
+        if: github.event_name == 'pull_request'
+        run: |
+          sh scripts/omv-lab.sh init 127.0.0.1
+          sh scripts/omv-lab.sh start
+          sh scripts/omv-lab.sh check
+          sh tests/omv-recovery.sh
+          docker compose -f compose.omv-lab.yaml down -v
+
+      - name: Exercise pinned baseline rollback on isolated Compose volumes
+        if: github.event_name == 'pull_request'
+        run: |
+          sh tests/omv-rollback.sh
+          rm .env
 
       - name: Configure Compose
         id: configure
@@ -111,6 +128,7 @@ jobs:
         run: |
           export PATH="$(pg_config --bindir):$PATH"
           postgres --version
+          cargo +1.88.0 test --locked --test agent_registration -- --ignored --skip networkless_lab
           python3 scripts/test-directory.py
           python3 scripts/test-delivery.py
           sh scripts/test-snmp.sh

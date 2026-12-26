@@ -10,6 +10,11 @@ pub const MIGRATION: &str = "
     );
     CREATE INDEX dashboard_reader ON dashboard_layouts(reader,site) WHERE reader IS NOT NULL;";
 
+pub const SHARING_MIGRATION: &str = "
+    ALTER TABLE dashboard_layouts ADD COLUMN readers text[] NOT NULL DEFAULT '{}';
+    UPDATE dashboard_layouts SET readers=ARRAY[reader] WHERE reader IS NOT NULL;
+    CREATE INDEX dashboard_readers ON dashboard_layouts USING gin(readers);";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Filter {
@@ -38,9 +43,12 @@ pub async fn list(
     let sql = "SELECT jsonb_build_object(
         'id',id,'owner',owner,'mine',owner=$1,'site',site,'revision',revision,
         'reader',CASE WHEN owner=$1 THEN reader END,
+        'readers',CASE WHEN owner=$1 THEN
+            CASE WHEN cardinality(readers)>0 THEN readers
+                 WHEN reader IS NOT NULL THEN ARRAY[reader] ELSE '{}'::text[] END END,
         'layout',CASE WHEN $3::bigint IS NOT NULL THEN layout END)
       FROM dashboard_layouts
-      WHERE site=$2 AND (owner=$1 OR reader=$1) AND ($3 IS NULL OR id=$3)
+      WHERE site=$2 AND (owner=$1 OR reader=$1 OR readers @> ARRAY[$1]) AND ($3 IS NULL OR id=$3)
         AND ($4::bigint IS NULL OR (owner<>$1 AND id>$4))
       ORDER BY (owner=$1) DESC,id LIMIT 100";
     let db = &a.db;
@@ -62,6 +70,7 @@ pub struct Change {
     id: Option<i64>,
     revision: i64,
     reader: Option<String>,
+    readers: Option<Vec<String>>,
     order: [u8; 4],
     wide: Vec<u8>,
 }
@@ -79,14 +88,19 @@ fn valid(change: &Change) -> bool {
         && order == [0, 1, 2, 3]
         && wide.len() == change.wide.len()
         && wide.iter().all(|i| *i < 4)
-        && change.reader.as_deref().is_none_or(|name| {
-            let fixed = [
-                "token/viewer",
-                "token/operator",
-                "token/admin",
-                "local/hwadmin",
-            ];
-            fixed.contains(&name) || name.strip_prefix("ldap/").is_some_and(rustmon::valid_id)
+}
+
+fn valid_reader(name: &str) -> bool {
+    let fixed = [
+        "token/viewer",
+        "token/operator",
+        "token/admin",
+        "local/hwadmin",
+    ];
+    fixed.contains(&name)
+        || name.strip_prefix("ldap/").is_some_and(rustmon::valid_id)
+        || name.strip_prefix("google/").is_some_and(|subject| {
+            (1..=255).contains(&subject.len()) && subject.bytes().all(|b| b.is_ascii_graphic())
         })
 }
 
@@ -96,25 +110,38 @@ pub async fn save(
     Json(change): Json<Change>,
 ) -> Result<Json<Value>> {
     user.require(Role::Admin)?;
-    if !valid(&change) || change.reader.as_ref() == Some(&user.actor) {
+    if !valid(&change) || (change.reader.is_some() && change.readers.is_some()) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let readers = change
+        .readers
+        .unwrap_or_else(|| change.reader.into_iter().collect());
+    let mut unique = std::collections::BTreeSet::new();
+    if readers.len() > 8
+        || readers
+            .iter()
+            .any(|name| name == &user.actor || !valid_reader(name) || !unique.insert(name))
+    {
         return Err(Code::BAD_REQUEST);
     }
     let layout = serde_json::json!({"order":change.order,"wide":change.wide});
     let db = &a.db;
     let owner = &user.actor;
     let site = &change.site;
-    let reader = &change.reader;
+    let reader = readers.first().cloned();
     let row = match (change.id, change.revision) {
         (None, 0) => {
-            let sql = "INSERT INTO dashboard_layouts(owner,site,reader,layout)
-              VALUES($1,$2,$3,$4) ON CONFLICT(owner,site) DO NOTHING RETURNING id,revision";
-            db.query_opt(sql, &[owner, site, reader, &layout]).await
+            let sql = "INSERT INTO dashboard_layouts(owner,site,reader,readers,layout)
+              VALUES($1,$2,$3,$4,$5) ON CONFLICT(owner,site) DO NOTHING RETURNING id,revision";
+            db.query_opt(sql, &[owner, site, &reader, &readers, &layout])
+                .await
         }
         (Some(id), rev) if id > 0 && rev > 0 => {
-            let sql = "UPDATE dashboard_layouts SET reader=$3,layout=$4,revision=revision+1
-              WHERE owner=$1 AND site=$2 AND id=$5 AND revision=$6 RETURNING id,revision";
+            let sql =
+                "UPDATE dashboard_layouts SET reader=$3,readers=$4,layout=$5,revision=revision+1
+              WHERE owner=$1 AND site=$2 AND id=$6 AND revision=$7 RETURNING id,revision";
             let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
-                &[owner, site, reader, &layout, &id, &rev];
+                &[owner, site, &reader, &readers, &layout, &id, &rev];
             db.query_opt(sql, args).await
         }
         _ => return Err(Code::BAD_REQUEST),

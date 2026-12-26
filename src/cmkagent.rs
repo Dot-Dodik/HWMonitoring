@@ -112,17 +112,26 @@ fn parse(data: &str, host: &str, now: u64) -> Option<Value> {
     (!rows.is_empty()).then_some(Value::Array(rows))
 }
 
-async fn read(endpoint: &str, host: &str) -> Option<Value> {
-    let stream = TcpStream::connect(endpoint).await.ok()?;
-    let mut bytes = Vec::new();
+async fn read_plain(mut stream: impl tokio::io::AsyncRead + Unpin) -> Option<Vec<u8>> {
+    let mut prefix = [0; 2];
+    stream.read_exact(&mut prefix).await.ok()?;
+    // Registered agents send "16" and wait for a TLS ClientHello. The plain
+    // reader must reject that handshake immediately, without sending anything.
+    if &prefix != b"<<" {
+        return None;
+    }
+    let mut bytes = prefix.to_vec();
     stream
-        .take(MAX_BYTES + 1)
+        .take(MAX_BYTES + 1 - prefix.len() as u64)
         .read_to_end(&mut bytes)
         .await
         .ok()?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return None;
-    }
+    (bytes.len() as u64 <= MAX_BYTES).then_some(bytes)
+}
+
+async fn read(endpoint: &str, host: &str) -> Option<Value> {
+    let stream = TcpStream::connect(endpoint).await.ok()?;
+    let bytes = read_plain(stream).await?;
     let now = std::time::UNIX_EPOCH.elapsed().ok()?.as_secs();
     parse(std::str::from_utf8(&bytes).ok()?, host, now)
 }
@@ -132,16 +141,118 @@ pub async fn collect(a: &App, endpoint: &str, site: &str, host: &str, rev: i64) 
         .await
         .map_err(|_| Code::GATEWAY_TIMEOUT)?
         .ok_or(Code::BAD_GATEWAY)?;
+    store(a, site, host, rev, &rows, None).await
+}
+
+async fn store(
+    a: &App,
+    site: &str,
+    host: &str,
+    rev: i64,
+    rows: &Value,
+    binding: Option<&[u8]>,
+) -> Result<Code> {
     let writer = a.writers.next();
     let row = writer
         .db
-        .query_one(include_str!("cmkagent.sql"), &[&site, &host, &rev, &rows])
+        .query_one(
+            include_str!("cmkagent.sql"),
+            &[&site, &host, &rev, rows, &binding],
+        )
         .await
         .map_err(db_err)?;
     if row.get::<_, bool>(0) {
         Ok(Code::NO_CONTENT)
     } else {
         Err(Code::CONFLICT)
+    }
+}
+
+#[cfg(unix)]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PullLab {
+    pub site: String,
+    ca: std::path::PathBuf,
+    ca_pin: String,
+    poller: std::path::PathBuf,
+    poller_pin: String,
+}
+
+#[cfg(unix)]
+impl PullLab {
+    pub fn load() -> Option<Self> {
+        let value = std::env::var_os("HWMON_AGENT_PULL_LAB")?;
+        let value = value
+            .to_str()
+            .filter(|text| text.len() <= 4096)
+            .expect("invalid HWMON_AGENT_PULL_LAB");
+        let config: Self = serde_json::from_str(value).expect("invalid pull lab configuration");
+        assert!(
+            rustmon::valid_id(&config.site)
+                && config.ca.is_absolute()
+                && config.poller.is_absolute()
+                && super::receiver_lab::pin(&config.ca_pin).is_some()
+                && super::receiver_lab::pin(&config.poller_pin).is_some(),
+            "invalid pull lab identity configuration"
+        );
+        Some(config)
+    }
+
+    pub async fn collect(
+        &self,
+        a: &App,
+        endpoint: &str,
+        site: &str,
+        host: &str,
+        rev: i64,
+    ) -> Result<Code> {
+        use rustmon::agent_pull::{AgentPull, PullConfig};
+
+        if self.site != site {
+            return Err(Code::CONFLICT);
+        }
+        let ca_pin = super::receiver_lab::pin(&self.ca_pin).expect("validated CA pin");
+        let row =
+            a.db.query_opt(
+                "SELECT r.agent_uuid::text,r.leaf_pin FROM agent_registrations r
+                 JOIN monitored_hosts h ON h.id=r.host_id
+                 WHERE h.site=$1 AND h.host=$2 AND h.revision=$3
+                   AND h.status='enabled' AND h.mode='pull'
+                   AND (r.site,r.host,r.host_revision)=(h.site,h.host,h.revision)
+                   AND r.ca_pin=$4 AND r.revoked_at IS NULL",
+                &[&site, &host, &rev, &ca_pin.as_slice()],
+            )
+            .await
+            .map_err(db_err)?
+            .ok_or(Code::CONFLICT)?;
+        let uuid: &str = row.get(0);
+        let pin: &[u8] = row.get(1);
+        let pull = AgentPull::new(PullConfig {
+            site,
+            ca: &self.ca,
+            ca_pin,
+            poller: &self.poller,
+            poller_pin: super::receiver_lab::pin(&self.poller_pin).expect("validated poller pin"),
+            uuid,
+            host,
+            agent_pin: pin.try_into().map_err(|_| Code::CONFLICT)?,
+        })
+        .map_err(|_| Code::BAD_GATEWAY)?;
+        let address = endpoint.parse().map_err(|_| Code::UNPROCESSABLE_ENTITY)?;
+        let body = pull.fetch(address).await.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                Code::GATEWAY_TIMEOUT
+            } else {
+                Code::BAD_GATEWAY
+            }
+        })?;
+        let now = std::time::UNIX_EPOCH
+            .elapsed()
+            .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
+            .as_secs();
+        let rows = parse(&body, host, now).ok_or(Code::BAD_GATEWAY)?;
+        store(a, site, host, rev, &rows, Some(pin)).await
     }
 }
 
@@ -217,4 +328,41 @@ fn first_supported_local_metric() {
     assert_eq!(reading("a=-7C|b=20%"), Some((-7.0, "°C")));
     assert_eq!(reading("=88%|bad|x=1ms"), Some((1.0, "ms")));
     assert_eq!(reading("a=NaN|b=1rpm|-"), None);
+}
+
+#[tokio::test]
+async fn registered_agent_is_rejected_without_waiting_for_eof() {
+    use tokio::io::AsyncWriteExt;
+    let (reader, mut agent) = tokio::io::duplex(64);
+    agent.write_all(b"16").await.unwrap();
+    // Keep the agent open, as it would be while waiting for ClientHello.
+    assert!(timeout(Duration::from_secs(1), read_plain(reader))
+        .await
+        .unwrap()
+        .is_none());
+    let mut request = [0; 1];
+    assert_eq!(agent.read(&mut request).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn plain_prefix_is_preserved_and_size_is_bounded() {
+    use tokio::io::AsyncWriteExt;
+    let body = b"<<<check_mk>>>\nHostname: lab-node\n<<<local:sep(0)>>>\n0 \"CPU\" - OK\n";
+    let (reader, mut agent) = tokio::io::duplex(128);
+    agent.write_all(&body[..1]).await.unwrap();
+    agent.write_all(&body[1..]).await.unwrap();
+    agent.shutdown().await.unwrap();
+    let bytes = read_plain(reader).await.unwrap();
+    assert_eq!(bytes.as_slice(), body);
+    assert!(parse(std::str::from_utf8(&bytes).unwrap(), "lab-node", 0).is_some());
+
+    let mut oversized = vec![b'x'; MAX_BYTES as usize + 1];
+    oversized[..2].copy_from_slice(b"<<");
+    let (reader, mut agent) = tokio::io::duplex(4096);
+    let send = tokio::spawn(async move {
+        agent.write_all(&oversized).await.unwrap();
+        agent.shutdown().await.unwrap();
+    });
+    assert!(read_plain(reader).await.is_none());
+    send.await.unwrap();
 }

@@ -13,8 +13,23 @@ def require(condition, field):
         raise ValueError(f"invalid endurance evidence: {field}")
 
 
+def unique_fields(pairs):
+    fields = {}
+    for name, value in pairs:
+        require(name not in fields, f"duplicate field {name}")
+        fields[name] = value
+    return fields
+
+
 def verify(path, server=None):
-    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows = []
+    for line_number, line in enumerate(path.read_text().splitlines(), 1):
+        try:
+            row = json.loads(line, object_pairs_hook=unique_fields)
+        except ValueError as error:
+            raise ValueError(f"line {line_number}: {error}") from error
+        require(isinstance(row, dict), f"object on line {line_number}")
+        rows.append(row)
     require(len(rows) == 722, "expected start, 720 rounds and final result")
     first, last = rows[0], rows[-1]
     require(all(row["mode"] == "24h" for row in rows), "mode")
@@ -46,8 +61,8 @@ def verify(path, server=None):
     p99, rss = [], []
     p95, visible, search = [], [], []
     for i, row in enumerate(rows[1:-1], 1):
-        require(row["event"] == "round" and row["number"] == i, f"round {i}")
-        require(row["accepted"] == 10000 * i, f"accepted {i}")
+        require(row["event"] == "round" and type(row["number"]) is int and row["number"] == i, f"round {i}")
+        require(type(row["accepted"]) is int and row["accepted"] == 10000 * i, f"accepted {i}")
         elapsed = row["elapsed"]
         wall = (datetime.fromisoformat(row["utc"]) - origin).total_seconds()
         require(120*i - 1.3 <= elapsed <= 120*i + 15 and abs(wall - elapsed) < 5,
@@ -84,7 +99,8 @@ def verify(path, server=None):
             search.append(read)
     duration = (datetime.fromisoformat(last["utc"]) - origin).total_seconds()
     require(last["event"] == "passed" and last["hosts"] == 10000
-            and last["rounds"] == 720 and last["accepted"] == 7200000
+            and last["rounds"] == 720 and type(last["accepted"]) is int
+            and last["accepted"] == 7200000
             and duration >= wall and last["seconds"] >= elapsed
             and 86400 <= last["seconds"] <= 86415 and abs(duration-last["seconds"]) < 10,
             "completion")

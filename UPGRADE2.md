@@ -2,20 +2,22 @@
 
 16 Desember 2026 · Rencana v11–v20 · [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) · cabang asal `native-stabilization-v30`
 
-## Progres kandidat · 16 Desember 2026
+## Progres kandidat · 26 Desember 2026
 
-| Tahap | Tersedia di cabang | Batas dan langkah berikut |
+Cabang aktif: [PR #36](https://github.com/Dot-Dodik/HWMonitoring/pull/36) · `agent-mtls-v031` · paket 0.3.0. Tahapan v11–v20 bukan nomor rilis. Ringkasan berikut menggabungkan implementasi dan batas yang dicatat pada checkpoint di bawah. Ketersediaan fitur tidak sama dengan lulus seluruh gerbang penerimaan.
+
+| Tahap | Implementasi dan bukti lab | Batas yang masih terbuka |
 |---|---|---|
-| v11 | Hosts membuka matriks All Hosts. Setup › Host dan discovery membuka pengelolaan host. Breadcrumb, indikator aktif, toolbar berkelompok, pengembalian fokus dan favicon inline diperbarui. | Tinjau visual keempat lebar secara manual. Panel ringkasan di layar host mewakili snapshot monitoring terakhir sesuai waktunya. |
-| v12 | Dashboard terpisah dari Services. Satu kueri mengambil agregat site untuk host dengan laporan terkini, terlambat, tanpa layanan aktif, serta masalah dan status layanan. Pilih angka status untuk membuka daftar terfilter. | Tren menyimpan maksimal 40 pembaruan selama tampilan dashboard dibuka. Ganti site atau keluar dari dashboard akan memulai seri baru. Ini bukan histori SLA. |
-| v13 awal | Di Setup pilih satu sampai 50 host pada halaman yang sama dalam satu site, lalu pilih Pratinjau folder. Masukkan jalur dan pasangan nama=nilai. Setiap nilai efektif menunjukkan asalnya. | Belum ada pohon folder permanen atau pemindahan aktif. Berikutnya simpan draf berversi, tampilkan perbedaan terhadap nilai lama, uji konflik dua editor, siklus dan perpindahan subtree. Aktivasi tetap menunggu v15. |
-| v14 parsial | Rescan membandingkan ID, status dan siklus layanan dengan tampilan sebelum polling. Filter All, Monitored, New, Ignored dan Vanished memperlihatkan jumlah layanan. Klik layanan aktif untuk melihat histori dan kembali dengan filter semula. Accept All mencakup semua layanan baru yang memenuhi syarat. | Lab cmkagent-rust menguji ID dan keputusan setelah dua rescan saat layanan kembali. Verifikasi profil lain dan tampilan terhadap referensi Ultimate masih terbuka. |
-| v15 parsial | Admin dapat meninjau dan membatalkan draf ambang di detail layanan. Activate Changes memvalidasi 1–50 target dalam satu pernyataan PostgreSQL dengan kunci baris terurut dan revisi per layanan. Simulasikan dampak menampilkan status per layanan berdasarkan sampel terakhir dan evaluator ingest. Uji dua editor, batas terbalik, revisi lama dan pembatalan pratinjau ada di lab. | Simpan dan Gunakan agen tetap langsung berlaku. Draf hilang saat halaman dimuat ulang. Migrasi 25 menambah riwayat aktivasi dan pemulihan kelompok. Prioritas folder belum tersedia. |
-| v16 parsial | Grafik menyediakan pembanding dua periode bersebelahan dan zoom bersama. Panel SLA menampilkan zona waktu, penyebut, durasi UNKNOWN dan jeda data per jam dan harian. | Rerata pembanding berbobot jumlah sampel, bukan durasi. Kalender dan rekonsiliasi SLA lintas hari masih terbuka. |
-| v17 parsial | Atur urutan dan lebar empat widget ringkasan. Reset mengembalikan tata letak. Penyimpanan lokal v2 per aktor, peran dan site dengan pembacaan v1 sebagai cadangan. Gunakan tombol atau seret kartu saat editor terbuka. | Salinan server manual per Admin dan site, dengan satu pembaca tambahan. Grup dan sinkronisasi otomatis masih terbuka. |
-| v18 parsial | CSV inventaris dan XLSX layanan, kejadian, matriks, SLA layanan serta SLA host berbasis observasi eksplisit. | Matriks kesetaraan AddOn dan uji kegagalan eskalasi tetap terbuka. |
-| v19 parsial | Verifikator menolak metrik tidak valid dan hasil akhir yang mendahului putaran terakhir. Persentil 95 dari p95 tiap putaran berbeda dari persentil semua permintaan. | Fixture sintetis hanya menguji parser. Perlu beban campuran bertahap, gangguan dan bukti 24 jam kontinu. |
-| v20 parsial | Lab membandingkan SHA-256 sebelum restore serta isi 20 tabel termasuk observasi host, notifikasi dan sesi sebelum mencabut sesi salinan. | Perlu VM Ubuntu dan OMV, pemulihan konfigurasi, antrean dan rollback image. |
+| v11 parsial | Matriks All Hosts terpisah dari Setup, breadcrumb, fokus, toolbar, panel ringkasan dan favicon; uji Chrome 390/925/1.024/1.440 lulus. | Pemeriksaan visual manual terhadap acuan yang sah pada empat lebar. |
+| v12 parsial | Dashboard terpisah, agregat site, filter status, tren saat dashboard dibuka. | Tren sesi tampilan bukan histori SLA; validasi operator dan visual. |
+| v13 parsial | Draf folder berversi, pewarisan, pengecualian, konflik dan siklus, pemindahan subtree draf, pohon aktif per site dengan jumlah dan penanda konflik. | Pemindahan subtree aktif tetap melalui draf dan persetujuan; aktivasi definisi yang bertentangan dalam satu site ditolak dengan HTTP 409. Konflik lama masih perlu direkonsiliasi. |
+| v14 parsial | Rescan berulang, monitored/new/ignored/vanished, Accept All; lab binary cmkagent asli dan mTLS. | Verifikasi profil lain dan penerimaan alur Ultimate belum lengkap. |
+| v15 parsial | Aktivasi dan pemulihan folder serta aturan layanan, revisi dan audit, ambang native/local check, prioritas, validasi dan simulasi. | Aturan individual tertentu masih langsung berlaku, skenario gabungan aktivasi/polling mTLS asli dan ruleset lebih luas terbuka. |
+| v16 parsial | Grafik pembanding dan zoom, interval status, SLA/Excel dengan maintenance serta jam layanan yang diwarisi. | Kalender historis per layanan, rentang kalender lebih luas dan visual operator. Kalender host mendukung beberapa shift dan pengecualian tanggal lokal. |
+| v17 parsial | Empat widget, urutan/lebar, riwayat lokal dan salinan server berversi, beberapa pembaca eksplisit dengan pencabutan. | Grup dinamis, kisi bebas, sinkronisasi dan uji sesi OIDC untuk akses layout pembaca. |
+| v18 parsial | NOC, Cardbook, eskalasi, tujuh cakupan laporan, pilihan lintas halaman sampai 50 host atau 2–8 dengan grafik. | Matriks pembanding AddOn nyata, hostRegex, rentang kustom, cakupan preset dan visual Excel. |
+| v19 parsial | Uji singkat campuran 1.000/5.000/10.000 host sampai 200.000 layanan, semua sasaran p95 di CI; data dan sumber daya diukur. | Endurance 24 jam ditunda, pengukuran host fisik, rendering dan gangguan fisik belum dibuktikan. |
+| v20 parsial | Pemulihan PostgreSQL 32 tabel/11 sequence, konfigurasi, CA, volume TLS, HTTPS dan dashboard salinan lulus; rollback image baseline berbeda lulus di Compose. | Pemulihan seluruh VM Ubuntu/OMV, penerimaan operator dan keputusan rilis. |
 
 ### v16 · Pembanding jam layanan · 17 Desember 2026
 
@@ -434,3 +436,176 @@ Ikuti [prosedur lab](UPGRADE1-STATUS.md) dan [pemeriksa](scripts/verify-enduranc
 2. Mulai v11 dengan uji navigasi untuk login lokal, token dan LDAP simulasi. Rekam tujuan, breadcrumb, menu aktif dan kondisi filter sebelum mengubah UI. Gunakan data sintetis.
 3. Catat SHA, perubahan, perintah uji, hasil, bukti CI dan bagian yang belum diuji untuk setiap tahap. Jangan mencantumkan identitas pengguna, alamat perangkat atau kredensial.
 4. Jika kuota terputus, lanjutkan dari uji terakhir yang belum lulus. Hentikan perubahan bila PR ditutup atau pekerjaan tuntas.
+
+## Uji fisik terbatas v10–v20 · OMV
+
+Uji v9 selama 24 jam ditunda untuk percobaan ini. Status penerimaan kapasitas v19 tetap terbuka. Gunakan mesin lab terpisah dengan Docker Compose yang mendukung configs.content, Git, Python 3 dan curl. Siapkan image dan dependensi build sebelum uji. Gunakan jaringan lab terisolasi. Pastikan proyek hwmon-v20-lab, volume dengan awalan hwmon-v20-lab_ dan port 18444 belum dipakai. Gunakan checkout Git bersih dan tetap pada revisi yang sama.
+
+```sh
+sh scripts/omv-lab.sh init IP_PRIVAT_LAB
+sh scripts/omv-lab.sh start
+sh scripts/omv-lab.sh check
+```
+
+Ganti IP_PRIVAT_LAB dengan IPv4 mesin lab. Build Rust dapat memakai lebih banyak memori daripada batas runtime. Profil memakai PostgreSQL sendiri, server di jaringan internal dan Caddy pada HTTPS 18444. Tanpa collector fisik. Perintah check memverifikasi TLS, menyalin CA publik ke .git/omv-lab-root.crt lalu mengirim satu laporan sintetis. Jalankan sebelum mengaktifkan TOTP karena verifikasi menggunakan token Admin. Untuk akses browser percayai hanya CA lab di profil uji, periksa fingerprint dari konsol lab. Aktivasi hwadmin memakai ADMIN_TOKEN dari .env lokal. Simpan .env secara privat. Google dan TOTP default OFF.
+
+1. v10–v13. Periksa login, navigasi keyboard, dashboard site lab, pencarian demo-omv dan pratinjau folder.
+2. v14–v15. Periksa discovery dan Accept All. Jalankan check lagi, periksa duplikasi layanan, buat draf ambang lalu tinjau dampak dan batalkan.
+3. v16–v18. Periksa sampel CPU 96, memori 81, disk 21, celah histori, simpan tata letak lalu bandingkan ekspor dengan data layar. Laporan tunggal akan menjadi STALE setelah 180 detik.
+4. v19–v20. Catat sumber daya dan SHA. Jalankan sh scripts/omv-lab.sh stop lalu start. Periksa host, pengaturan dan login sebelum mengirim sampel baru. Stop mempertahankan volume. Untuk melanjutkan gunakan start pada checkout yang sama.
+
+CI memeriksa tiga sampel sebelum ingest ulang, membandingkan CA setelah restart, lalu memulihkan dump pada volume baru di proyek terpisah. Seluruh tabel publik dibandingkan sebelum server salinan dinyalakan. Dashboard salinan harus menampilkan demo-omv. Skenario ini memakai database sintetis sebelum aktivasi pengguna. Pemeriksaan operator, persistensi seluruh data, restore VM Ubuntu/OMV, rollback image, kesetaraan Ultimate dan 24 jam kontinu memerlukan bukti tersendiri.
+
+### v10/v20 dan v13 · 26 Desember 2026
+
+[CI c9bc448](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51892309339/job/160436351264) lulus restart, perbandingan CA, restore ke volume baru dan pembacaan dashboard sebelum ingest ulang. Lingkup uji mencakup Compose di runner Linux dengan data sintetis sebelum aktivasi. Pemulihan VM dan rollback image masih terbuka.
+
+Di Setup, pilih host satu site, buka Pratinjau folder, periksa hasil dan pilih Jadikan hasil sebagai acuan. Ubah jalur, tag atau atribut dan periksa lagi. Bandingkan penambahan, penghapusan, perubahan nilai serta perpindahan sumber meski nilainya sama. Acuan hanya berlaku selama dialog terbuka. Draf persisten dan aktivasi konfigurasi folder masih terbuka.
+
+### v13 · Draf folder per Admin
+
+Migrasi 42 menyimpan satu draf per aktor, site dan kumpulan ID host. Periksa hasil lalu Simpan draf. Pilih kembali host yang sama dan Buka draf tersimpan. Setelah perubahan revisi host, periksa ulang simulasi terhadap host terkini. Konflik penyimpanan menghasilkan 409. Buka kembali draf sebelum menyunting versi baru. Draf belum mengubah konfigurasi aktif. Uji UI mencakup pembukaan ulang dan dua penulis bersamaan. [CI pembanding ea17fb8](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51893080188).
+
+### v13 · Pemindahan cabang draf
+
+[CI 1aff69c](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51896074302) lulus untuk penyimpanan draf. Migrasi 43 menyusun pohon per Admin dan site dari jalur draf. Di Pratinjau folder pilih Pohon draf saya, muat pohon dan periksa ID host terdampak. Isi jalur tujuan lengkap. Induk harus ada dengan pewarisan konsisten. Tujuan yang telah dipakai, siklus, kedalaman lebih dari delapan dan snapshot lama ditolak. Setelah pindah buka kembali draf. Aktivasi konfigurasi host tetap menunggu v15.
+
+### v15 · Aktivasi metadata folder
+
+[CI b70ff7c](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51899873581) lulus termasuk konflik dua editor dan penolakan siklus pohon draf. Migrasi 44 menambahkan riwayat aktivasi dan referensi pada host. Admin memeriksa simulasi, menyimpan draf, memilih Aktifkan draf tersimpan lalu mengonfirmasi daftar host. Transaksi memeriksa isi dan revisi draf serta semua revisi host, mencatat aktor, waktu, jalur, nilai efektif dan asalnya, lalu memperbarui referensi dan revisi host. Penerapan ambang dari folder serta pemulihan versi lewat UI tetap terbuka.
+
+### v15 · Pemulihan metadata folder
+
+[CI 2452e8a](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51900848022/job/160463704114) lulus untuk aktivasi, konflik dan peran. Pilih kembali kumpulan host yang sama, buka Pratinjau folder → Buka draf tersimpan → Riwayat aktivasi saya. Daftar menampilkan maksimal sepuluh aktivasi Admin tersebut di site ini. Penanda aktif berarti seluruh pilihan masih merujuk aktivasi itu. Pratinjau pemulihan menggunakan revisi host terkini. Pembanding otomatis tersedia jika versi aktif bersama ada di daftar. Simpan hasil pemeriksaan lalu konfirmasi aktivasi untuk mencatat versi baru. Pembatalan konfirmasi mempertahankan draf dan konfigurasi aktif. Lingkup pemulihan mencakup jalur, tag, atribut serta sumber pewarisan. Ambang layanan tetap mengikuti pengelolaan aturan layanan.
+
+### v15 · Ambang persentase folder · 26 Desember 2026
+
+[CI 6a3fbfd](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51905588840/job/160478816635) lulus untuk pemulihan versi folder. Migrasi 45 menyimpan ambang efektif pada host saat aktivasi. Gunakan atribut hw.cpu_pct=75/90, hw.memory_pct=80/95 atau hw.disk_pct=85/95. Setiap pasangan harus memenuhi 0 ≤ WARN < CRIT ≤ 100. Prioritas dari tertinggi ke terendah adalah aturan layanan dengan unit sesuai, nilai lokal host, folder terdalam, induk lalu status agen. Ambang berlaku pada laporan native baru untuk CPU, Memory dan Filesystem / dalam persen. Aktivasi lama memerlukan pemeriksaan dan aktivasi ulang agar ambang diterapkan. Mengaktifkan draf tanpa atribut ambang menghapus ambang folder. Histori lama, replay dan pemeriksaan custom berada di luar cakupan evaluasi ini.
+
+### v15 · Metrik native tambahan · 26 Desember 2026
+
+[CI 14e5e23](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51912671484/job/160501326821) lulus untuk ambang persentase bawaan. Untuk ID layanan native tambahan gunakan atribut hw.metric.Radio=dBm/-70/-80 atau hw.metric.Delay=ms/20/40. ID peka huruf besar kecil dan seluruh kunci maksimal 100 karakter. Ambang berlaku jika unit laporan sama persis dengan %, °C, dBm, ms atau s yang dipilih. WARN lebih tinggi daripada CRIT berarti nilai rendah memicu alarm. Nilai kosong tetap UNKNOWN. Pratinjau menunjukkan arah perbandingan. Prioritas aturan layanan dan aktivasi mengikuti bagian sebelumnya. Cakupan ini terbatas pada laporan native baru. Jalur local check cmkagent terpisah.
+
+### v15 · Local check cmkagent · 26 Desember 2026
+
+[CI 5a31469](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51918437558/job/160519730531) lulus untuk metrik native tambahan. Gunakan hw.local.Info_CPU=%/10/20 pada draf folder untuk pemeriksaan Info_CPU dari cmkagent. Nama peka huruf besar kecil dan mengikuti batas ID atribut, termasuk panjang kunci maksimum 100 karakter. Nama dengan spasi dan tanda kurung belum terjangkau. Ambang berlaku saat polling berikutnya untuk pembacaan numerik dengan unit yang sama. UNKNOWN dan status tanpa angka tetap mengikuti agen. Aturan individual layanan lebih diutamakan. Keputusan ignored tetap berlaku.
+
+Aktivasi folder meneruskan revisi registrasi yang sesuai dengan ID host, site, nama, dan revisi sebelumnya serta belum dicabut. Uji menggunakan agen TCP sintetis dan baris registrasi sintetis terpisah setelah polling. Uji gabungan aktivasi dan polling mTLS dengan binary asli masih terbuka.
+
+CI 106b772 (run 51924486959) failed at the CPU WARN assertion. Pin the earlier two-editor service override to disk so CPU inherits its folder limits regardless of discovery order. Keep the separate NVMe override assertion.
+
+
+### v15 · Nama layanan lokal lengkap · 26 Desember 2026
+
+[CI 1368425](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51925420661) lulus setelah uji ulang job integrasi yang sebelumnya berhenti pada startup SNMP. Log memuat bukti ambang folder local check, prioritas aturan layanan, unit tidak sesuai, UNKNOWN dan kontinuitas registrasi. Lima workflow pada SHA tersebut lulus. Uji aktivasi registrasi tetap memakai identitas sintetis terpisah dari polling.
+
+Atribut seperti `hw.local.Power Supply (1)=%/10/20` kini menerima nama layanan dengan spasi internal dan tanda kurung. Nama harus cocok persis, termasuk besar kecil huruf, dan panjang seluruh kunci maksimal 100 byte UTF-8. Koma dan tanda sama dengan tetap dibatasi oleh editor pasangan nama=nilai. Tag, nama folder, dan ID metrik native tetap memakai aturan ID sebelumnya. Uji baru mencakup pratinjau, simpan-buka draf, penolakan kunci tidak valid, serta polling local check numerik dengan dua nama yang berbeda hanya kapitalisasi. Layanan baru tetap berstatus discovery new.
+
+CI 87feeb6 pada [run 51931683029](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51931683029) berhenti di pemeriksaan rustfmt. Terapkan format yang dilaporkan tanpa perubahan logika. Verifikasi uji integrasi menunggu SHA berikutnya.
+
+Job [isolated-benchmark 87feeb6](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51931690958/job/160561938863) lulus, termasuk aktivasi draf, polling nama lokal dengan pencocokan kapitalisasi dan kontinuitas registrasi. Uji DOM masih menunggu job test. Rustfmt tetap perlu diperbaiki sebelum melanjutkan.
+
+
+### v13/v15 · Pohon folder aktif per site · 26 Desember 2026
+
+[CI e672630](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51932572282) lulus, termasuk [uji DOM](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51932572282/job/160564709692) dan [uji integrasi](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51932572282/job/160564709904) untuk nama local check lengkap, pencocokan huruf besar-kecil, keputusan discovery dan kontinuitas registrasi. Keseluruhan enam workflow lulus.
+
+Setup → pilih host satu site → Pratinjau folder → Pohon folder aktif. Admin dapat menampilkan jalur aktif dari referensi aktivasi pada host, jumlah langsung dan subtotal per subtree, serta jumlah host tanpa folder aktif. Definisi folder yang berbeda pada jalur yang sama ditandai Bertentangan. Pengecualian lokal host tidak dihitung sebagai perbedaan definisi folder. Host paused dan archived tetap masuk hitungan. Endpoint GET /api/folder-active?site=lab&after=/wilayah membatasi 101 baris; UI menampilkan 100 baris dan memakai baris tambahan sebagai penanda halaman berikutnya. Setiap halaman adalah snapshot tersendiri. Uji mencakup draf tidak aktif, pemulihan, konflik, cursor dan isolasi site/role. Tidak ada perubahan schema.
+
+Pohon ini hanya membaca konfigurasi aktif. Pemindahan subtree tetap melalui pohon draf dan persetujuan aktivasi. Konflik antar definisi aktif ditampilkan untuk pemeriksaan; belum ada penolakan aktivasi global lintas kelompok atau perbaikan konflik otomatis.
+
+CI 94516f4 pada [run 51933794205](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51933794205) berhenti di rustfmt. Format pemanggilan query disesuaikan persis dengan log; belum ada kesimpulan penerimaan API/DOM dari job tersebut.
+
+
+### v16 · Jam layanan yang diwarisi · 26 Desember 2026
+
+[CI ccc820e](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51934569250/job/160571079941) lulus 6 workflow termasuk bukti `PASS active folder tree, subtree totals, conflict detection, cursor, site isolation and restore`.
+
+Atur atribut `hw.service_hours=1-7/07:30/16:00` pada draf folder atau pengecualian host. Hari ISO 1=Senin sampai 7=Minggu, awal/akhir inklusif, waktu pembukaan inklusif dan penutupan eksklusif dalam format 24 jam. Penutupan 24:00 diperbolehkan. Tolak hari/jam di luar batas, rentang terbalik, dan waktu lintas tengah malam. Aktivasi menyimpan jadwal tervalidasi dengan sumber pewarisan. Bila tidak tersedia, pakai Senin–Jumat 08:00–17:00. Detail SLA dan Ringkasan SLA XLSX memakai jadwal yang sama untuk WIB/WITA/WIT. Uji mencakup override host, hari Minggu, rekonsiliasi durasi, penolakan masukan invalid dan label workbook. SLA utama tetap memakai seluruh 24 jam.
+
+Batas: jadwal berlaku untuk seluruh layanan dalam host, satu rentang hari berurutan dan satu rentang waktu per hari. Kalender aktif saat ini diterapkan ke jendela historis 24 jam yang sedang dilihat; belum ada versi kalender historis per layanan, hari libur atau beberapa shift. Tidak ada migrasi skema. Aktivasi lama yang menyimpan atribut generik perlu ditinjau dan diaktifkan kembali agar jadwal diterapkan.
+
+
+### v17 · Berbagi tata letak ke beberapa identitas · 26 Desember 2026
+
+[CI b5546ea](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51935732535) lulus 6 workflow. [Job integrasi](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51935732535/job/160574716466) memverifikasi kalender host, Minggu dan label Excel. [Job test](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51935732535/job/160574716677) memverifikasi pratinjau pewarisan, penolakan jadwal invalid dan UI SLA.
+
+Migrasi 46 menambahkan daftar pembaca dengan indeks GIN dan menyalin pembaca tunggal sebelumnya. API lama reader tetap didukung; permintaan baru readers menerima maksimal delapan identitas berbeda, termasuk token/peran, LDAP, akun lokal dan Google berdasarkan subject (misalnya google/1234567890). Pemilik dapat mengisi satu identitas per baris di Dashboard → Atur widget → Periksa server. Hanya pemilik menerima daftar pembaca; hak baca diperiksa lagi saat mengambil dan mengekspor layout. Perbarui daftar dengan revisi terakhir untuk mencabut satu atau beberapa pembaca. Salinan browser yang sudah diterima tidak bisa dicabut. Uji mencakup dua peran, pencabutan selektif, duplikat, identitas pemilik, permintaan mencampur reader/readers dan batas daftar. Grup dinamis, widget bebas serta uji sesi Google asli untuk pembacaan layout masih terbuka.
+
+CI 31deb7e pada [run 51936998105](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51936998105) berhenti pada format deklarasi migrasi dan query pembaruan layout. Terapkan format rustfmt tanpa perubahan perilaku.
+
+[Isolated benchmark 31deb7e](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51937001968/job/160578741429) lulus termasuk migrasi 46 dan pengujian lab. Uji DOM dan format seluruh kandidat menunggu perbaikan berikutnya.
+
+
+### v18 · Pemilihan host laporan lintas halaman · 26 Desember 2026
+
+[CI 075bde7](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51937814461/job/160581306841) lulus 6 workflow. Uji DOM membuktikan daftar beberapa pembaca tata letak, pencabutan selektif dan penolakan ACL invalid. Migrasi 46 dan regresi mTLS/OIDC lulus.
+
+Laporan → Excel → Workbook gabungan banyak host. Pemilih mengambil halaman host khusus site melalui API reports, hingga 100 host per halaman. Pilih hingga 50 total, atau 2–8 dengan grafik. Pilihan tetap tersimpan ketika berpindah halaman di dialog; daftar nama yang dipilih mengikuti urutan pemilihan. Perubahan site, perubahan cakupan atau Hapus semua pilihan mereset daftar dan metrik. Uji fleet sintetis 1.000 host mencakup memilih dua host dari halaman berbeda, kembali dan memastikan centang, mencari metrik bersama, ekspor XLSX serta reset. Batas 500 layanan dan 10.000 kejadian tetap berlaku. Belum ada hostRegex dan pemeriksaan kesetaraan AddOn menggunakan data referensi nyata.
+
+
+### v19 · Metrik kapasitas campuran dan sumber daya · 26 Desember 2026
+
+[CI 4e45c73](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51938899862/job/160584687335) lulus lima workflow. Uji fleet 1.000 host membuktikan pilihan lintas halaman dan workbook gabungan dengan metrik bersama.
+
+Profil singkat concurrent pada scripts/benchmark.py kini mencatat latensi p95/p99/maksimum ingest, dashboard, pencarian, workbook, daftar host serta filter host pada 1.000, 5.000 dan 10.000 host (hingga 200.000 layanan). Setiap gelombang memeriksa nama dan urutan halaman (termasuk baris penanda ke-51), filter host tunggal, dan verifikasi jumlah sampel per layanan. Rekam SHA-256 binary, CPU logis runner, RAM, ruang disk di filesystem DB, ukuran DB, RSS/HWM server Rust dan jumlah RSS backend PostgreSQL yang terbaca pada awal/akhir tahap. Penjumlahan RSS PostgreSQL dapat menghitung halaman bersama berkali-kali. Catat jumlah proses yang teramati dan berhasil disampel. Hasil p95 dibandingkan secara eksplisit dengan sasaran daftar host 1.500 ms, filter 1.000 ms dan visibilitas 30.000 ms; flag hasil bukan jaminan pada mesin fisik pengguna. Render UI, latensi pada OMV, gangguan fisik, serta endurance 24 jam tetap belum terbukti. V9 dan seluruh uji endurance 24 jam ditunda sesuai instruksi; profil ini hanya gelombang singkat.
+
+
+### v20 · Pemulihan konfigurasi dan volume TLS di Compose · 26 Desember 2026
+
+[CI 4b828b9](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51939970254/job/160588061142) lulus semua lima workflow. Profil concurrent pada runner 4 CPU logis dan RAM 16.078.396 KiB mencatat:
+
+| Host | Layanan | Daftar host p95 | Filter host p95 | Visibilitas p95 | Ingest p95 |
+|---:|---:|---:|---:|---:|---:|
+| 1.000 | 10.000 | 6,724 ms | 2,232 ms | 41,937 ms | 6,452 ms |
+| 5.000 | 50.000 | 14,188 ms | 7,769 ms | 179,443 ms | 6,550 ms |
+| 10.000 | 100.000 | 23,947 ms | 9,695 ms | 358,528 ms | 6,666 ms |
+| 10.000 | 200.000 | 15,012 ms | 5,261 ms | 684,242 ms | 10,242 ms |
+
+Seluruh flag sasaran p95 terpenuhi. Pada gelombang terakhir, RSS server 13.388 KiB (HWM sama), jumlah RSS 13 backend PostgreSQL 1.263.356 KiB (mungkin menghitung halaman bersama berulang), DB 216.169.495 byte. CI juga lulus pemeriksaan 32 tabel dan 11 sequence, penghapusan sesi/token pada salinan, antrean, XLSX dan sampel tanpa re-ingest. Hasil tidak membuktikan kapasitas fisik OMV, render UI atau endurance; v9 dan uji 24 jam tetap ditunda.
+
+Uji tests/omv-recovery.sh kini mencadangkan konfigurasi Compose, .env privat, database dan dua volume Caddy setelah penghentian gateway/server. Backup hanya sementara pada runner GitHub-hosted, tanpa upload artefak. Verifikasi checksum, pulihkan basis data ke volume baru dan cocokkan seluruh tabel publik sebelum server dimulai. Gunakan konfigurasi salinan untuk mengembalikan volume TLS serta memeriksa identitas image, CA asli, HTTPS loopback dan dashboard sebelum ingest ulang. Catat waktu pemulihan Compose. Ini bukan prosedur pemulihan produksi; skenario sebelum aktivasi pengguna tidak membuktikan pemulihan sesi live, pergantian ke image versi berbeda maupun pemulihan seluruh VM Ubuntu/OMV. Hasil uji perubahan ini menunggu CI SHA berikutnya.
+
+
+### v20 · Uji pergantian image dan rollback terpisah · 26 Desember 2026
+
+[Job test 85566e3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51940849881/job/160590822692) lulus verifikasi konfigurasi privat, volume TLS, CA yang sama, HTTPS loopback dan dashboard di salinan. Waktu pemulihan Compose 11 detik. Job benchmark percobaan pertama berhenti saat startup fixture SNMP, sebelum profil dijalankan. [Pengulangan job](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51940849881/job/160593299000) lulus SNMPv3, semua sasaran p95, pemulihan 32 tabel, antrean dan XLSX; seluruh lima workflow akhirnya lulus. Penyebab pasti proses SNMP/DB yang berhenti belum diketahui. Fixture sekarang memilih tiga port loopback sementara, menyebut proses yang berhenti tanpa mencetak kredensial, dan tidak mengulang operasi yang mengubah data.
+
+Skenario baru tests/omv-rollback.sh membangun image baseline 0.3.0 dari SHA a302e34587f8da7ad4bd2370b501d1949c783f9f213cb19c87480e545ab124d9, berbeda dari image kandidat. Pada runner GitHub-hosted, masukkan tiga sampel sintetis, hentikan server, cocokkan snapshot tabel dan backup sebelum upgrade. Mulai image kandidat pada volume sumber, periksa sampel lama dan masukkan tiga sampel pada host baru. Hentikan server kandidat dan pulihkan dump sebelum upgrade ke volume terpisah yang dibaca image baseline. Pastikan ID image, sampel lama dan dashboard, ketiadaan host baru, serta snapshot sumber hasil migrasi tetap. Catat durasi restore. Pemulihan titik sebelum upgrade sengaja tidak mencakup laporan yang masuk setelah backup. Jangan downgrade skema aktif atau anggap skenario ini sebagai panduan rollback produksi. Hasil menunggu CI SHA berikutnya; VM Ubuntu/OMV dan uji operator masih terbuka.
+
+
+### Bukti checkpoint v20 · 26 Desember 2026
+
+[PR #36, HEAD ab3fd54](https://github.com/Dot-Dodik/HWMonitoring/commit/ab3fd54ecdfc30ca07e56b72bf83d5ea62569cc2c32404708b5b801734f2fc2f): lima workflow lulus, termasuk [job Rust/Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51942477396/job/160595938519) dan [isolated-benchmark](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51942477396/job/160595938654). Job PR menjalankan SHA merge test b24341b611d07534908c3353a362a2f261cb041c858ea166c61623c8a20e9691, bukan merge ke main.
+
+- Konfigurasi, volume TLS, CA asli, HTTPS dan dashboard tanpa ingest ulang: PASS, restore_compose_seconds=10.
+- Image lama dari a302e34, migrasi dengan kandidat, backup sebelum upgrade, salinan volume yang dibaca image lama, dashboard dan sumber hasil migrasi tetap: PASS, rollback_restore_seconds=9. Tiga sampel sebelum backup tetap ada; laporan setelah backup tidak muncul di salinan lama. Tidak ada downgrade database aktif.
+- Fixture SNMPv3 port dinamis: PASS. Kapasitas profil 10.000 host/200.000 layanan: p95 daftar host 14,257 ms, filter 5,128 ms dan visibilitas 676,638 ms. Seluruh flag sasaran semua profil terpenuhi. Pemulihan PostgreSQL 32 tabel dan sesi/token/antrean tetap lulus.
+- Uji DOM folder, aktivasi, pemulihan, kalender layanan, pemilih laporan lintas halaman serta Chrome 390/925/1.024/1.440 piksel lulus.
+- **Batas**: bukan uji VM Ubuntu/OMV, target RTO/RPO organisasi belum disepakati, tidak membuktikan paritas Ultimate/AddOn atau endurance 24 jam. Belum ada keputusan rilis. Paket tetap 0.3.0 dan PR tetap draft. Tidak ada akses atau perubahan produksi.
+
+### v13/v15 · Cegah konflik folder saat aktivasi · 26 Desember 2026
+
+Migrasi 47 membandingkan setiap lapisan draf dengan definisi aktif pada jalur yang sama dan site yang sama, termasuk jalur induk. Kunci transaksi PostgreSQL per site membuat pemeriksaan dan penerapan berjalan berurutan. Perbandingan mengecualikan host yang seluruhnya sedang diganti definisinya dalam transaksi yang sama dan mengabaikan override lokal host. Aktivasi bertentangan mendapat HTTP 409, dengan draf dan revisi host tetap utuh. Konflik lama tetap terlihat di pohon aktif. Uji CI mencakup penolakan sebelum riwayat berubah, persetujuan definisi konsisten, dan dua persetujuan yang dikirim bersamaan melalui API. Uji API tersebut belum membuktikan dua replika server. Acuan sebelum perubahan: [HEAD 1992ba6](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51943474358), lima workflow lulus. Paket tetap 0.3.0.
+
+Pada [CI 610e8e9](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51951151542/job/160623151412), pengujian folder berurutan lulus. Fixture konkurensi gagal sebelum memanggil logika aktivasi karena callback meneruskan indeks array sebagai argumen header, sehingga dua permintaan mendapat 401. Koreksi fixture mempertahankan header Admin. Panel aktivasi kini mengarahkan operator untuk memeriksa revisi dan definisi di pohon folder aktif ketika menerima 409.
+
+### v13/v15 · Konflik aktivasi lintas replika · 26 Desember 2026
+
+Kandidat dasar [04c6531](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51952186437) lulus lima workflow, termasuk penolakan konflik pada satu proses Rust. Fixture tambahan menjalankan dua proses Rust pada port loopback berbeda dengan cluster PostgreSQL sementara yang sama. Gerbang transaksi menunggu PostgreSQL mencatat satu permintaan tertahan pada tabel draf dan satu permintaan tertahan pada kunci aktivasi site. Setelah gerbang dibuka, uji menuntut satu HTTP 200 dan satu HTTP 409, tepat satu riwayat aktivasi, draf yang ditolak tetap bisa dibaca dengan revisi awal, dan proyeksi pohon yang sama dari kedua replika. Pengujian ini tidak mensimulasikan PostgreSQL multi-primary atau penerimaan operator di VM Ubuntu/OMV. [CI 793cfbe](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51957866901/job/160644226032) lulus fixture lintas replika dan seluruh lima workflow.
+
+### v15 · Aktivasi folder dan polling binary agen mTLS · 26 Desember 2026
+
+Fixture agen Linux dengan SHA-256 yang dipin kini menyimpan dan mengaktifkan draf folder lewat API Admin sesudah discovery. Verifikasi revisi host dan registrasi naik bersama, sementara UUID dan pin sertifikat tetap. Poll ulang lewat mTLS dan periksa keputusan ignored tetap. Fixture memperluas job registrasi dalam container `--network none`. Tidak ada perubahan pada server, agen, atau paket 0.3.0. [CI b0710c9](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51964821555/job/160666075657) lulus kedua tes binary asli, bersama enam workflow kandidat.
+
+### v16 · Kalender layanan dengan beberapa shift · 26 Desember 2026
+
+Atribut `hw.service_hours` menerima sampai empat shift yang dipisahkan tanda `+`, misalnya `1-5/08:00/12:00+1-5/13:00/17:00`. Tolak jam beririsan pada hari yang sama, input kosong, rentang terbalik dan lintas tengah malam. Shift yang bersentuhan boleh digunakan. Bentuk JSON kalender satu shift dan default lama tetap terbaca. Pewarisan dan override menggunakan aturan yang sama dengan kalender tunggal. SLA jam layanan serta label XLSX mengikuti shift aktif per zona. SLA 24 jam tetap memakai seluruh jendela.
+
+Uji kandidat meliputi batas jumlah shift, tumpang tindih sebagian hari, shift bersentuhan, durasi Minggu di WIB/WITA/WIT, CRIT selama jeda WIB tetapi dalam shift WIT, serta label gabungan di XLSX. Tidak ada migrasi skema. Hari libur, kalender historis per layanan dan validasi operator belum tercakup. [CI 0e53cc0](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51971659803/job/160687745466) lulus uji split shift dan enam workflow.
+
+### v16 · Pengecualian tanggal lokal · 26 Desember 2026
+
+Gunakan `hw.service_excluded_dates=2026-12-20+2026-12-25` pada folder atau override host. Maksimal 12 tanggal Gregorian ISO unik. Nilai yang lebih dekat ke host mengganti daftar induk. `none` mengosongkan daftar warisan. Jam layanan mengabaikan shift pada tanggal yang dikecualikan dalam zona WIB/WITA/WIT masing-masing. Tanggal dan sumber pewarisan tersedia di API, label kalender di panel dan XLSX juga menyertakan tanggal. SLA rolling 24 jam dan maintenance tetap memakai cakupan sebelumnya. Tidak ada migrasi atau pengambilan hari libur otomatis.
+
+Uji sintetis mencakup tanggal invalid, duplikat, tahun kabisat, durasi lintas tanggal lokal, override kosong, SLA 24 jam dan label XLSX. Bukti runtime menunggu Actions kandidat. Kalender historis per layanan dan penerimaan operator masih terbuka.

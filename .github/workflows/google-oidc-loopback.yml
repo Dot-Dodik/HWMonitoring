@@ -1,0 +1,57 @@
+name: Google OIDC loopback acceptance
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/google-oidc-loopback.yml'
+      - 'src/authentication/**'
+      - 'src/authentication.rs'
+      - 'src/auth-policy*.sql'
+      - 'src/google*.sql'
+      - 'src/google_login.rs'
+      - 'src/identity.rs'
+      - 'src/totp*'
+      - 'src/bin/server.rs'
+      - 'scripts/test-google-provider.py'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+permissions:
+  contents: read
+jobs:
+  google-oidc-loopback:
+    if: github.event.number == 36 && github.event.pull_request.head.ref == 'agent-mtls-v031' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build the synthetic acceptance server
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          rustup toolchain install 1.88.0 --profile minimal
+          cargo +1.88.0 build --locked --features oidc-loopback-lab --bin server
+          install -d -m 0755 "$RUNNER_TEMP/google-oidc-lab"
+          install -m 0555 target/debug/server "$RUNNER_TEMP/google-oidc-lab/server"
+          install -m 0444 scripts/test-google-provider.py "$RUNNER_TEMP/google-oidc-lab/test.py"
+      - name: Prepare the disposable runtime
+        run: |
+          set -euo pipefail
+          base="ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09"
+          docker pull "$base"
+          printf 'FROM %s\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends postgresql-16 ca-certificates python3 openssl && rm -rf /var/lib/apt/lists/*\n' "$base" |
+            docker build --pull=false -t "google-oidc-loopback-lab:$GITHUB_RUN_ID" -
+      - name: Exercise the full callback without external networking
+        run: |
+          set -euo pipefail
+          image="$(docker image inspect "google-oidc-loopback-lab:$GITHUB_RUN_ID" --format '{{.Id}}')"
+          docker run --rm --pull never --network none --read-only \
+            --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \
+            --pids-limit 128 --memory 512m --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 \
+            --env HOME=/tmp --env TMPDIR=/tmp --env PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin \
+            --mount "type=bind,src=$RUNNER_TEMP/google-oidc-lab,dst=/input,readonly" \
+            --entrypoint /usr/bin/python3 "$image" /input/test.py /input/server

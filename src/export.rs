@@ -149,7 +149,11 @@ fn summary_sheet(detail: &Value) -> Worksheet {
             ],
             vec![label("SLA utama tetap mencakup maintenance")],
             vec![
-                label("Sen–Jum 08:00–17:00"),
+                label(
+                    sla["office_schedule"]["label"]
+                        .as_str()
+                        .unwrap_or("Sen–Jum 08:00–17:00"),
+                ),
                 label("Jendela (dtk)"),
                 label("Tersedia (dtk)"),
                 label("Gangguan (dtk)"),

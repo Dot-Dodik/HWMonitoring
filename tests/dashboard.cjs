@@ -30,6 +30,8 @@ async function test() {
   const ids = Array.from(w.document.querySelectorAll("[id]"), e => e.id);
   assert.equal(new Set(ids).size, ids.length);
   assert.equal($("goMonitor").getAttribute("aria-current"), "page");
+  assert.equal($("authSettings").hidden,true);
+  assert.equal($("totpSettings").hidden,true);
   assert.equal($("summarySite").textContent, "Semua site");
   const request = w.fetch;
   try {
@@ -160,10 +162,32 @@ async function test() {
     assert.match(shared.headers.get("cache-control"),/no-store/);
     const [copy] = await shared.json();
     assert.equal(copy.reader,null);
+    assert.equal(copy.readers,null);
     assert.equal(copy.mine,false);
     assert.equal(copy.layout.order[0],1);
     assert.equal((await asRole(process.env.OPERATOR_TOKEN)).status,404);
     assert.equal((await fetch(url+readPath)).status,401);
+    $("layoutReader").value = "token/viewer\ntoken/operator\ngoogle/1234567890";
+    await $("layoutSave").onclick();
+    assert.match($("layoutMessage").textContent,/Tersimpan di server/);
+    const multi = await (await asRole(process.env.ADMIN_TOKEN)).json();
+    assert.deepEqual(multi[0].readers,["token/viewer","token/operator","google/1234567890"]);
+    assert.equal((await asRole(process.env.VIEWER_TOKEN)).status,200);
+    const operatorCopy = await (await asRole(process.env.OPERATOR_TOKEN)).json();
+    assert.equal(operatorCopy[0].readers,null);
+    assert.deepEqual(operatorCopy[0].layout,copy.layout);
+    for (const readers of [["token/viewer","token/viewer"],["token/admin"],["google/has space"],
+                           ["bad"],Array.from({length:9},(_,i)=>"ldap/read"+i)]) {
+      await assert.rejects(w.api("layouts",{site:"",id:copy.id,revision:multi[0].revision,
+        readers,...copy.layout}),/400/);
+    }
+    await assert.rejects(w.api("layouts",{site:"",id:copy.id,revision:multi[0].revision,
+      reader:"token/viewer",readers:["token/operator"],...copy.layout}),/400/);
+    $("layoutReader").value = "token/viewer";
+    await $("layoutSave").onclick();
+    assert.equal((await asRole(process.env.OPERATOR_TOKEN)).status,404);
+    assert.equal((await asRole(process.env.VIEWER_TOKEN)).status,200);
+    console.log("PASS multiple layout readers, selective revocation, hidden ACL and invalid ACL rejection");
     const overwrite = {site:"",id:copy.id,revision:1,reader:null,...copy.layout};
     assert.equal((await asRole(process.env.VIEWER_TOKEN,overwrite)).status,403);
     await assert.rejects(w.api("layouts",{...overwrite,wide:[1,1]}),/400/);
@@ -475,10 +499,13 @@ async function test() {
   assert.ok(zones.every(r=>r.cells.length===9 && !r.textContent.includes("NaN")));
   const emptyPeriod = {window_seconds:0,up_seconds:0,down_seconds:0,unknown_state_seconds:0,
     gap_seconds:0,maintenance_seconds:0,measured_seconds:0,availability_pct:null};
-  const example = w.slaReport({...emptyPeriod,end:0,coverage_pct:0,office_hours:{
+  const example = w.slaReport({...emptyPeriod,end:0,coverage_pct:0,
+    office_schedule:{label:"Hari ISO 1–7 07:30–16:00",source:"/lab"},office_hours:{
     WIB:emptyPeriod,WITA:{...emptyPeriod,window_seconds:30,gap_seconds:30},
     WIT:{...emptyPeriod,window_seconds:30,up_seconds:30,measured_seconds:30,availability_pct:100}}});
   assert.match(example,/Di luar jadwal.*Belum ada data.*100\.000%/s);
+  assert.match(example,/Jam layanan · Hari ISO 1–7 07:30–16:00/);
+  assert.match(example,/Sumber kalender: \/lab/);
   console.log("PASS service calendars distinguish off-hours, uncovered and measured time");
   console.log("PASS DOM hourly SLA table");
   assert.match(w.slaReport({availability_pct:null, coverage_pct:0, unknown_seconds:86400,
@@ -974,6 +1001,51 @@ async function test() {
     assert.equal($("inventory").querySelector("[data-choice]"),null);
     assert.equal($("acceptAll"),null);
   }
+  {
+    const originalFetch = w.fetch;
+    const binding = "/api/hosts/123/agent-enrollment";
+    let status = "unregistered";
+    let lastRequest;
+    const fixturePin = "ab".repeat(32);
+    w.fetch = async (path, opts) => {
+      if (!path.startsWith(binding)) return originalFetch(path, opts);
+      if (opts.method === "GET") {
+        return Response.json(w.document.body.dataset.role === "admin"
+          ? {status, revision:7, leaf_pin:fixturePin, uuid:"synthetic-agent"}
+          : {status, expires_at:null});
+      }
+      lastRequest = {path, body:JSON.parse(opts.body)};
+      status = "pending";
+      return Response.json({token:"e." + "a".repeat(64), ttl_seconds:300});
+    };
+    try {
+      w.document.body.dataset.role = "operator";
+      await w.agentEnrollment(123, "site-a / fixture <b>", () => {});
+      assert.equal($("agentEnrollmentStatus").textContent,"Belum terdaftar");
+      assert.equal($("agentIdentity").querySelector("b"),null);
+      assert.equal($("agentEnrollmentAction"),null);
+      assert.equal($("agentTokenBox").hidden,true);
+
+      w.document.body.dataset.role = "admin";
+      status = "revoked";
+      await w.agentEnrollment(123, "site-a / fixture", () => {});
+      assert.equal($("agentEnrollmentAction").textContent,"Terbitkan token pengganti");
+      await $("agentEnrollmentAction").onclick();
+      assert.deepEqual(lastRequest, {
+        path:binding + "/recover", body:{revision:7, ttl_seconds:300, leaf_pin:fixturePin}
+      });
+      assert.equal($("agentEnrollmentStatus").textContent,"Menunggu agen");
+      assert.equal($("agentEnrollmentToken").value,"e." + "a".repeat(64));
+      assert.equal($("agentTokenBox").hidden,false);
+      $("modal").close();
+      $("modal").dispatchEvent(new w.Event("close"));
+      assert.equal($("agentEnrollmentToken").value,"");
+      assert.equal($("agentTokenBox").hidden,true);
+    } finally {
+      w.fetch = originalFetch;
+    }
+    console.log("PASS mTLS agent UI RBAC, recovery and token clearing");
+  }
   w.document.body.dataset.role = "admin";
   await w.discover(collector.dataset.i);
   console.log("PASS discovery search, filter round-trip and read-only history controls");
@@ -1066,12 +1138,39 @@ async function test() {
   assert.equal(layers.length,3);
   layers[0].querySelector("input").value = "type=server,zone=east";
   layers[1].querySelector("input").value = "zone=west";
-  layers[2].querySelectorAll("input")[1].value = "owner=lab";
+  layers[2].querySelectorAll("input")[1].value = "owner=lab,hw.local.Power Supply (1)=%/10/20";
   $("folderCheck").click();
-  await wait(() => $("folderResult").querySelectorAll("tbody tr").length === 3);
+  await wait(() => $("folderResult").querySelectorAll("tbody tr").length === 4);
+  assert.match($("folderResult").textContent,/hw\.local\.Power Supply \(1\)%\/10\/20host/);
   assert.match($("folderResult").textContent,/zonewest\/region\/branch/);
   assert.match($("folderResult").textContent,/typeserver\/region/);
   assert.match($("folderResult").textContent,/ownerlabhost/);
+  $("folderBaseline").click();
+  const branchTags = $("folderLayers").querySelectorAll("fieldset")[1].querySelector("input");
+  branchTags.value = "type=server,newtag=demo";
+  branchTags.dispatchEvent(new w.Event("input",{bubbles:true}));
+  assert.equal($("folderBaseline").disabled,true);
+  $("folderCheck").click();
+  await wait(() => $("folderResult").querySelector(".folder-diff"));
+  const diff = $("folderResult").querySelector(".folder-diff");
+  assert.equal(diff.querySelectorAll("li").length,3);
+  assert.match(diff.textContent,/zone: west .*→ east/);
+  assert.match(diff.textContent,/type: server .*→ server/);
+  assert.match(diff.textContent,/newtag: — → demo/);
+  $("folderBaseline").click();
+  assert.equal($("folderResult").querySelector(".folder-diff"),null);
+  $("folderSave").click();
+  await wait(() => $("folderNotice").textContent.includes("r1 tersimpan"));
+  $("modal").close();
+  $("folderDraft").click();
+  $("folderLoad").click();
+  await wait(() => $("folderNotice").textContent.includes("Draf r1"));
+  assert.equal($("folderPath").value,"region/branch");
+  assert.equal($("folderSave").disabled,true);
+  $("folderCheck").click();
+  await wait(() => !$("folderSave").disabled);
+  assert.match($("folderResult").textContent,/newtagdemo/);
+  assert.match($("folderResult").textContent,/hw\.local\.Power Supply \(1\)%\/10\/20host/);
   $("modal").close();
   const folderRequest = (payload, headers=auth) => fetch(url + "/api/folder-preview", {
     method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify(payload)
@@ -1079,6 +1178,24 @@ async function test() {
   const layer = {name:"region",tags:{type:"server"},attributes:{}};
   const target = {id,revision:restoredHost.revision};
   const draft = {site,targets:[target],folders:[layer],overrides:{name:"",tags:{type:"local"},attributes:{}}};
+  const saveFolder = () => fetch(url + "/api/folder-drafts", {
+    method:"POST",headers:{...auth,"Content-Type":"application/json"},
+    body:JSON.stringify({site,targets:[target],revision:1,save:draft})
+  });
+  const saves = await Promise.all([saveFolder(),saveFolder()]);
+  assert.deepEqual(saves.map(r => r.status).sort(),[200,409]);
+  const treeApi = payload => fetch(url + "/api/folder-tree", {
+    method:"POST",headers:{...auth,"Content-Type":"application/json"},body:JSON.stringify(payload)
+  });
+  const expectedTree = await (await treeApi({site})).json();
+  const moveTree = {site,source:["region"],destination:["west"],expected:expectedTree};
+  assert.equal((await treeApi({...moveTree,destination:["region","loop"]})).status,409);
+  assert.equal((await treeApi({...moveTree,destination:["missing","west"]})).status,409);
+  assert.equal((await treeApi({...moveTree,site:"different-site"})).status,409);
+  const moves = await Promise.all([treeApi(moveTree),treeApi(moveTree)]);
+  assert.deepEqual(moves.map(r => r.status).sort(),[200,409]);
+  const updatedTree = await (await treeApi({site})).json();
+  assert.deepEqual(updatedTree.find(row => row.ids.includes(id)).path,["west"]);
   const responseDraft = await folderRequest(draft);
   assert.equal(responseDraft.status,200);
   assert.deepEqual((await responseDraft.json()).effective.tags.type,{source:"host",value:"local"});
@@ -1086,6 +1203,27 @@ async function test() {
   assert.equal((await folderRequest({...draft,targets:[target,target]})).status,400);
   assert.equal((await folderRequest({...draft,targets:[{id,revision}]})).status,409);
   assert.equal((await folderRequest({...draft,folders:[{...layer,name:".."}]})).status,400);
+  const validLocal = await folderRequest({...draft, folders:[{...layer,attributes:{"hw.local.Power Supply (1)":"%/10/20"}}]});
+  assert.equal(validLocal.status,200);
+  assert.deepEqual((await validLocal.json()).thresholds["local:Power Supply (1)"],[10,20,"%"]);
+  for (const key of ["hw.local.","hw.local. leading","hw.local.trailing ",
+                     "hw.local.bad,key","hw.local.bad=key","hw.local.bad\nkey","bad key",
+                     "hw.local."+"a".repeat(92),"hw.metric.Power Supply (1)"]) {
+    assert.equal((await folderRequest({...draft,folders:[{...layer,attributes:{[key]:"%/10/20"}}]})).status,400,key);
+  }
+  assert.equal((await folderRequest({...draft,folders:[{...layer,tags:{"hw.local.Power Supply (1)":"lab"}}]})).status,400);
+  console.log("PASS local folder display-name threshold syntax, persistence and invalid key rejection");
+  const scheduleDraft = {...draft,folders:[{...layer,attributes:{"hw.service_hours":"1-6/08:00/17:00"}}],
+    overrides:{...draft.overrides,attributes:{"hw.service_hours":"1-7/07:30/16:00"}}};
+  const scheduleResponse = await folderRequest(scheduleDraft);
+  assert.equal(scheduleResponse.status,200);
+  assert.deepEqual((await scheduleResponse.json()).service_hours,{
+    first_day:1,last_day:7,opens:450,closes:960,label:"Hari ISO 1–7 07:30–16:00",source:"host"});
+  for (const value of ["0-7/08:00/17:00","1-8/08:00/17:00","6-1/08:00/17:00","1-5/08:60/17:00",
+                      "1-5/18:00/08:00","1-5/08:00/24:01","1-5/8:00/17:00","1-5/08:00/17:00/extra"]) {
+    assert.equal((await folderRequest({...draft,folders:[{...layer,attributes:{"hw.service_hours":value}}]})).status,400,value);
+  }
+  console.log("PASS service calendar preview inheritance and invalid schedule rejection");
   assert.equal((await currentHost()).revision,restoredHost.revision);
   console.log("PASS folder inheritance, overrides, site isolation, stale revisions and unchanged host");
   $("groupHost").click();
@@ -1109,6 +1247,130 @@ async function test() {
     const group = await fetch(url + "/api/host-changes", {method:"POST",headers,body:"[]"});
     assert.equal(group.status, 403);
   }
+  const paused = await currentHost();
+  const newTargets = [{id,revision:paused.revision}];
+  const folderWrite = (payload,headers=auth) => fetch(url + "/api/folder-drafts", {
+    method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify(payload)
+  });
+  const candidate = {site,targets:newTargets,revision:3,save:{...draft,targets:newTargets}};
+  assert.equal((await folderWrite(candidate)).status,200);
+  const activateFolder = {...candidate,revision:4,activate:true};
+  const changedFolder = {...candidate.save,folders:[{...layer,name:"other"}]};
+  assert.equal((await folderWrite({...activateFolder,save:changedFolder})).status,409);
+  assert.equal((await folderWrite(activateFolder,{Authorization:"Bearer " + process.env.OPERATOR_TOKEN})).status,403);
+  assert.equal((await currentHost()).revision,paused.revision);
+  const activations = await Promise.all([folderWrite(activateFolder),folderWrite(activateFolder)]);
+  assert.deepEqual(activations.map(r => r.status).sort(),[200,409]);
+  assert.equal((await currentHost()).revision,paused.revision + 1);
+  assert.equal((await currentHost()).status,"paused");
+  console.log("PASS folder activation, content binding, role and concurrency");
+  const afterFirst = [{id,revision:paused.revision + 1}];
+  const secondDraft = {...changedFolder,targets:afterFirst};
+  const secondWrite = {site,targets:afterFirst,save:secondDraft,revision:4};
+  assert.equal((await folderWrite(secondWrite)).status,200);
+  assert.equal((await folderWrite({...secondWrite,revision:5,activate:true})).status,200);
+  const beforeRestore = [{id,revision:paused.revision + 2}];
+  const readHistory = async targets => {
+    const response = await folderWrite({site,targets});
+    assert.equal(response.status,200);
+    return (await response.json()).history;
+  };
+  const oldHistory = await readHistory(beforeRestore);
+  assert.deepEqual(oldHistory.map(item => item.active),[true,false]);
+  assert.deepEqual(oldHistory.map(item => item.resolved.path),["/other","/region"]);
+  assert.equal((await folderWrite({site,targets:afterFirst})).status,409);
+  await w.hosts();
+  if (!pickHost().checked) pickHost().click();
+  $("folderDraft").click();
+  $("activeTreeRefresh").click();
+  await wait(() => $("activeTreePanel").querySelector("tbody"));
+  assert.match($("activeTreePanel").textContent,/\/other/);
+  assert.doesNotMatch($("activeTreePanel").textContent,/\/region/);
+  $("folderLoad").click();
+  await wait(() => $("folderHistory").querySelector("button"));
+  $("folderHistory").querySelector("button").click();
+  await wait(() => $("folderResult").querySelector(".folder-diff"));
+  assert.match($("folderResult").textContent,/other.*→.*region/);
+  assert.equal((await currentHost()).revision,paused.revision + 2);
+  $("folderSave").click();
+  await wait(() => !$("folderActivate").hidden);
+  const previousConfirm = w.confirm;
+  w.confirm = () => false;
+  $("folderActivate").click();
+  assert.equal((await currentHost()).revision,paused.revision + 2);
+  w.confirm = () => true;
+  $("folderActivate").click();
+  await wait(() => $("folderForm").hidden);
+  w.confirm = previousConfirm;
+  const restoredHistory = await readHistory([{id,revision:paused.revision + 3}]);
+  assert.deepEqual(restoredHistory.map(item => item.active),[true,false,false]);
+  assert.deepEqual(restoredHistory[0].resolved,oldHistory[1].resolved);
+  assert.deepEqual(restoredHistory.slice(1).map(item => item.id),oldHistory.map(item => item.id));
+  assert.equal((await currentHost()).status,"paused");
+  $("modal").close();
+  console.log("PASS folder version preview, cancellation, confirmed restore and retained history");
+  // A dedicated site exercises rejection of conflicting active definitions,
+  // consistent parent inheritance, paused hosts, pagination and site boundaries.
+  const activeSite = "folder-active-lab";
+  const headers = {...auth,"Content-Type":"application/json"};
+  const createActiveHost = async (name, targetSite=activeSite) => {
+    const response = await fetch(url + "/api/hosts", {method:"POST",headers,
+      body:JSON.stringify({site:targetSite,host:name,alias:"",status:"paused",mode:"push"})});
+    assert.equal(response.status,200);
+    return response.json();
+  };
+  const rootHost = await createActiveHost("root");
+  const childHost = await createActiveHost("child");
+  await createActiveHost("unassigned");
+  await createActiveHost("root","folder-other-lab");
+  const prepareActive = async (host, folders, revision=0) => {
+    const targets = [{id:host.id,revision:host.revision}];
+    const save = {site:activeSite,targets,folders,overrides:{name:"",tags:{},attributes:{}}};
+    const body = {site:activeSite,targets,save,revision};
+    const response = await folderWrite(body);
+    assert.equal(response.status,200);
+    const saved = await response.json();
+    return {...body,revision:saved.revision,activate:true};
+  };
+  const parent = zone => ({name:"east",tags:{zone},attributes:{}});
+  const branch = {name:"branch",tags:{},attributes:{}};
+  assert.equal((await folderWrite(await prepareActive(rootHost,[parent("north")]))).status,200);
+  const conflicting = await prepareActive(childHost,[parent("south"),branch]);
+  assert.equal((await folderWrite(conflicting)).status,409);
+  const childAfterRejection = await folderWrite({
+    site:activeSite,targets:[{id:childHost.id,revision:childHost.revision}]
+  });
+  assert.equal(childAfterRejection.status,200);
+  const unchangedDraft = await childAfterRejection.json();
+  assert.equal(unchangedDraft.revision,conflicting.revision);
+  assert.deepEqual(unchangedDraft.history,[]);
+  assert.equal((await folderWrite(await prepareActive(childHost,[parent("north"),branch],conflicting.revision))).status,200);
+  const liveTree = (selectedSite,after="",headers=auth) => fetch(url + "/api/folder-active?" +
+    new URLSearchParams({site:selectedSite,after}),{headers});
+  assert.deepEqual(await (await liveTree(activeSite)).json(),{
+    rows:[{path:"/east",hosts:2,direct:1,conflicting:false},
+          {path:"/east/branch",hosts:1,direct:1,conflicting:false}],unassigned:1});
+  assert.deepEqual(await (await liveTree(activeSite,"/east")).json(),{
+    rows:[{path:"/east/branch",hosts:1,direct:1,conflicting:false}],unassigned:1});
+  assert.deepEqual(await (await liveTree("folder-other-lab")).json(),{rows:[],unassigned:1});
+  assert.equal((await liveTree(activeSite,"/..")).status,400);
+  assert.equal((await liveTree(activeSite,"",{Authorization:"Bearer " + process.env.VIEWER_TOKEN})).status,403);
+  assert.equal((await liveTree(activeSite,"",{Authorization:"Bearer " + process.env.OPERATOR_TOKEN})).status,403);
+  const restoredTree = await (await liveTree(site)).json();
+  assert(restoredTree.rows.some(row=>row.path==="/region"));
+  assert(!restoredTree.rows.some(row=>row.path==="/other"));
+  const [raceFirst, raceSecond] = await Promise.all([
+    createActiveHost("race-first"),createActiveHost("race-second")
+  ]);
+  const competing = await Promise.all([
+    prepareActive(raceFirst,[{...parent("north"),name:"race"}]),
+    prepareActive(raceSecond,[{...parent("south"),name:"race"}])
+  ]);
+  const results = await Promise.all(competing.map(request => folderWrite(request)));
+  assert.deepEqual(results.map(response=>response.status).sort(),[200,409]);
+  assert.deepEqual((await (await liveTree(activeSite,"/east/branch")).json()).rows,
+    [{path:"/race",hosts:1,direct:1,conflicting:false}]);
+  console.log("PASS active folder tree, subtree totals, conflict rejection, concurrent approvals, cursor, site isolation and restore");
   console.log("PASS DOM host restore, grouped preview and admin-only endpoints");
   console.log("PASS DOM host management and service discovery");
   if (process.env.GITHUB_ACTIONS === "true" && process.env.TEST_PULL === "1") {
@@ -1177,6 +1439,41 @@ async function fleetWalk(url, w, $, wait) {
   assert.ok($("matrixRows").textContent.includes("fleet-0999"));
   console.log("PASS DOM 1000 hosts / 20 pages, CRIT to graph and back, max_page_wait_ms=" +
     Math.max(...elapsed).toFixed(1));
+  await w.reports(0,site);
+  $("bookScope").value = "group";
+  await $("bookScope").onchange();
+  const pick = name => Array.from($("groupChoices").querySelectorAll("input")).find(i=>i.value===name);
+  assert.ok(pick("fleet-0000"));
+  pick("fleet-0000").click();
+  assert.match($("groupCount").textContent,/1 host dipilih/);
+  assert.equal($("groupNext").disabled,false);
+  await $("groupNext").onclick();
+  assert.equal($("groupPage").textContent,"Halaman 2");
+  assert.ok(pick("fleet-0100"));
+  pick("fleet-0100").click();
+  assert.match($("groupCount").textContent,/2 host dipilih/);
+  assert.match($("groupNames").textContent,/fleet-0000, fleet-0100/);
+  await $("groupPrev").onclick();
+  assert.equal(pick("fleet-0000").checked,true);
+  assert.match($("groupCount").textContent,/2 host dipilih/);
+  await $("findMetrics").onclick();
+  assert.ok(Array.from($("commonMetrics").options).some(o=>o.value==="CPU"));
+  $("groupMetric").value = "CPU";
+  const click = w.HTMLAnchorElement.prototype.click;
+  let filename = "";
+  try {
+    w.HTMLAnchorElement.prototype.click = function() {filename=this.download;};
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(filename,"hwmonitoring-group.xlsx");
+  } finally {w.HTMLAnchorElement.prototype.click=click;}
+  $("groupClear").click();
+  assert.match($("groupCount").textContent,/0 host dipilih/);
+  assert.equal($("groupChoices").querySelectorAll("input:checked").length,0);
+  assert.equal($("findMetrics").disabled,true);
+  await $("bookSite").onchange();
+  assert.match($("groupCount").textContent,/0 host dipilih/);
+  $("modal").close();
+  console.log("PASS 1000-host report picker cross-page selection, common metric, XLSX and reset");
 }
 
 function browserLayouts() {
@@ -1269,7 +1566,14 @@ async function localAdminFixture() {
   for (const first of [true, false]) {
     const browser = new JSDOM(source, {
       url, runScripts:"dangerously",
-      beforeParse(w) { w.fetch = (path, opts) => fetch(url + path, opts); }
+      beforeParse(w) {
+        w.fetch = (path, opts) => fetch(url + path, opts);
+        w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+        w.HTMLDialogElement.prototype.close = function () {
+          this.open = false;
+          this.dispatchEvent(new w.Event("close"));
+        };
+      }
     });
     try {
       const win = browser.window, el = id => win.document.getElementById(id);
@@ -1296,6 +1600,58 @@ async function localAdminFixture() {
       await until(() => !el("panel").hidden && !el("hostMatrix").hidden && el("matrixRows").rows.length);
       assert.match(el("role").textContent, /ADMIN.*hwadmin/);
       for (const id of ["setupKey","localPassword","repeatPassword"]) assert.equal(el(id).value, "");
+
+      assert.equal(el("authSettings").hidden, false);
+      assert.equal(el("totpSettings").hidden, false);
+      if (!first) {
+        const realFetch = win.fetch;
+        let sent;
+        const generated = Array.from({length:8}, (_,i) => "fixture-recovery-" + i);
+        win.fetch = async (path, options) => {
+          if (path === "/api/auth-policy") {
+            const status = {revision:7, google_oidc_enabled:true, totp_enabled:false};
+            if (options.method === "POST") sent = JSON.parse(options.body);
+            return Response.json(status);
+          }
+          if (path === "/api/auth/totp/enroll") {
+            return Response.json(options.method === "POST" ?
+              {enrollment:"fixture-pending", secret:"FIXTURESECRET"} :
+              {configured:true, enabled:false, enrolled:false});
+          }
+          if (path === "/api/auth/totp/confirm") {
+            assert.deepEqual(JSON.parse(options.body), {enrollment:"fixture-pending",code:"123456"});
+            return Response.json({recovery_codes:generated});
+          }
+          return realFetch(path, options);
+        };
+        try {
+          el("authSettings").click();
+          await until(() => !el("authPolicyForm").hidden);
+          assert.equal(el("authGoogleToggle").checked, true);
+          assert.equal(el("authTotpToggle").checked, false);
+          assert.equal(el("authFactorLabel").hidden, true);
+          el("authPassword").value = "fixture-reauthentication";
+          el("authPolicyForm").requestSubmit();
+          await until(() => el("authMessage").textContent.includes("sudah sesuai"));
+          assert.deepEqual(sent, {revision:7,google_oidc_enabled:true,totp_enabled:false,password:"fixture-reauthentication"});
+          assert.equal(el("authPassword").value, "");
+          el("authClose").click();
+          el("totpSettings").click();
+          await until(() => !el("totpBegin").hidden);
+          el("totpBegin").click();
+          await until(() => !el("totpConfirmForm").hidden);
+          assert.equal(el("totpSecret").value,"FIXTURESECRET");
+          el("totpEnrollCode").value = "123456";
+          el("totpConfirmForm").requestSubmit();
+          await until(() => !el("totpRecoveryLabel").hidden);
+          assert.equal(el("totpSecret").value,"");
+          assert.equal(el("totpRecovery").value,generated.join("\n"));
+          el("totpClose").click();
+          assert.equal(el("totpRecovery").value,"");
+        } finally {
+          win.fetch = realFetch;
+        }
+      }
       await win.api("logout", {});
       await assert.rejects(win.api("audit"), /Token tidak valid/);
     } finally { browser.window.close(); }

@@ -1,0 +1,74 @@
+name: hwmon-v20-lab
+services:
+  db:
+    image: postgres:16-bookworm
+    environment:
+      POSTGRES_USER: rustmon
+      POSTGRES_DB: rustmon
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "rustmon", "-d", "rustmon"]
+      interval: 3s
+      retries: 30
+    networks: [backend]
+    mem_limit: 512m
+    cpus: 1
+  server:
+    image: hwmonitoring:omv-lab-${LAB_REV:?}
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://rustmon:${DB_PASSWORD}@db:5432/rustmon
+      BIND_ADDR: 0.0.0.0:8080
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?}
+      AGENT_TOKEN: ${AGENT_TOKEN:?}
+      TOTP_STORAGE_KEY: ${TOTP_STORAGE_KEY:?}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 3s
+      retries: 30
+    networks: [backend]
+    read_only: true
+    cap_drop: [ALL]
+    mem_limit: 384m
+    cpus: 1
+  gateway:
+    image: caddy:2-alpine
+    depends_on:
+      server:
+        condition: service_healthy
+    ports:
+      - "${LAB_IP:?}:18444:443"
+    configs:
+      - source: lab_caddy
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - tlsdata:/data
+      - tlsconfig:/config
+    networks: [frontend, backend]
+    mem_limit: 128m
+    cpus: 0.5
+networks:
+  backend:
+    internal: true
+  frontend: {}
+volumes:
+  pgdata: {}
+  tlsdata: {}
+  tlsconfig: {}
+configs:
+  lab_caddy:
+    content: |
+      {
+          auto_https disable_redirects
+          default_sni ${LAB_IP:?}
+          skip_install_trust
+      }
+      https://${LAB_IP:?} {
+          tls internal
+          reverse_proxy server:8080
+      }

@@ -1,16 +1,32 @@
 -- Dot-Dodik/cmkagent-rust emits a complete list, including cached local checks.
 -- Serialize with host edits and scheduled polls. Never auto-activate a new name.
-WITH accepted AS (
- UPDATE monitored_hosts SET last_seen=statement_timestamp()
+WITH locked AS MATERIALIZED (
+ SELECT id FROM monitored_hosts
  WHERE site=$1 AND host=$2 AND revision=$3 AND status='enabled' AND mode='pull'
- RETURNING site,host
+ FOR UPDATE
+), accepted AS (
+ UPDATE monitored_hosts h SET last_seen=statement_timestamp()
+ FROM locked l WHERE h.id=l.id
+ AND ($5::bytea IS NULL OR EXISTS (
+     SELECT 1 FROM agent_registrations r
+     WHERE r.host_id=l.id AND r.site=$1 AND r.host=$2
+       AND r.host_revision=$3 AND r.leaf_pin=$5 AND r.revoked_at IS NULL
+     FOR SHARE
+ ))
+ RETURNING h.site,h.host,h.folder_thresholds
 ), incoming AS MATERIALIZED (
  SELECT * FROM jsonb_to_recordset($4::jsonb)
  AS i(name text,reading float8,unit text,state text,summary text,perf text)
 ), updated AS (
  INSERT INTO checks(site,host,service,value,unit,state,decision,agent_output,agent_perfdata)
- SELECT site,host,name,reading,unit,state,'new',summary,perf
- FROM accepted CROSS JOIN incoming ORDER BY name
+ SELECT site,host,name,reading,unit,
+        CASE WHEN state <> 'UNKNOWN' AND unit <> 'state' AND unit = limits->>2
+             THEN evaluate_rule(reading,state,(limits->>0)::float8,(limits->>1)::float8)
+             ELSE state END,
+        'new',summary,perf
+ FROM accepted CROSS JOIN incoming
+ CROSS JOIN LATERAL (SELECT folder_thresholds->('local:' || name) AS limits) rule
+ ORDER BY name
  ON CONFLICT(site,host,service) DO UPDATE SET
  value=excluded.value,unit=excluded.unit,seen=now(),misses=0,
  agent_output=excluded.agent_output,agent_perfdata=excluded.agent_perfdata,
