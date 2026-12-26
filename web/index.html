@@ -777,7 +777,7 @@
                 <button id="layoutExport" type="button" disabled>Ekspor JSON</button>
               </div>
               <div class="admin-only">
-                <label>Pembaca tambahan <input id="layoutReader" maxlength="105" placeholder="ldap/nama atau token/viewer"></label>
+                <label>Pembaca tambahan (maksimal 8, satu identitas per baris)<textarea id="layoutReader" rows="3" maxlength="2104" placeholder="ldap/nama atau token/viewer"></textarea></label>
                 <button id="layoutSave" type="button" disabled>Simpan tata letak ke server</button>
                 <p>Kosongkan pembaca lalu simpan untuk mencabut akses. Token satu peran berbagi identitas. Salinan yang sudah diunduh tetap ada.</p>
               </div>
@@ -1551,7 +1551,7 @@
         cursor = rows.at(-1)?.id;
         if (!after) {
           own = rows.find(r=>r.mine);
-          reader.value = own?.reader || "";
+          reader.value = own?.readers?.join("\n") || own?.reader || "";
         } else if (!rows.length) {
           message.textContent = "Halaman terakhir. Periksa server untuk kembali ke awal.";
           return;
@@ -1567,11 +1567,12 @@
       };
       save.onclick = () => run(async () => {
         if (!admin || save.disabled) return;
-        const body = {site,order:[...order],wide:[...wide],reader:reader.value.trim() || null,
+        const readers = reader.value.split(/\r?\n/).map(name=>name.trim()).filter(Boolean);
+        const body = {site,order:[...order],wide:[...wide],readers,
           revision:own?.revision || 0,id:own?.id || null};
         if (!confirm("Simpan posisi dan lebar kartu " + (site || "semua site") +
             (own ? " menggantikan revisi " + own.revision : "") +
-            " dengan akses baca " + (body.reader || "privat") + "?")) {
+            " dengan akses baca " + (body.readers.join(", ") || "privat") + "?")) {
           message.textContent = "Penyimpanan dibatalkan.";
           return;
         }

@@ -1083,6 +1083,12 @@ async fn main() {
                 .await
                 .expect("materialize active folder thresholds");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (46) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("layout sharing migration") == 1 {
+            tx.batch_execute(layouts::SHARING_MIGRATION)
+                .await
+                .expect("layout readers");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();

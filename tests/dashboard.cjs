@@ -162,10 +162,32 @@ async function test() {
     assert.match(shared.headers.get("cache-control"),/no-store/);
     const [copy] = await shared.json();
     assert.equal(copy.reader,null);
+    assert.equal(copy.readers,null);
     assert.equal(copy.mine,false);
     assert.equal(copy.layout.order[0],1);
     assert.equal((await asRole(process.env.OPERATOR_TOKEN)).status,404);
     assert.equal((await fetch(url+readPath)).status,401);
+    $("layoutReader").value = "token/viewer\ntoken/operator\ngoogle/1234567890";
+    await $("layoutSave").onclick();
+    assert.match($("layoutMessage").textContent,/Tersimpan di server/);
+    const multi = await (await asRole(process.env.ADMIN_TOKEN)).json();
+    assert.deepEqual(multi[0].readers,["token/viewer","token/operator","google/1234567890"]);
+    assert.equal((await asRole(process.env.VIEWER_TOKEN)).status,200);
+    const operatorCopy = await (await asRole(process.env.OPERATOR_TOKEN)).json();
+    assert.equal(operatorCopy[0].readers,null);
+    assert.deepEqual(operatorCopy[0].layout,copy.layout);
+    for (const readers of [["token/viewer","token/viewer"],["token/admin"],["google/has space"],
+                           ["bad"],Array.from({length:9},(_,i)=>"ldap/read"+i)]) {
+      await assert.rejects(w.api("layouts",{site:"",id:copy.id,revision:multi[0].revision,
+        readers,...copy.layout}),/400/);
+    }
+    await assert.rejects(w.api("layouts",{site:"",id:copy.id,revision:multi[0].revision,
+      reader:"token/viewer",readers:["token/operator"],...copy.layout}),/400/);
+    $("layoutReader").value = "token/viewer";
+    await $("layoutSave").onclick();
+    assert.equal((await asRole(process.env.OPERATOR_TOKEN)).status,404);
+    assert.equal((await asRole(process.env.VIEWER_TOKEN)).status,200);
+    console.log("PASS multiple layout readers, selective revocation, hidden ACL and invalid ACL rejection");
     const overwrite = {site:"",id:copy.id,revision:1,reader:null,...copy.layout};
     assert.equal((await asRole(process.env.VIEWER_TOKEN,overwrite)).status,403);
     await assert.rejects(w.api("layouts",{...overwrite,wide:[1,1]}),/400/);
