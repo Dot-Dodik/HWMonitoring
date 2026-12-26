@@ -1133,6 +1133,17 @@ async function test() {
   assert.match(diff.textContent,/newtag: — → demo/);
   $("folderBaseline").click();
   assert.equal($("folderResult").querySelector(".folder-diff"),null);
+  $("folderSave").click();
+  await wait(() => $("folderNotice").textContent.includes("r1 tersimpan"));
+  $("modal").close();
+  $("folderDraft").click();
+  $("folderLoad").click();
+  await wait(() => $("folderNotice").textContent.includes("Draf r1"));
+  assert.equal($("folderPath").value,"region/branch");
+  assert.equal($("folderSave").disabled,true);
+  $("folderCheck").click();
+  await wait(() => !$("folderSave").disabled);
+  assert.match($("folderResult").textContent,/newtagdemo/);
   $("modal").close();
   const folderRequest = (payload, headers=auth) => fetch(url + "/api/folder-preview", {
     method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify(payload)
@@ -1140,6 +1151,12 @@ async function test() {
   const layer = {name:"region",tags:{type:"server"},attributes:{}};
   const target = {id,revision:restoredHost.revision};
   const draft = {site,targets:[target],folders:[layer],overrides:{name:"",tags:{type:"local"},attributes:{}}};
+  const saveFolder = () => fetch(url + "/api/folder-drafts", {
+    method:"POST",headers:{...auth,"Content-Type":"application/json"},
+    body:JSON.stringify({site,targets:[target],revision:1,save:draft})
+  });
+  const saves = await Promise.all([saveFolder(),saveFolder()]);
+  assert.deepEqual(saves.map(r => r.status).sort(),[200,409]);
   const responseDraft = await folderRequest(draft);
   assert.equal(responseDraft.status,200);
   assert.deepEqual((await responseDraft.json()).effective.tags.type,{source:"host",value:"local"});

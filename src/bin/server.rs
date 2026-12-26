@@ -420,7 +420,7 @@ async fn health(State(a): Shared) -> Result<Code> {
 }
 // A draft describes a single branch of the proposed folder tree.
 // The path is structural: no arbitrary parent pointers or cross-site moves.
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct DraftLayer {
     name: String,
@@ -428,14 +428,14 @@ struct DraftLayer {
     attributes: std::collections::BTreeMap<String, String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct DraftTarget {
     id: i64,
     revision: i64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct FolderDraft {
     site: String,
@@ -528,6 +528,63 @@ async fn folder_preview(
     preview["site"] = Value::String(draft.site);
     preview["hosts"] = Value::Array(hosts);
     Ok(Json(preview))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FolderStorage {
+    site: String,
+    targets: Vec<DraftTarget>,
+    save: Option<FolderDraft>,
+    revision: Option<i64>,
+}
+
+async fn folder_storage(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Json(request): Json<FolderStorage>,
+) -> Result<Json<Value>> {
+    user.require(Role::Admin)?;
+    let site = request.site;
+    if !rustmon::valid_id(&site) || !(1..=50).contains(&request.targets.len()) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let mut targets = std::collections::BTreeMap::new();
+    for target in request.targets {
+        if target.id <= 0 || target.revision <= 0 {
+            return Err(Code::BAD_REQUEST);
+        }
+        if targets.insert(target.id, target.revision).is_some() {
+            return Err(Code::BAD_REQUEST);
+        }
+    }
+    let ids: Vec<i64> = targets.keys().copied().collect();
+    let versions: Vec<i64> = targets.values().copied().collect();
+    let revision = request.revision;
+    let body = match request.save {
+        Some(draft) => {
+            resolve_folder(&draft)?;
+            if draft.site != site
+                || revision.is_none_or(|v| v < 0)
+                || draft.targets.len() != targets.len()
+            {
+                return Err(Code::BAD_REQUEST);
+            }
+            for item in &draft.targets {
+                if targets.remove(&item.id) != Some(item.revision) {
+                    return Err(Code::CONFLICT);
+                }
+            }
+            Some(serde_json::to_value(draft).map_err(|_| Code::BAD_REQUEST)?)
+        }
+        None if revision.is_none() => None,
+        None => return Err(Code::BAD_REQUEST),
+    };
+    let sql = include_str!("../folder-storage.sql");
+    let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
+        &[&user.actor, &site, &ids, &versions, &body, &revision];
+    let row = a.db.query_opt(sql, params).await.map_err(db_err)?;
+    Ok(Json(row.ok_or(Code::CONFLICT)?.get(0)))
 }
 
 #[tokio::main]
@@ -802,6 +859,12 @@ async fn main() {
                 .await
                 .expect("Google identity revision and Admin allowlist");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (42) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("folder migration") == 1 {
+            tx.batch_execute(include_str!("../folder-drafts.sql"))
+                .await
+                .expect("folder drafts");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -936,6 +999,7 @@ async fn main() {
     let router = router
         .route("/api/hosts", get(management::list).post(management::save))
         .route("/api/folder-preview", post(folder_preview))
+        .route("/api/folder-drafts", post(folder_storage))
         .route("/api/host-changes", post(management::apply_group))
         .route("/api/hosts/{id}/history", get(management::history))
         .route("/api/hosts/{id}/observations", post(host_history::record))

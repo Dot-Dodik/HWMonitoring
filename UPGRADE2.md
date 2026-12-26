@@ -459,3 +459,7 @@ CI memeriksa tiga sampel sebelum ingest ulang, membandingkan CA setelah restart,
 [CI c9bc448](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51892309339/job/160436351264) lulus restart, perbandingan CA, restore ke volume baru dan pembacaan dashboard sebelum ingest ulang. Lingkup uji mencakup Compose di runner Linux dengan data sintetis sebelum aktivasi. Pemulihan VM dan rollback image masih terbuka.
 
 Di Setup, pilih host satu site, buka Pratinjau folder, periksa hasil dan pilih Jadikan hasil sebagai acuan. Ubah jalur, tag atau atribut dan periksa lagi. Bandingkan penambahan, penghapusan, perubahan nilai serta perpindahan sumber meski nilainya sama. Acuan hanya berlaku selama dialog terbuka. Draf persisten dan aktivasi konfigurasi folder masih terbuka.
+
+### v13 · Draf folder per Admin
+
+Migrasi 42 menyimpan satu draf per aktor, site dan kumpulan ID host. Periksa hasil lalu Simpan draf. Pilih kembali host yang sama dan Buka draf tersimpan. Setelah perubahan revisi host, periksa ulang simulasi terhadap host terkini. Konflik penyimpanan menghasilkan 409. Buka kembali draf sebelum menyunting versi baru. Draf belum mengubah konfigurasi aktif. Uji UI mencakup pembukaan ulang dan dua penulis bersamaan. [CI pembanding ea17fb8](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51893080188).

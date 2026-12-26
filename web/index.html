@@ -3827,17 +3827,22 @@
       }
       const targets = selected.map(({id,revision}) => ({id,revision}));
       openHostDialog(`<h2>Pratinjau folder · ${esc(site)}</h2>
-        <p>${targets.length} host dipilih. Simulasi ini tidak disimpan atau diterapkan.</p>
+        <p>${targets.length} host dipilih. Draf tersimpan per Admin dan pilihan host. Penyimpanan tidak mengaktifkan perubahan.</p>
+        <button id="folderLoad" type="button">Buka draf tersimpan</button>
+        <span id="folderNotice" role="status"></span>
         <form id="folderForm">
           <label>Jalur folder <input id="folderPath" placeholder="Wilayah/Cabang" required maxlength="807"></label>
           <p>Tulis pasangan nama=nilai, pisahkan dengan koma. Nilai pada tingkat lebih dalam menggantikan nilai induk.</p>
           <div id="folderLayers"></div>
           <button class="green" id="folderCheck">Periksa hasil</button>
+          <button type="button" id="folderSave" disabled>Simpan draf</button>
           <button type="button" id="folderBaseline" disabled>Jadikan hasil sebagai acuan</button>
         </form><div id="folderResult" aria-live="polite"></div>`);
       const form = $("folderForm"), fields = $("folderLayers"), output = $("folderResult");
       const error = $("hostError"), path = $("folderPath");
       let generation = 0;
+      const save = $("folderSave"), load = $("folderLoad"), notice = $("folderNotice");
+      let draftRevision = 0, checkedDraft = null;
       const baselineButton = $("folderBaseline");
       let baseline = null;
       let currentPreview = null;
@@ -3889,6 +3894,56 @@
           fields.append(row);
         }
       }
+      function serializePairs(values) {
+        return Object.entries(values).map(([key,value]) => key + "=" + value).join(",");
+      }
+      load.onclick = async () => {
+        const ticket = ++generation;
+        load.disabled = true;
+        save.disabled = true;
+        error.textContent = "";
+        try {
+          const result = await api("folder-drafts", {site,targets});
+          if (!form.isConnected || ticket !== generation) return;
+          if (!result.draft) {
+            notice.textContent = "Belum ada draf untuk pilihan ini.";
+            save.disabled = !checkedDraft;
+            return;
+          }
+          const draft = result.draft;
+          path.value = draft.folders.map(layer => layer.name).join("/");
+          path.dispatchEvent(new Event("input",{bubbles:true}));
+          const layers = [...draft.folders,draft.overrides];
+          Array.from(fields.children).forEach((row,index) => {
+            const [tags,attrs] = row.querySelectorAll("input");
+            tags.value = serializePairs(layers[index].tags);
+            attrs.value = serializePairs(layers[index].attributes);
+          });
+          draftRevision = result.revision;
+          const stale = targets.some(t => !draft.targets.some(old =>
+            old.id === t.id && old.revision === t.revision));
+          notice.textContent = "Draf r" + draftRevision +
+            (stale ? " · Revisi host berubah. Periksa ulang sebelum menyimpan." : " · Periksa hasil sebelum menyimpan.");
+        } catch (ex) { if (ticket === generation) error.textContent = ex.message; }
+        finally { load.disabled = false; }
+      };
+      save.onclick = async () => {
+        if (!checkedDraft || save.disabled) return;
+        const ticket = generation;
+        save.disabled = true;
+        load.disabled = true;
+        error.textContent = "";
+        try {
+          const result = await api("folder-drafts", {site,targets,save:checkedDraft,revision:draftRevision});
+          draftRevision = result.revision;
+          notice.textContent = "Draf r" + draftRevision + " tersimpan." +
+            (ticket === generation ? "" : " Periksa perubahan terbaru.");
+        } catch (ex) { error.textContent = ex.message; }
+        finally {
+          load.disabled = false;
+          save.disabled = !checkedDraft;
+        }
+      };
       function pairs(raw) {
         const result = Object.create(null);
         if (!raw.trim()) return result;
@@ -3903,6 +3958,8 @@
       form.oninput = e => {
         generation++;
         currentPreview = null;
+        checkedDraft = null;
+        save.disabled = true;
         baselineButton.disabled = true;
         output.replaceChildren();
         error.textContent = "";
@@ -3914,6 +3971,8 @@
         error.textContent = "";
         output.replaceChildren();
         currentPreview = null;
+        checkedDraft = null;
+        save.disabled = true;
         baselineButton.disabled = true;
         renderPath();
         if (!fields.childElementCount) return;
@@ -3935,6 +3994,8 @@
             rows.join("") + "</tbody></table></div>" : "<p>Tanpa tag dan atribut.</p>");
           if (baseline) output.insertAdjacentHTML("beforeend", compareFolders(baseline, data));
           currentPreview = data;
+          checkedDraft = {site,targets,folders,overrides};
+          save.disabled = load.disabled;
           baselineButton.textContent = baseline ? "Ganti acuan dengan hasil ini" : "Jadikan hasil sebagai acuan";
           baselineButton.disabled = false;
         } catch (ex) { if (ticket === generation) error.textContent = ex.message; }
