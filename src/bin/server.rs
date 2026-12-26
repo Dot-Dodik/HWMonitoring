@@ -454,10 +454,18 @@ fn folder_threshold(raw: &str, unit: &str) -> Result<[f64; 2]> {
     Ok([warn, crit])
 }
 
-fn metric_limits(name: &str, value: &str) -> Result<Value> {
-    if !rustmon::valid_id(name) {
-        return Err(Code::BAD_REQUEST);
-    }
+// Local check names are display names. Keep comma and equals reserved for the
+// folder editor's name=value list, and preserve exact case and inner spaces.
+fn valid_local_folder_key(key: &str) -> bool {
+    key.len() <= 100
+        && key.strip_prefix("hw.local.").is_some_and(|name| {
+            !name.is_empty()
+                && name.trim() == name
+                && !name.chars().any(|c| c.is_control() || matches!(c, ',' | '='))
+        })
+}
+
+fn metric_limits(value: &str) -> Result<Value> {
     let (unit, limits) = value.split_once('/').ok_or(Code::BAD_REQUEST)?;
     let [warn, crit] = folder_threshold(limits, unit)?;
     Ok(serde_json::json!([warn, crit, unit]))
@@ -493,7 +501,12 @@ fn resolve_folder(draft: &FolderDraft) -> Result<Value> {
                 return Err(Code::BAD_REQUEST);
             }
             for (key, value) in entries {
-                if !rustmon::valid_id(key)
+                let valid_key = if kind == "attributes" && key.starts_with("hw.local.") {
+                    valid_local_folder_key(key)
+                } else {
+                    rustmon::valid_id(key)
+                };
+                if !valid_key
                     || value.trim().is_empty()
                     || value.len() > 160
                     || value.chars().any(char::is_control)
@@ -514,12 +527,12 @@ fn resolve_folder(draft: &FolderDraft) -> Result<Value> {
                         }
                         thresholds[name] = json!([warn, crit]);
                     } else if let Some(name) = key.strip_prefix("hw.metric.") {
-                        if matches!(name, "CPU" | "Memory") {
+                        if !rustmon::valid_id(name) || matches!(name, "CPU" | "Memory") {
                             return Err(Code::BAD_REQUEST);
                         }
-                        thresholds[name] = metric_limits(name, value)?;
+                        thresholds[name] = metric_limits(value)?;
                     } else if let Some(name) = key.strip_prefix("hw.local.") {
-                        thresholds[format!("local:{name}")] = metric_limits(name, value)?;
+                        thresholds[format!("local:{name}")] = metric_limits(value)?;
                     }
                 }
                 effective[kind][key.as_str()] = json!({"value": value, "source": source});

@@ -491,3 +491,10 @@ Migrasi 42 menyimpan satu draf per aktor, site dan kumpulan ID host. Periksa has
 Aktivasi folder meneruskan revisi registrasi yang sesuai dengan ID host, site, nama, dan revisi sebelumnya serta belum dicabut. Uji menggunakan agen TCP sintetis dan baris registrasi sintetis terpisah setelah polling. Uji gabungan aktivasi dan polling mTLS dengan binary asli masih terbuka.
 
 CI 106b772 (run 51924486959) failed at the CPU WARN assertion. Pin the earlier two-editor service override to disk so CPU inherits its folder limits regardless of discovery order. Keep the separate NVMe override assertion.
+
+
+### v15 · Nama layanan lokal lengkap · 26 Desember 2026
+
+[CI 1368425](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51925420661) lulus setelah uji ulang job integrasi yang sebelumnya berhenti pada startup SNMP. Log memuat bukti ambang folder local check, prioritas aturan layanan, unit tidak sesuai, UNKNOWN dan kontinuitas registrasi. Lima workflow pada SHA tersebut lulus. Uji aktivasi registrasi tetap memakai identitas sintetis terpisah dari polling.
+
+Atribut seperti `hw.local.Power Supply (1)=%/10/20` kini menerima nama layanan dengan spasi internal dan tanda kurung. Nama harus cocok persis, termasuk besar kecil huruf, dan panjang seluruh kunci maksimal 100 byte UTF-8. Koma dan tanda sama dengan tetap dibatasi oleh editor pasangan nama=nilai. Tag, nama folder, dan ID metrik native tetap memakai aturan ID sebelumnya. Uji baru mencakup pratinjau, simpan-buka draf, penolakan kunci tidak valid, serta polling local check numerik dengan dua nama yang berbeda hanya kapitalisasi. Layanan baru tetap berstatus discovery new.

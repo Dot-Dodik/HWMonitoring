@@ -1113,9 +1113,10 @@ async function test() {
   assert.equal(layers.length,3);
   layers[0].querySelector("input").value = "type=server,zone=east";
   layers[1].querySelector("input").value = "zone=west";
-  layers[2].querySelectorAll("input")[1].value = "owner=lab";
+  layers[2].querySelectorAll("input")[1].value = "owner=lab,hw.local.Power Supply (1)=%/10/20";
   $("folderCheck").click();
-  await wait(() => $("folderResult").querySelectorAll("tbody tr").length === 3);
+  await wait(() => $("folderResult").querySelectorAll("tbody tr").length === 4);
+  assert.match($("folderResult").textContent,/hw\.local\.Power Supply \(1\)%\/10\/20host/);
   assert.match($("folderResult").textContent,/zonewest\/region\/branch/);
   assert.match($("folderResult").textContent,/typeserver\/region/);
   assert.match($("folderResult").textContent,/ownerlabhost/);
@@ -1144,6 +1145,7 @@ async function test() {
   $("folderCheck").click();
   await wait(() => !$("folderSave").disabled);
   assert.match($("folderResult").textContent,/newtagdemo/);
+  assert.match($("folderResult").textContent,/hw\.local\.Power Supply \(1\)%\/10\/20host/);
   $("modal").close();
   const folderRequest = (payload, headers=auth) => fetch(url + "/api/folder-preview", {
     method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify(payload)
@@ -1176,6 +1178,16 @@ async function test() {
   assert.equal((await folderRequest({...draft,targets:[target,target]})).status,400);
   assert.equal((await folderRequest({...draft,targets:[{id,revision}]})).status,409);
   assert.equal((await folderRequest({...draft,folders:[{...layer,name:".."}]})).status,400);
+  const validLocal = await folderRequest({...draft, folders:[{...layer,attributes:{"hw.local.Power Supply (1)":"%/10/20"}}]});
+  assert.equal(validLocal.status,200);
+  assert.deepEqual((await validLocal.json()).thresholds["local:Power Supply (1)"],[10,20,"%"]);
+  for (const key of ["hw.local.","hw.local. leading","hw.local.trailing ",
+                     "hw.local.bad,key","hw.local.bad=key","hw.local.bad\nkey","bad key",
+                     "hw.local."+"a".repeat(92),"hw.metric.Power Supply (1)"]) {
+    assert.equal((await folderRequest({...draft,folders:[{...layer,attributes:{[key]:"%/10/20"}}]})).status,400,key);
+  }
+  assert.equal((await folderRequest({...draft,folders:[{...layer,tags:{"hw.local.Power Supply (1)":"lab"}}]})).status,400);
+  console.log("PASS local folder display-name threshold syntax, persistence and invalid key rejection");
   assert.equal((await currentHost()).revision,restoredHost.revision);
   console.log("PASS folder inheritance, overrides, site isolation, stale revisions and unchanged host");
   $("groupHost").click();

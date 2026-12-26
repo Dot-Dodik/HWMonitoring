@@ -3837,7 +3837,7 @@
         <span id="folderNotice" role="status"></span>
         <form id="folderForm">
           <label>Jalur folder <input id="folderPath" placeholder="Wilayah/Cabang" required maxlength="807"></label>
-          <p>Tulis pasangan nama=nilai, pisahkan dengan koma. Nilai pada tingkat lebih dalam menggantikan nilai induk. Atribut hw.cpu_pct, hw.memory_pct dan hw.disk_pct memakai WARN/CRIT, misalnya hw.cpu_pct=75/90. Untuk metrik native tambahan gunakan hw.metric.ID=unit/WARN/CRIT, misalnya hw.metric.WiFi=dBm/-70/-80. Untuk local check cmkagent gunakan nama persis tanpa spasi, misalnya hw.local.Info_CPU=%/75/90. Unit yang didukung adalah %, °C, dBm, ms dan s. Aturan layanan lebih diutamakan.</p>
+          <p>Tulis pasangan nama=nilai, pisahkan dengan koma. Nilai pada tingkat lebih dalam menggantikan nilai induk. Atribut hw.cpu_pct, hw.memory_pct dan hw.disk_pct memakai WARN/CRIT, misalnya hw.cpu_pct=75/90. Untuk metrik native tambahan gunakan hw.metric.ID=unit/WARN/CRIT, misalnya hw.metric.WiFi=dBm/-70/-80. Untuk local check cmkagent gunakan nama persis, misalnya hw.local.Power Supply (1)=%/75/90. Koma dan tanda sama dengan tidak didukung dalam nama ini. Unit yang didukung adalah %, °C, dBm, ms dan s. Aturan layanan lebih diutamakan.</p>
           <div id="folderLayers"></div>
           <button class="green" id="folderCheck">Periksa hasil</button>
           <button type="button" id="folderSave" disabled>Simpan draf</button>
@@ -4060,12 +4060,16 @@
           save.disabled = !checkedDraft;
         }
       };
-      function pairs(raw) {
+      function pairs(raw, attributes = false) {
         const result = Object.create(null);
         if (!raw.trim()) return result;
         for (const pair of raw.split(",")) {
           const at = pair.indexOf("="), key = pair.slice(0,at).trim(), value = pair.slice(at+1).trim();
-          if (at < 1 || !/^[A-Za-z0-9_.-]{1,100}$/.test(key) || !value || key in result)
+          const localName = attributes && key.startsWith("hw.local.") ? key.slice(9) : null;
+          const validKey = localName === null ? /^[A-Za-z0-9_.-]{1,100}$/.test(key) :
+            key.length <= 100 && !!localName && localName.trim() === localName &&
+            !/[\u0000-\u001f\u007f-\u009f,=]/.test(localName);
+          if (at < 1 || !validKey || !value || key in result)
             throw Error("Periksa pasangan nama=nilai dan hindari nama ganda.");
           result[key] = value;
         }
@@ -4097,7 +4101,7 @@
         try {
           const folders = Array.from(fields.children, row => {
             const [tags,attrs] = row.querySelectorAll("input");
-            return {name:row.dataset.name,tags:pairs(tags.value),attributes:pairs(attrs.value)};
+            return {name:row.dataset.name,tags:pairs(tags.value),attributes:pairs(attrs.value,true)};
           });
           const overrides = folders.pop();
           const data = await api("folder-preview",{site,targets,folders,overrides});

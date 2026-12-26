@@ -1352,7 +1352,8 @@ def custom_agent_lab():
         def activate_local(revision, version):
             selected = [dict(id=host["id"], revision=revision)]
             limits = {"hw.local.Info_CPU": "%/10/20", "hw.local.Health_Battery": "%/1/2",
-                      "hw.local.Storage_Health_NVMe_01": "%/70/90", "hw.metric.Info_CPU": "%/1/2"}
+                      "hw.local.Storage_Health_NVMe_01": "%/70/90", "hw.metric.Info_CPU": "%/1/2",
+                      "hw.local.Power Supply (1)": "%/10/20"}
             draft = dict(site="fixture", targets=selected,
                          folders=[dict(name="lab", tags={}, attributes=limits)],
                          overrides=dict(name="", tags={}, attributes={}))
@@ -1374,6 +1375,15 @@ def custom_agent_lab():
         assert poll_cpu(windows.replace("load=12%", "load=12ms")) == "OK"
         assert poll_cpu(windows.replace('0 "Info_CPU"', '3 "Info_CPU"')) == "UNKNOWN"
         print("PASS local check folder limits, service precedence, unit mismatch, state-only and UNKNOWN")
+        # Exact display-name matching; new services retain their discovery decisions.
+        listener.payload = (windows + '0 "Power Supply (1)" load=12% synthetic\n'
+                            '0 "power supply (1)" load=12% synthetic\n')
+        api(path + "/poll", {}, 204)
+        named = {c["name"]: c for c in api(path)["services"]}
+        assert named["Power Supply (1)"]["state"] == "WARN", named["Power Supply (1)"]
+        assert named["power supply (1)"]["state"] == "OK", named["power supply (1)"]
+        assert named["Power Supply (1)"]["decision"] == named["power supply (1)"]["decision"] == "new"
+        print("PASS exact local check display-name folder threshold and case isolation")
 
         # A synthetic registry entry tests revision continuity only, after all network probes.
         hid = int(host["id"])
