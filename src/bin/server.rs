@@ -473,6 +473,42 @@ fn metric_limits(value: &str) -> Result<Value> {
     Ok(serde_json::json!([warn, crit, unit]))
 }
 
+fn schedule_minute(raw: &str) -> Result<u32> {
+    let (hour, minute) = raw.split_once(':').ok_or(Code::BAD_REQUEST)?;
+    let valid = |part: &str| part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit());
+    if !valid(hour) || !valid(minute) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let hour: u32 = hour.parse().map_err(|_| Code::BAD_REQUEST)?;
+    let minute: u32 = minute.parse().map_err(|_| Code::BAD_REQUEST)?;
+    if hour > 24 || minute > 59 || (hour == 24 && minute != 0) {
+        return Err(Code::BAD_REQUEST);
+    }
+    Ok(hour * 60 + minute)
+}
+
+fn service_schedule(raw: &str, source: &str) -> Result<Value> {
+    let parts: Vec<_> = raw.split('/').collect();
+    let [days, opening, closing] = parts.as_slice() else {
+        return Err(Code::BAD_REQUEST);
+    };
+    let (first, last) = days.split_once('-').ok_or(Code::BAD_REQUEST)?;
+    if first.len() != 1 || last.len() != 1 {
+        return Err(Code::BAD_REQUEST);
+    }
+    let first: u32 = first.parse().map_err(|_| Code::BAD_REQUEST)?;
+    let last: u32 = last.parse().map_err(|_| Code::BAD_REQUEST)?;
+    let opens = schedule_minute(opening)?;
+    let closes = schedule_minute(closing)?;
+    if first == 0 || last > 7 || first > last || opens >= closes {
+        return Err(Code::BAD_REQUEST);
+    }
+    Ok(serde_json::json!({
+        "first_day": first, "last_day": last, "opens": opens, "closes": closes,
+        "label": format!("Hari ISO {first}–{last} {opening}–{closing}"), "source": source
+    }))
+}
+
 fn resolve_folder(draft: &FolderDraft) -> Result<Value> {
     use serde_json::json;
 
@@ -486,6 +522,7 @@ fn resolve_folder(draft: &FolderDraft) -> Result<Value> {
     let mut path = String::new();
     let mut effective = json!({"tags": {}, "attributes": {}});
     let mut thresholds = json!({});
+    let mut service_hours = None;
     let layers = draft.folders.iter().chain([&draft.overrides]);
     for (depth, layer) in layers.enumerate() {
         let source = if depth == draft.folders.len() {
@@ -522,6 +559,9 @@ fn resolve_folder(draft: &FolderDraft) -> Result<Value> {
                         "hw.disk_pct" => Some("Filesystem /"),
                         _ => None,
                     };
+                    if key == "hw.service_hours" {
+                        service_hours = Some(service_schedule(value, source)?);
+                    }
                     if let Some(name) = service {
                         let [warn, crit] = folder_threshold(value, "%")?;
                         if warn >= crit {
@@ -541,11 +581,15 @@ fn resolve_folder(draft: &FolderDraft) -> Result<Value> {
             }
         }
     }
-    Ok(json!({
+    let mut resolved = json!({
         "path": path,
         "effective": effective,
         "thresholds": thresholds
-    }))
+    });
+    if let Some(hours) = service_hours {
+        resolved["service_hours"] = hours;
+    }
+    Ok(resolved)
 }
 
 async fn folder_preview(

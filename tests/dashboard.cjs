@@ -477,10 +477,13 @@ async function test() {
   assert.ok(zones.every(r=>r.cells.length===9 && !r.textContent.includes("NaN")));
   const emptyPeriod = {window_seconds:0,up_seconds:0,down_seconds:0,unknown_state_seconds:0,
     gap_seconds:0,maintenance_seconds:0,measured_seconds:0,availability_pct:null};
-  const example = w.slaReport({...emptyPeriod,end:0,coverage_pct:0,office_hours:{
+  const example = w.slaReport({...emptyPeriod,end:0,coverage_pct:0,
+    office_schedule:{label:"Hari ISO 1–7 07:30–16:00",source:"/lab"},office_hours:{
     WIB:emptyPeriod,WITA:{...emptyPeriod,window_seconds:30,gap_seconds:30},
     WIT:{...emptyPeriod,window_seconds:30,up_seconds:30,measured_seconds:30,availability_pct:100}}});
   assert.match(example,/Di luar jadwal.*Belum ada data.*100\.000%/s);
+  assert.match(example,/Jam layanan · Hari ISO 1–7 07:30–16:00/);
+  assert.match(example,/Sumber kalender: \/lab/);
   console.log("PASS service calendars distinguish off-hours, uncovered and measured time");
   console.log("PASS DOM hourly SLA table");
   assert.match(w.slaReport({availability_pct:null, coverage_pct:0, unknown_seconds:86400,
@@ -1188,6 +1191,17 @@ async function test() {
   }
   assert.equal((await folderRequest({...draft,folders:[{...layer,tags:{"hw.local.Power Supply (1)":"lab"}}]})).status,400);
   console.log("PASS local folder display-name threshold syntax, persistence and invalid key rejection");
+  const scheduleDraft = {...draft,folders:[{...layer,attributes:{"hw.service_hours":"1-6/08:00/17:00"}}],
+    overrides:{...draft.overrides,attributes:{"hw.service_hours":"1-7/07:30/16:00"}}};
+  const scheduleResponse = await folderRequest(scheduleDraft);
+  assert.equal(scheduleResponse.status,200);
+  assert.deepEqual((await scheduleResponse.json()).service_hours,{
+    first_day:1,last_day:7,opens:450,closes:960,label:"Hari ISO 1–7 07:30–16:00",source:"host"});
+  for (const value of ["0-7/08:00/17:00","1-8/08:00/17:00","6-1/08:00/17:00","1-5/08:60/17:00",
+                      "1-5/18:00/08:00","1-5/08:00/24:01","1-5/8:00/17:00","1-5/08:00/17:00/extra"]) {
+    assert.equal((await folderRequest({...draft,folders:[{...layer,attributes:{"hw.service_hours":value}}]})).status,400,value);
+  }
+  console.log("PASS service calendar preview inheritance and invalid schedule rejection");
   assert.equal((await currentHost()).revision,restoredHost.revision);
   console.log("PASS folder inheritance, overrides, site isolation, stale revisions and unchanged host");
   $("groupHost").click();

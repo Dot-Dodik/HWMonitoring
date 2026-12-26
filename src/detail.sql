@@ -34,13 +34,22 @@ WITH timeline AS (
  ) gaps WHERE started > prev_stop
 ), zones(code,tz) AS (
  VALUES ('WIB','Asia/Jakarta'),('WITA','Asia/Makassar'),('WIT','Asia/Jayapura')
+), calendar AS (
+ -- Use the validated active host/folder schedule. Old activations keep the default.
+ SELECT coalesce(a.resolved->'service_hours',
+          '{"first_day":1,"last_day":5,"opens":480,"closes":1020,"label":"Sen–Jum 08:00–17:00","source":"default"}'::jsonb) AS schedule
+ FROM checks c LEFT JOIN monitored_hosts h ON h.site=c.site AND h.host=c.host
+ LEFT JOIN folder_activations a ON a.id=h.folder_activation_id AND a.site=h.site
+ WHERE c.id=$1
 ), service_windows AS (
  -- Intersect both local dates with the rolling 24h window, independent of DB timezone.
- SELECT code,greatest((day + time '08:00') AT TIME ZONE tz,now()-interval '24 hours') AS opened,
-        least((day + time '17:00') AT TIME ZONE tz,now()) AS closed
+ SELECT code,greatest((day + make_interval(mins => (schedule->>'opens')::int)) AT TIME ZONE tz,
+                       now()-interval '24 hours') AS opened,
+        least((day + make_interval(mins => (schedule->>'closes')::int)) AT TIME ZONE tz,now()) AS closed
  FROM (SELECT code,tz,(now() AT TIME ZONE tz)::date - n AS day
        FROM zones CROSS JOIN generate_series(0,1) AS d(n)) dates
- WHERE extract(isodow FROM day)<=5
+ CROSS JOIN calendar
+ WHERE extract(isodow FROM day) BETWEEN (schedule->>'first_day')::int AND (schedule->>'last_day')::int
 ), service_time AS (
  SELECT code,state,extract(epoch FROM least(stopped,closed)-greatest(started,opened)) AS seconds
  FROM service_windows JOIN (
@@ -101,6 +110,7 @@ WITH timeline AS (
 SELECT jsonb_build_object(
  'check', c,
  'sla', jsonb_build_object(
+   'office_schedule', (SELECT schedule FROM calendar),
    'office_hours', (SELECT jsonb_object_agg(code,jsonb_build_object(
      'window_seconds',up+down+unknown_state+gap,'up_seconds',up,'down_seconds',down,
      'unknown_state_seconds',unknown_state,'gap_seconds',gap,'maintenance_seconds',maint,

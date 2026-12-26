@@ -2138,9 +2138,9 @@
         <small>SLA utama tetap mencakup maintenance. Pembanding mengecualikan waktu terukur selama maintenance.</small></div>` : ""}
         <small>OK dan WARN dihitung tersedia, CRIT sebagai gangguan. Ketersediaan = waktu tersedia dibagi waktu terukur.
         UNKNOWN dan jeda tidak dihitung. Setiap sampel berlaku hingga laporan berikutnya atau maksimal 180 detik.</small>${hourly}
-        ${s.office_hours ? `<details id="officeHours"><summary>Jam layanan · Senin–Jumat 08.00–17.00</summary>
-        <p>Contoh jadwal dalam 24 jam terakhir. Hari libur nasional tetap dihitung. Maintenance termasuk dalam SLA.
-        Penyebut hanya waktu terukur pada jam layanan masing-masing zona.</p>
+        ${s.office_hours ? `<details id="officeHours"><summary>Jam layanan · ${esc(s.office_schedule?.label || "Sen–Jum 08:00–17:00")}</summary>
+        <p>Sumber kalender: ${esc(s.office_schedule?.source || "default")}. Hari libur nasional tetap dihitung. Maintenance termasuk dalam SLA.
+        Kalender aktif saat ini diterapkan pada rentang 24 jam terakhir. Penyebut hanya waktu terukur pada jam layanan masing-masing zona. Hari ISO 1=Senin, 7=Minggu.</p>
         <div class="scroll" tabindex="0" role="region" aria-label="Jam layanan menurut zona"><table>
         <thead><tr><th>Zona</th><th>Jendela</th><th>Tersedia</th><th>Gangguan</th><th>UNKNOWN</th>
         <th>Jeda data</th><th>Maintenance</th><th>Terukur</th><th>SLA</th></tr></thead>
@@ -3843,7 +3843,7 @@
         <span id="folderNotice" role="status"></span>
         <form id="folderForm">
           <label>Jalur folder <input id="folderPath" placeholder="Wilayah/Cabang" required maxlength="807"></label>
-          <p>Tulis pasangan nama=nilai, pisahkan dengan koma. Nilai pada tingkat lebih dalam menggantikan nilai induk. Atribut hw.cpu_pct, hw.memory_pct dan hw.disk_pct memakai WARN/CRIT, misalnya hw.cpu_pct=75/90. Untuk metrik native tambahan gunakan hw.metric.ID=unit/WARN/CRIT, misalnya hw.metric.WiFi=dBm/-70/-80. Untuk local check cmkagent gunakan nama persis, misalnya hw.local.Power Supply (1)=%/75/90. Koma dan tanda sama dengan tidak didukung dalam nama ini. Unit yang didukung adalah %, °C, dBm, ms dan s. Aturan layanan lebih diutamakan.</p>
+          <p>Tulis pasangan nama=nilai, pisahkan dengan koma. Nilai pada tingkat lebih dalam menggantikan nilai induk. Atribut hw.cpu_pct, hw.memory_pct dan hw.disk_pct memakai WARN/CRIT, misalnya hw.cpu_pct=75/90. Untuk metrik native tambahan gunakan hw.metric.ID=unit/WARN/CRIT, misalnya hw.metric.WiFi=dBm/-70/-80. Untuk local check cmkagent gunakan nama persis, misalnya hw.local.Power Supply (1)=%/75/90. Koma dan tanda sama dengan tidak didukung dalam nama ini. Unit yang didukung adalah %, °C, dBm, ms dan s. Aturan layanan lebih diutamakan. Kalender jam layanan seluruh layanan host dapat diatur dengan hw.service_hours=1-7/07:30/16:00 (hari ISO 1=Senin, 7=Minggu; rentang satu hari).</p>
           <div id="folderLayers"></div>
           <button class="green" id="folderCheck">Periksa hasil</button>
           <button type="button" id="folderSave" disabled>Simpan draf</button>

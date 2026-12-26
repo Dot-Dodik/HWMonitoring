@@ -513,3 +513,12 @@ Setup → pilih host satu site → Pratinjau folder → Pohon folder aktif. Admi
 Pohon ini hanya membaca konfigurasi aktif. Pemindahan subtree tetap melalui pohon draf dan persetujuan aktivasi. Konflik antar definisi aktif ditampilkan untuk pemeriksaan; belum ada penolakan aktivasi global lintas kelompok atau perbaikan konflik otomatis.
 
 CI 94516f4 pada [run 51933794205](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51933794205) berhenti di rustfmt. Format pemanggilan query disesuaikan persis dengan log; belum ada kesimpulan penerimaan API/DOM dari job tersebut.
+
+
+### v16 · Jam layanan yang diwarisi · 26 Desember 2026
+
+[CI ccc820e](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51934569250/job/160571079941) lulus 6 workflow termasuk bukti `PASS active folder tree, subtree totals, conflict detection, cursor, site isolation and restore`.
+
+Atur atribut `hw.service_hours=1-7/07:30/16:00` pada draf folder atau pengecualian host. Hari ISO 1=Senin sampai 7=Minggu, awal/akhir inklusif, waktu pembukaan inklusif dan penutupan eksklusif dalam format 24 jam. Penutupan 24:00 diperbolehkan. Tolak hari/jam di luar batas, rentang terbalik, dan waktu lintas tengah malam. Aktivasi menyimpan jadwal tervalidasi dengan sumber pewarisan. Bila tidak tersedia, pakai Senin–Jumat 08:00–17:00. Detail SLA dan Ringkasan SLA XLSX memakai jadwal yang sama untuk WIB/WITA/WIT. Uji mencakup override host, hari Minggu, rekonsiliasi durasi, penolakan masukan invalid dan label workbook. SLA utama tetap memakai seluruh 24 jam.
+
+Batas: jadwal berlaku untuk seluruh layanan dalam host, satu rentang hari berurutan dan satu rentang waktu per hari. Kalender aktif saat ini diterapkan ke jendela historis 24 jam yang sedang dilihat; belum ada versi kalender historis per layanan, hari libur atau beberapa shift. Tidak ada migrasi skema. Aktivasi lama yang menyimpan atribut generik perlu ditinjau dan diaktifkan kembali agar jadwal diterapkan.

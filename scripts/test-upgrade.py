@@ -1353,15 +1353,37 @@ def custom_agent_lab():
             selected = [dict(id=host["id"], revision=revision)]
             limits = {"hw.local.Info_CPU": "%/10/20", "hw.local.Health_Battery": "%/1/2",
                       "hw.local.Storage_Health_NVMe_01": "%/70/90", "hw.metric.Info_CPU": "%/1/2",
-                      "hw.local.Power Supply (1)": "%/10/20"}
+                      "hw.local.Power Supply (1)": "%/10/20", "hw.service_hours": "1-6/08:00/17:00"}
             draft = dict(site="fixture", targets=selected,
                          folders=[dict(name="lab", tags={}, attributes=limits)],
-                         overrides=dict(name="", tags={}, attributes={}))
+                         overrides=dict(name="", tags={}, attributes={"hw.service_hours": "1-7/07:30/16:00"}))
             request = dict(site="fixture", targets=selected, save=draft, revision=version)
             saved = api("folder-drafts", request)
             api("folder-drafts", dict(request, revision=saved["revision"], activate=True))
 
         activate_local(host["revision"], 0)
+        check_cpu = int(original_ids["Info_CPU"])
+        calendar = api("checks/" + str(check_cpu))["sla"]["office_schedule"]
+        assert calendar == dict(first_day=1, last_day=7, opens=450, closes=960,
+                                label="Hari ISO 1–7 07:30–16:00", source="host"), calendar
+        fixed = (Path(__file__).resolve().parents[1] / "src/detail.sql").read_text().replace(
+            "now()", "timestamptz '2026-12-20 09:05:00+00'")
+        sunday = json.loads(sql(f"BEGIN; SET LOCAL TIME ZONE 'America/New_York'; "
+                                f"PREPARE custom_calendar(bigint) AS {fixed}; "
+                                f"EXECUTE custom_calendar({check_cpu}); ROLLBACK;"))["sla"]
+        assert sunday["office_schedule"] == calendar
+        assert all(p["window_seconds"] == 30600 for p in sunday["office_hours"].values()), sunday["office_hours"]
+        assert all(p["window_seconds"] == p["up_seconds"] + p["down_seconds"]
+                   + p["unknown_state_seconds"] + p["gap_seconds"] for p in sunday["office_hours"].values())
+        with closing(HTTPConnection(LOCAL, port, timeout=12)) as conn:
+            conn.request("GET", f"/api/checks/{check_cpu}/xlsx?days=1",
+                         headers={"Authorization": "Bearer " + admin})
+            response = conn.getresponse()
+            assert response.status == 200
+            with zipfile.ZipFile(io.BytesIO(response.read())) as workbook:
+                label = calendar["label"].encode()
+                assert any(label in workbook.read(name) for name in workbook.namelist() if name.endswith(".xml"))
+        print("PASS inherited service calendar host override, Sunday window and workbook label")
         def poll_cpu(source):
             listener.payload = source
             api(path + "/poll", {}, 204)
