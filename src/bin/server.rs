@@ -454,6 +454,15 @@ fn folder_threshold(raw: &str, unit: &str) -> Result<[f64; 2]> {
     Ok([warn, crit])
 }
 
+fn metric_limits(name: &str, value: &str) -> Result<Value> {
+    if !rustmon::valid_id(name) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let (unit, limits) = value.split_once('/').ok_or(Code::BAD_REQUEST)?;
+    let [warn, crit] = folder_threshold(limits, unit)?;
+    Ok(serde_json::json!([warn, crit, unit]))
+}
+
 fn resolve_folder(draft: &FolderDraft) -> Result<Value> {
     use serde_json::json;
 
@@ -505,12 +514,12 @@ fn resolve_folder(draft: &FolderDraft) -> Result<Value> {
                         }
                         thresholds[name] = json!([warn, crit]);
                     } else if let Some(name) = key.strip_prefix("hw.metric.") {
-                        if !rustmon::valid_id(name) || matches!(name, "CPU" | "Memory") {
+                        if matches!(name, "CPU" | "Memory") {
                             return Err(Code::BAD_REQUEST);
                         }
-                        let (unit, limits) = value.split_once('/').ok_or(Code::BAD_REQUEST)?;
-                        let [warn, crit] = folder_threshold(limits, unit)?;
-                        thresholds[name] = json!([warn, crit, unit]);
+                        thresholds[name] = metric_limits(name, value)?;
+                    } else if let Some(name) = key.strip_prefix("hw.local.") {
+                        thresholds[format!("local:{name}")] = metric_limits(name, value)?;
                     }
                 }
                 effective[kind][key.as_str()] = json!({"value": value, "source": source});

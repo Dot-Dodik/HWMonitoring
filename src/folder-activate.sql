@@ -19,7 +19,12 @@ WITH locked AS MATERIALIZED (
         folder_thresholds = NULLIF($5->'resolved'->'thresholds', '{}'::jsonb),
         revision = h.revision + 1
     FROM recorded r WHERE h.id = ANY(r.host_ids) AND h.site = $2
-    RETURNING h.id, h.folder_activation_id
+    RETURNING h.id, h.folder_activation_id, h.site, h.host, h.revision
+), carried AS (
+    -- Only advance an existing, current identity across this metadata-only edit.
+    UPDATE agent_registrations r SET host_revision = a.revision
+    FROM applied a WHERE r.host_id = a.id AND r.site = a.site AND r.host = a.host
+      AND r.host_revision = a.revision - 1 AND r.revoked_at IS NULL
 )
 SELECT jsonb_build_object('activation',folder_activation_id,'changed',count(*))
 FROM applied GROUP BY folder_activation_id

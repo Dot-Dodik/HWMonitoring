@@ -3837,7 +3837,7 @@
         <span id="folderNotice" role="status"></span>
         <form id="folderForm">
           <label>Jalur folder <input id="folderPath" placeholder="Wilayah/Cabang" required maxlength="807"></label>
-          <p>Tulis pasangan nama=nilai, pisahkan dengan koma. Nilai pada tingkat lebih dalam menggantikan nilai induk. Atribut hw.cpu_pct, hw.memory_pct dan hw.disk_pct memakai WARN/CRIT, misalnya hw.cpu_pct=75/90. Untuk metrik native tambahan gunakan hw.metric.ID=unit/WARN/CRIT, misalnya hw.metric.WiFi=dBm/-70/-80. Unit yang didukung adalah %, °C, dBm, ms dan s. Aturan layanan lebih diutamakan.</p>
+          <p>Tulis pasangan nama=nilai, pisahkan dengan koma. Nilai pada tingkat lebih dalam menggantikan nilai induk. Atribut hw.cpu_pct, hw.memory_pct dan hw.disk_pct memakai WARN/CRIT, misalnya hw.cpu_pct=75/90. Untuk metrik native tambahan gunakan hw.metric.ID=unit/WARN/CRIT, misalnya hw.metric.WiFi=dBm/-70/-80. Untuk local check cmkagent gunakan nama persis tanpa spasi, misalnya hw.local.Info_CPU=%/75/90. Unit yang didukung adalah %, °C, dBm, ms dan s. Aturan layanan lebih diutamakan.</p>
           <div id="folderLayers"></div>
           <button class="green" id="folderCheck">Periksa hasil</button>
           <button type="button" id="folderSave" disabled>Simpan draf</button>
@@ -4114,7 +4114,8 @@
             const line = document.createElement("p");
             const unit = limits[2] || "%";
             const sign = limits[0] < limits[1] ? " ≥ " : " ≤ ";
-            line.textContent = service + " · mulai laporan native berikutnya · WARN" + sign +
+            const source = service.startsWith("local:") ? "cmkagent" : "native";
+            line.textContent = service + " · mulai laporan " + source + " berikutnya · WARN" + sign +
               limits[0] + " " + unit + " · CRIT" + sign + limits[1] + " " + unit;
             output.append(line);
           }

@@ -1347,6 +1347,47 @@ def custom_agent_lab():
         assert api("dashboard?site=fixture&noc=true")["health"]["hardware_critical"] == 0
         print("PASS Windows disk discovery, secondary perfdata, rule preview, NOC alert and ignore")
 
+        def activate_local(revision, version):
+            selected = [dict(id=host["id"], revision=revision)]
+            limits = {"hw.local.Info_CPU": "%/10/20", "hw.local.Health_Battery": "%/1/2",
+                      "hw.local.Storage_Health_NVMe_01": "%/70/90", "hw.metric.Info_CPU": "%/1/2"}
+            draft = dict(site="fixture", targets=selected,
+                         folders=[dict(name="lab", tags={}, attributes=limits)],
+                         overrides=dict(name="", tags={}, attributes={}))
+            request = dict(site="fixture", targets=selected, save=draft, revision=version)
+            saved = api("folder-drafts", request)
+            api("folder-drafts", dict(request, revision=saved["revision"], activate=True))
+
+        activate_local(host["revision"], 0)
+        def poll_cpu(source):
+            listener.payload = source
+            api(path + "/poll", {}, 204)
+            services = {c["name"]: c for c in api(path)["services"]}
+            assert services["Health_Battery"]["state"] == "WARN"
+            assert services["Health_Battery"]["decision"] == "ignored"
+            assert services["Storage_Health_NVMe_01"]["state"] == "CRIT"
+            return services["Info_CPU"]["state"]
+
+        assert poll_cpu(windows) == "WARN"
+        assert poll_cpu(windows.replace("load=12%", "load=12ms")) == "OK"
+        assert poll_cpu(windows.replace('0 "Info_CPU"', '3 "Info_CPU"')) == "UNKNOWN"
+        print("PASS local check folder limits, service precedence, unit mismatch, state-only and UNKNOWN")
+
+        # A synthetic registry entry tests revision continuity only, after all network probes.
+        hid = int(host["id"])
+        sql(f"""INSERT INTO agent_registrations
+            (host_id,site,host,host_revision,agent_uuid,ca_pin,certificate_der)
+            SELECT id,site,host,revision,gen_random_uuid(),sha256('fixture'::bytea),'fixture'::bytea
+            FROM monitored_hosts WHERE id={hid}""")
+        revision = int(sql(f"SELECT revision FROM monitored_hosts WHERE id={hid}"))
+        activate_local(revision, 1)
+        registered = f"SELECT host_revision FROM agent_registrations WHERE host_id={hid}"
+        assert int(sql(registered)) == revision + 1
+        sql(f"UPDATE monitored_hosts SET revision=revision+1 WHERE id={hid}")
+        activate_local(revision + 2, 2)
+        assert int(sql(registered)) == revision + 1
+        print("PASS folder activation advances current registration only, stale binding stays stale")
+
     with socketserver.TCPServer((LOCAL, 0), Agent) as listener:
         listener.payload = payload
         worker = threading.Thread(target=listener.serve_forever, daemon=True)

@@ -13,14 +13,20 @@ WITH locked AS MATERIALIZED (
        AND r.host_revision=$3 AND r.leaf_pin=$5 AND r.revoked_at IS NULL
      FOR SHARE
  ))
- RETURNING h.site,h.host
+ RETURNING h.site,h.host,h.folder_thresholds
 ), incoming AS MATERIALIZED (
  SELECT * FROM jsonb_to_recordset($4::jsonb)
  AS i(name text,reading float8,unit text,state text,summary text,perf text)
 ), updated AS (
  INSERT INTO checks(site,host,service,value,unit,state,decision,agent_output,agent_perfdata)
- SELECT site,host,name,reading,unit,state,'new',summary,perf
- FROM accepted CROSS JOIN incoming ORDER BY name
+ SELECT site,host,name,reading,unit,
+        CASE WHEN state <> 'UNKNOWN' AND unit <> 'state' AND unit = limits->>2
+             THEN evaluate_rule(reading,state,(limits->>0)::float8,(limits->>1)::float8)
+             ELSE state END,
+        'new',summary,perf
+ FROM accepted CROSS JOIN incoming
+ CROSS JOIN LATERAL (SELECT folder_thresholds->('local:' || name) AS limits) rule
+ ORDER BY name
  ON CONFLICT(site,host,service) DO UPDATE SET
  value=excluded.value,unit=excluded.unit,seen=now(),misses=0,
  agent_output=excluded.agent_output,agent_perfdata=excluded.agent_perfdata,

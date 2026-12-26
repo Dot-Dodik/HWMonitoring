@@ -483,3 +483,9 @@ Migrasi 42 menyimpan satu draf per aktor, site dan kumpulan ID host. Periksa has
 ### v15 · Metrik native tambahan · 26 Desember 2026
 
 [CI 14e5e23](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51912671484/job/160501326821) lulus untuk ambang persentase bawaan. Untuk ID layanan native tambahan gunakan atribut hw.metric.Radio=dBm/-70/-80 atau hw.metric.Delay=ms/20/40. ID peka huruf besar kecil dan seluruh kunci maksimal 100 karakter. Ambang berlaku jika unit laporan sama persis dengan %, °C, dBm, ms atau s yang dipilih. WARN lebih tinggi daripada CRIT berarti nilai rendah memicu alarm. Nilai kosong tetap UNKNOWN. Pratinjau menunjukkan arah perbandingan. Prioritas aturan layanan dan aktivasi mengikuti bagian sebelumnya. Cakupan ini terbatas pada laporan native baru. Jalur local check cmkagent terpisah.
+
+### v15 · Local check cmkagent · 26 Desember 2026
+
+[CI 5a31469](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51918437558/job/160519730531) lulus untuk metrik native tambahan. Gunakan hw.local.Info_CPU=%/10/20 pada draf folder untuk pemeriksaan Info_CPU dari cmkagent. Nama peka huruf besar kecil dan mengikuti batas ID atribut, termasuk panjang kunci maksimum 100 karakter. Nama dengan spasi dan tanda kurung belum terjangkau. Ambang berlaku saat polling berikutnya untuk pembacaan numerik dengan unit yang sama. UNKNOWN dan status tanpa angka tetap mengikuti agen. Aturan individual layanan lebih diutamakan. Keputusan ignored tetap berlaku.
+
+Aktivasi folder meneruskan revisi registrasi yang sesuai dengan ID host, site, nama, dan revisi sebelumnya serta belum dicabut. Uji menggunakan agen TCP sintetis dan baris registrasi sintetis terpisah setelah polling. Uji gabungan aktivasi dan polling mTLS dengan binary asli masih terbuka.
