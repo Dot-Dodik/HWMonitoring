@@ -77,6 +77,16 @@ jobs:
           python3 scripts/smoke.py
           node tests/dashboard.cjs
 
+      - name: Measure Chrome rendering with 10,000 synthetic hosts
+        if: github.event_name == 'pull_request'
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          set -a
+          . ./.env
+          set +a
+          docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U rustmon < tests/chrome-fleet.sql
+          node tests/chrome-fleet.cjs
+
       - name: Verify gateway failover on the disposable Compose stack
         run: |
           export COMPOSE_FILE=compose.yaml:compose.ha.yaml
