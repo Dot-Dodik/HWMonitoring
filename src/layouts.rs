@@ -137,7 +137,8 @@ pub async fn save(
                 .await
         }
         (Some(id), rev) if id > 0 && rev > 0 => {
-            let sql = "UPDATE dashboard_layouts SET reader=$3,readers=$4,layout=$5,revision=revision+1
+            let sql =
+                "UPDATE dashboard_layouts SET reader=$3,readers=$4,layout=$5,revision=revision+1
               WHERE owner=$1 AND site=$2 AND id=$6 AND revision=$7 RETURNING id,revision";
             let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
                 &[owner, site, &reader, &readers, &layout, &id, &rev];
