@@ -434,3 +434,22 @@ Ikuti [prosedur lab](UPGRADE1-STATUS.md) dan [pemeriksa](scripts/verify-enduranc
 2. Mulai v11 dengan uji navigasi untuk login lokal, token dan LDAP simulasi. Rekam tujuan, breadcrumb, menu aktif dan kondisi filter sebelum mengubah UI. Gunakan data sintetis.
 3. Catat SHA, perubahan, perintah uji, hasil, bukti CI dan bagian yang belum diuji untuk setiap tahap. Jangan mencantumkan identitas pengguna, alamat perangkat atau kredensial.
 4. Jika kuota terputus, lanjutkan dari uji terakhir yang belum lulus. Hentikan perubahan bila PR ditutup atau pekerjaan tuntas.
+
+## Uji fisik terbatas v10–v20 · OMV
+
+Uji v9 selama 24 jam ditunda untuk percobaan ini. Status penerimaan kapasitas v19 tetap terbuka. Gunakan mesin lab terpisah dengan Docker Compose yang mendukung configs.content, Git, Python 3 dan curl. Siapkan image dan dependensi build sebelum uji. Gunakan jaringan lab terisolasi. Pastikan proyek hwmon-v20-lab, volume dengan awalan hwmon-v20-lab_ dan port 18444 belum dipakai. Gunakan checkout Git bersih dan tetap pada revisi yang sama.
+
+```sh
+sh scripts/omv-lab.sh init IP_PRIVAT_LAB
+sh scripts/omv-lab.sh start
+sh scripts/omv-lab.sh check
+```
+
+Ganti IP_PRIVAT_LAB dengan IPv4 mesin lab. Build Rust dapat memakai lebih banyak memori daripada batas runtime. Profil memakai PostgreSQL sendiri, server di jaringan internal dan Caddy pada HTTPS 18444. Tanpa collector fisik. Perintah check memverifikasi TLS, menyalin CA publik ke .git/omv-lab-root.crt lalu mengirim satu laporan sintetis. Jalankan sebelum mengaktifkan TOTP karena verifikasi menggunakan token Admin. Untuk akses browser percayai hanya CA lab di profil uji, periksa fingerprint dari konsol lab. Aktivasi hwadmin memakai ADMIN_TOKEN dari .env lokal. Simpan .env secara privat. Google dan TOTP default OFF.
+
+1. v10–v13. Periksa login, navigasi keyboard, dashboard site lab, pencarian demo-omv dan pratinjau folder.
+2. v14–v15. Periksa discovery dan Accept All. Jalankan check lagi, periksa duplikasi layanan, buat draf ambang lalu tinjau dampak dan batalkan.
+3. v16–v18. Periksa sampel CPU 96, memori 81, disk 21, celah histori, simpan tata letak lalu bandingkan ekspor dengan data layar. Laporan tunggal akan menjadi STALE setelah 180 detik.
+4. v19–v20. Catat sumber daya dan SHA. Jalankan sh scripts/omv-lab.sh stop lalu start. Periksa host, pengaturan dan login sebelum mengirim sampel baru. Stop mempertahankan volume. Untuk melanjutkan gunakan start pada checkout yang sama.
+
+CI menguji profil Docker di Linux dan mengulang probe sesudah pembuatan ulang kontainer. Pemeriksaan operator, persistensi seluruh data, restore VM Ubuntu/OMV, rollback image, kesetaraan Ultimate dan 24 jam kontinu memerlukan bukti tersendiri.
