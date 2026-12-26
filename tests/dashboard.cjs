@@ -758,6 +758,7 @@ async function test() {
   assert.equal(fullViewer.status,200);
   await fullViewer.arrayBuffer();
   console.log("PASS full workbook form, optional metrics, Viewer and anonymous denial");
+  const exportedFixtureHost = $("bookHost").value;
   $("bookScope").value = "group";
   await $("bookScope").onchange();
   assert.equal($("groupBox").hidden,false);
@@ -821,7 +822,9 @@ async function test() {
   await $("scopeBook").onsubmit({preventDefault(){}});
   assert.equal(filename,"");
   assert.match($("hostError").textContent,/pola/);
-  $("bookRegex").value = "^fixture[AB]$";
+  // Match an actual host from the selected site rather than a metrics stub.
+  const fixturePattern = "^" + exportedFixtureHost.replace(/[.*+?^${}()|[\]\\]/g,"\\$&") + "$";
+  $("bookRegex").value = fixturePattern;
   const regexFetch = w.fetch;
   let regexQuery;
   w.fetch = (input, ...args) => {
@@ -831,8 +834,9 @@ async function test() {
   };
   try {
     await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal($("hostError").textContent,"");
     assert.equal(filename,"hwmonitoring-full_regex.xlsx");
-    assert.equal(regexQuery.get("host_regex"),"^fixture[AB]$");
+    assert.equal(regexQuery.get("host_regex"),fixturePattern);
     assert.equal(regexQuery.get("scope"),"full");
     assert.equal(regexQuery.has("host"),false);
   } finally { w.fetch = regexFetch; }
