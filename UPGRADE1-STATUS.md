@@ -233,3 +233,12 @@ Checkpoint `4d37ff4`: [isolated-benchmark PR](https://github.com/Dot-Dodik/HWMon
 Pada PR #36, mTLS A–H sudah memiliki bukti [lab dua site dengan binary agen asli](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51613197889/job/159530330336). Auth `f9db71e` menambahkan bukti Google OIDC dan TOTP pada empat keadaan toggle serta pemulihan akses Admin dari salinan PostgreSQL sintetis. Toggle tetap default OFF dan paket versi 0.3.0. Lihat [roadmap autentikasi](AGENT-MTLS-ROADMAP.md) dan [Actions](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51709437804/job/159849817257).
 
 Gerbang v3.2–v20 yang masih terbuka mengikuti [UPGRADE2.md](UPGRADE2.md). Penerimaan berikutnya membutuhkan runner sintetis berumur lebih dari 24 jam untuk 10.000 host kontinu, mesin lab Ubuntu dan OMV untuk uji pemulihan penuh, dan pembandingan alur dengan Checkmk Ultimate. Hasil PostgreSQL ini memeriksa pemulihan data autentikasi serta akses Admin pada salinan basis data.
+
+
+## Pembaruan gerbang v10 dan v19–v20 · 26 Desember 2026
+
+- [Kandidat 4b828b9](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51939970254/job/160588061142) lulus lima workflow. Profil pendek mencapai 10.000 host, 200.000 layanan, p95 daftar host 15,012 ms, filter 5,261 ms dan visibilitas 684,242 ms pada runner 4 CPU logis. Semua sasaran p95 profil terpenuhi. Pemeriksaan pemulihan PostgreSQL mencakup 32 tabel, 11 sequence, antrean dan sesi/token salinan.
+- [Job test 85566e3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51940849881/job/160590822692) lulus pembuktian restart, checksum konfigurasi privat dan volume TLS, pemulihan ke volume database baru, CA tetap, HTTPS loopback dan pembacaan dashboard sebelum ingest ulang. Waktu pemulihan Compose 11 detik. Job benchmark pada percobaan pertama gagal ketika proses SNMP sintetis berhenti saat startup, sebelum batas kapasitas diukur ulang.
+- Uji v9 dan seluruh endurance 24 jam ditunda atas instruksi pemilik, bukan ditandai lulus. VM Ubuntu/OMV, pemeriksaan operator, paritas Ultimate dan keputusan rilis masih terbuka. Paket tetap 0.3.0; PR #36 kandidat saja. Tidak ada tindakan terhadap produksi.
+
+- [Pengulangan job benchmark 85566e3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51940849881/job/160593299000) lulus; semua lima workflow hijau. Uji rollback image berbeda disiapkan berikutnya.
