@@ -890,6 +890,67 @@ async fn check_binary_discovery(address: SocketAddr, db: &Client) {
         };
         item["decision"] == expected
     }));
+    check_binary_folder_activation(address, db, id, ignored_id).await;
+}
+
+async fn check_binary_folder_activation(
+    address: SocketAddr,
+    db: &Client,
+    host_id: i64,
+    ignored_id: i64,
+) {
+    const BINDING: &str = "SELECT h.revision, r.host_revision, r.agent_uuid::text, r.leaf_pin,
+        h.folder_activation_id
+        FROM monitored_hosts h JOIN agent_registrations r ON r.host_id=h.id
+        WHERE h.id=$1 AND r.revoked_at IS NULL";
+    let before = db.query_one(BINDING, &[&host_id]).await.unwrap();
+    let revision: i64 = before.get(0);
+    assert_eq!(before.get::<_, i64>(1), revision);
+    assert!(before.get::<_, Option<i64>>(4).is_none());
+
+    let targets = json!([{"id":host_id,"revision":revision}]);
+    let mut input = json!({
+        "site":"site-a", "targets":targets, "revision":0,
+        "save":{
+            "site":"site-a", "targets":targets,
+            "folders":[{"name":"mtls-fixture","tags":{"zone":"lab"},"attributes":{}}],
+            "overrides":{"name":"","tags":{},"attributes":{}}
+        }
+    });
+    let drafts = "/api/folder-drafts";
+    let body = input.to_string();
+    let (status, saved, _) = admin_api(address, drafts, LAB_ADMIN, Some(&body)).await;
+    assert_eq!(status, StatusCode::OK);
+    input["revision"] = saved["revision"].clone();
+    input["activate"] = json!(true);
+    let body = input.to_string();
+    let (status, applied, _) = admin_api(address, drafts, LAB_ADMIN, Some(&body)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(applied["changed"], 1);
+    let activation_id = applied["activation"].as_i64().unwrap();
+
+    let after = db.query_one(BINDING, &[&host_id]).await.unwrap();
+    assert_eq!(after.get::<_, i64>(0), revision + 1);
+    assert_eq!(after.get::<_, i64>(1), revision + 1);
+    assert_eq!(after.get::<_, String>(2), before.get::<_, String>(2));
+    assert_eq!(after.get::<_, Vec<u8>>(3), before.get::<_, Vec<u8>>(3));
+    assert_eq!(after.get::<_, Option<i64>>(4), Some(activation_id));
+
+    let path = format!("/api/hosts/{host_id}");
+    let poll = format!("{path}/poll");
+    assert_eq!(
+        admin_api(address, &poll, LAB_ADMIN, Some("{}")).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, host, _) = admin_api(address, &path, LAB_ADMIN, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(host["host"]["revision"], revision + 1);
+    assert!(host["services"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["id"] == ignored_id && item["decision"] == "ignored"));
+    println!("PASS folder activation preserves pinned binary mTLS polling and discovery state");
 }
 
 const LAB_ADMIN: &str = "synthetic_admin_0000000000000000";
