@@ -461,7 +461,9 @@ fn valid_local_folder_key(key: &str) -> bool {
         && key.strip_prefix("hw.local.").is_some_and(|name| {
             !name.is_empty()
                 && name.trim() == name
-                && !name.chars().any(|c| c.is_control() || matches!(c, ',' | '='))
+                && !name
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, ',' | '='))
         })
 }
 
