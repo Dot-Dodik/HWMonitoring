@@ -1366,7 +1366,7 @@ async function test() {
     prepareActive(raceFirst,[{...parent("north"),name:"race"}]),
     prepareActive(raceSecond,[{...parent("south"),name:"race"}])
   ]);
-  const results = await Promise.all(competing.map(folderWrite));
+  const results = await Promise.all(competing.map(request => folderWrite(request)));
   assert.deepEqual(results.map(response=>response.status).sort(),[200,409]);
   assert.deepEqual((await (await liveTree(activeSite,"/east/branch")).json()).rows,
     [{path:"/race",hosts:1,direct:1,conflicting:false}]);

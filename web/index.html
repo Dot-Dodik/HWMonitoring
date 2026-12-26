@@ -4009,7 +4009,9 @@
           }
           if (!$("hostView").hidden) await hosts();
         } catch (ex) {
-          error.textContent = ex.message;
+          error.textContent = ex.status === 409
+            ? "Aktivasi ditolak. Muat ulang revisi dan periksa definisi yang berbeda pada pohon folder aktif."
+            : ex.message;
           load.disabled = false;
           save.disabled = !checkedDraft;
           activate.disabled = false;
