@@ -1356,10 +1356,23 @@ def custom_agent_lab():
             limits = {"hw.local.Info_CPU": "%/10/20", "hw.local.Health_Battery": "%/1/2",
                       "hw.local.Storage_Health_NVMe_01": "%/70/90", "hw.metric.Info_CPU": "%/1/2",
                       "hw.local.Power Supply (1)": "%/10/20", "hw.service_hours": "1-6/08:00/17:00"}
+            overrides = {"hw.service_hours": shifts}
+            if version > 0:
+                limits["hw.service_excluded_dates"] = "2026-12-20"
+            if version == 2:
+                overrides["hw.service_excluded_dates"] = "none"
             draft = dict(site="fixture", targets=selected,
                          folders=[dict(name="lab", tags={}, attributes=limits)],
-                         overrides=dict(name="", tags={}, attributes={"hw.service_hours": shifts}))
+                         overrides=dict(name="", tags={}, attributes=overrides))
             if version == 0:
+                invalid_dates = ("2026-02-29", "2026-04-31", "0000-12-20", "2026-1-01",
+                                 "2026-12-20+2026-12-20", "2026-12-20+",
+                                 "+".join(f"2026-12-{day:02d}" for day in range(1, 14)))
+                for invalid in invalid_dates:
+                    bad = dict(draft["overrides"], attributes={"hw.service_excluded_dates": invalid})
+                    api("folder-preview", dict(draft, overrides=bad), 400)
+                leap = dict(draft["overrides"], attributes={"hw.service_excluded_dates": "2028-02-29"})
+                api("folder-preview", dict(draft, overrides=leap))
                 for invalid in ("1-5/08:00/13:15+5-7/13:00/17:00",
                                 "1-1/08:00/09:00+2-2/08:00/09:00+3-3/08:00/09:00+4-4/08:00/09:00+5-5/08:00/09:00",
                                 shifts + "+"):
@@ -1396,14 +1409,17 @@ def custom_agent_lab():
         assert sunday["office_hours"]["WIT"]["down_seconds"] == 180
         assert all(p["window_seconds"] == p["up_seconds"] + p["down_seconds"]
                    + p["unknown_state_seconds"] + p["gap_seconds"] for p in sunday["office_hours"].values())
-        with closing(HTTPConnection(LOCAL, port, timeout=12)) as conn:
-            conn.request("GET", f"/api/checks/{check_cpu}/xlsx?days=1",
-                         headers={"Authorization": "Bearer " + admin})
-            response = conn.getresponse()
-            assert response.status == 200
-            with zipfile.ZipFile(io.BytesIO(response.read())) as workbook:
-                label = calendar["label"].encode()
-                assert any(label in workbook.read(name) for name in workbook.namelist() if name.endswith(".xml"))
+        def check_calendar_workbook_label(label):
+            with closing(HTTPConnection(LOCAL, port, timeout=12)) as conn:
+                conn.request("GET", f"/api/checks/{check_cpu}/xlsx?days=1",
+                             headers={"Authorization": "Bearer " + admin})
+                response = conn.getresponse()
+                assert response.status == 200
+                with zipfile.ZipFile(io.BytesIO(response.read())) as workbook:
+                    assert any(label.encode() in workbook.read(name)
+                               for name in workbook.namelist() if name.endswith(".xml"))
+
+        check_calendar_workbook_label(calendar["label"])
         print("PASS split-shift service calendar, conflict validation, zone coverage and workbook label")
         def poll_cpu(source):
             listener.payload = source
@@ -1438,9 +1454,34 @@ def custom_agent_lab():
         activate_local(revision, 1)
         registered = f"SELECT host_revision FROM agent_registrations WHERE host_id={hid}"
         assert int(sql(registered)) == revision + 1
+        holiday = json.loads(sql(f"""BEGIN; SET LOCAL TIME ZONE 'America/New_York';
+            SET LOCAL DateStyle TO 'German, DMY';
+            INSERT INTO samples(check_id,ts,value,state,unit) VALUES
+                ({check_cpu}, timestamptz '2026-12-20 01:00:00+00', 12, 'OK', '%');
+            PREPARE holiday_calendar(bigint) AS {fixed};
+            EXECUTE holiday_calendar({check_cpu}); ROLLBACK;"""))["sla"]
+        schedule = holiday["office_schedule"]
+        assert schedule["excluded_dates"] == ["2026-12-20"]
+        assert schedule["excluded_dates_source"] == "/lab"
+        assert holiday["up_seconds"] == 180, holiday
+        assert all(p["window_seconds"] == 0 and p["availability_pct"] is None
+                   for p in holiday["office_hours"].values()), holiday["office_hours"]
+        boundary = fixed.replace("2026-12-20 09:05:00+00", "2026-12-20 00:30:00+00")
+        zones = json.loads(sql(f"""BEGIN; SET LOCAL DateStyle TO 'German, DMY';
+            PREPARE boundary_calendar(bigint) AS {boundary};
+            EXECUTE boundary_calendar({check_cpu}); ROLLBACK;"""))["sla"]["office_hours"]
+        assert {zone: p["window_seconds"] for zone, p in zones.items()} == {
+            "WIB": 23400, "WITA": 19800, "WIT": 16200}, zones
+        check_calendar_workbook_label("Libur: 2026-12-20")
         sql(f"UPDATE monitored_hosts SET revision=revision+1 WHERE id={hid}")
         activate_local(revision + 2, 2)
         assert int(sql(registered)) == revision + 1
+        cleared = json.loads(sql(f"PREPARE cleared_calendar(bigint) AS {fixed}; "
+                                 f"EXECUTE cleared_calendar({check_cpu});"))["sla"]
+        assert cleared["office_schedule"]["excluded_dates"] == []
+        assert cleared["office_schedule"]["excluded_dates_source"] == "host"
+        assert all(p["window_seconds"] == 23400 for p in cleared["office_hours"].values())
+        print("PASS configured local holiday exclusion, host reset, unchanged 24h SLA and XLSX label")
         print("PASS folder activation advances current registration only, stale binding stays stale")
 
     with socketserver.TCPServer((LOCAL, 0), Agent) as listener:
