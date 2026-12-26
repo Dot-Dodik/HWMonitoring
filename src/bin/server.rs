@@ -487,7 +487,15 @@ fn schedule_minute(raw: &str) -> Result<u32> {
     Ok(hour * 60 + minute)
 }
 
-fn service_schedule(raw: &str, source: &str) -> Result<Value> {
+#[derive(serde::Serialize)]
+struct ServiceWindow {
+    first_day: u32,
+    last_day: u32,
+    opens: u32,
+    closes: u32,
+}
+
+fn service_window(raw: &str) -> Result<(ServiceWindow, String)> {
     let parts: Vec<_> = raw.split('/').collect();
     let [days, opening, closing] = parts.as_slice() else {
         return Err(Code::BAD_REQUEST);
@@ -496,17 +504,53 @@ fn service_schedule(raw: &str, source: &str) -> Result<Value> {
     if first.len() != 1 || last.len() != 1 {
         return Err(Code::BAD_REQUEST);
     }
-    let first: u32 = first.parse().map_err(|_| Code::BAD_REQUEST)?;
-    let last: u32 = last.parse().map_err(|_| Code::BAD_REQUEST)?;
+    let first_day: u32 = first.parse().map_err(|_| Code::BAD_REQUEST)?;
+    let last_day: u32 = last.parse().map_err(|_| Code::BAD_REQUEST)?;
     let opens = schedule_minute(opening)?;
     let closes = schedule_minute(closing)?;
-    if first == 0 || last > 7 || first > last || opens >= closes {
+    if first_day == 0 || last_day > 7 || first_day > last_day || opens >= closes {
         return Err(Code::BAD_REQUEST);
     }
-    Ok(serde_json::json!({
-        "first_day": first, "last_day": last, "opens": opens, "closes": closes,
-        "label": format!("Hari ISO {first}–{last} {opening}–{closing}"), "source": source
-    }))
+    let window = ServiceWindow {
+        first_day,
+        last_day,
+        opens,
+        closes,
+    };
+    let label = format!("Hari ISO {first_day}–{last_day} {opening}–{closing}");
+    Ok((window, label))
+}
+
+fn service_schedule(raw: &str, source: &str) -> Result<Value> {
+    use serde_json::json;
+
+    let shifts: Vec<_> = raw.split('+').collect();
+    if shifts.len() > 4 {
+        return Err(Code::BAD_REQUEST);
+    }
+    let (windows, labels): (Vec<_>, Vec<_>) = shifts
+        .into_iter()
+        .map(service_window)
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .unzip();
+    for (i, window) in windows.iter().enumerate() {
+        if windows[..i].iter().any(|other| {
+            window.first_day <= other.last_day
+                && other.first_day <= window.last_day
+                && window.opens < other.closes
+                && other.opens < window.closes
+        }) {
+            return Err(Code::BAD_REQUEST);
+        }
+    }
+    let mut schedule = match windows.as_slice() {
+        [window] => serde_json::to_value(window).map_err(|_| Code::BAD_REQUEST)?,
+        _ => json!({"windows": windows}),
+    };
+    schedule["label"] = json!(labels.join(" + "));
+    schedule["source"] = json!(source);
+    Ok(schedule)
 }
 
 fn resolve_folder(draft: &FolderDraft) -> Result<Value> {

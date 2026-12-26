@@ -1349,6 +1349,8 @@ def custom_agent_lab():
         assert api("dashboard?site=fixture&noc=true")["health"]["hardware_critical"] == 0
         print("PASS Windows disk discovery, secondary perfdata, rule preview, NOC alert and ignore")
 
+        shifts = "1-7/07:30/11:30+1-7/13:30/16:00"
+
         def activate_local(revision, version):
             selected = [dict(id=host["id"], revision=revision)]
             limits = {"hw.local.Info_CPU": "%/10/20", "hw.local.Health_Battery": "%/1/2",
@@ -1356,7 +1358,16 @@ def custom_agent_lab():
                       "hw.local.Power Supply (1)": "%/10/20", "hw.service_hours": "1-6/08:00/17:00"}
             draft = dict(site="fixture", targets=selected,
                          folders=[dict(name="lab", tags={}, attributes=limits)],
-                         overrides=dict(name="", tags={}, attributes={"hw.service_hours": "1-7/07:30/16:00"}))
+                         overrides=dict(name="", tags={}, attributes={"hw.service_hours": shifts}))
+            if version == 0:
+                for invalid in ("1-5/08:00/13:15+5-7/13:00/17:00",
+                                "1-1/08:00/09:00+2-2/08:00/09:00+3-3/08:00/09:00+4-4/08:00/09:00+5-5/08:00/09:00",
+                                shifts + "+"):
+                    invalid_override = dict(name="", tags={}, attributes={"hw.service_hours": invalid})
+                    api("folder-preview", dict(draft, overrides=invalid_override), 400)
+                adjacent = dict(name="", tags={},
+                                attributes={"hw.service_hours": "1-5/08:00/12:00+1-5/12:00/17:00"})
+                api("folder-preview", dict(draft, overrides=adjacent))
             request = dict(site="fixture", targets=selected, save=draft, revision=version)
             saved = api("folder-drafts", request)
             api("folder-drafts", dict(request, revision=saved["revision"], activate=True))
@@ -1364,15 +1375,25 @@ def custom_agent_lab():
         activate_local(host["revision"], 0)
         check_cpu = int(original_ids["Info_CPU"])
         calendar = api("checks/" + str(check_cpu))["sla"]["office_schedule"]
-        assert calendar == dict(first_day=1, last_day=7, opens=450, closes=960,
-                                label="Hari ISO 1–7 07:30–16:00", source="host"), calendar
+        assert calendar == dict(
+            windows=[dict(first_day=1, last_day=7, opens=450, closes=690),
+                     dict(first_day=1, last_day=7, opens=810, closes=960)],
+            label="Hari ISO 1–7 07:30–11:30 + Hari ISO 1–7 13:30–16:00",
+            source="host"), calendar
         fixed = (Path(__file__).resolve().parents[1] / "src/detail.sql").read_text().replace(
             "now()", "timestamptz '2026-12-20 09:05:00+00'")
-        sunday = json.loads(sql(f"BEGIN; SET LOCAL TIME ZONE 'America/New_York'; "
-                                f"PREPARE custom_calendar(bigint) AS {fixed}; "
-                                f"EXECUTE custom_calendar({check_cpu}); ROLLBACK;"))["sla"]
+        sunday = json.loads(sql(f"""BEGIN; SET LOCAL TIME ZONE 'America/New_York';
+            INSERT INTO samples(check_id,ts,value,state,unit) VALUES
+                ({check_cpu}, timestamptz '2026-12-20 01:00:00+00', 12, 'OK', '%'),
+                ({check_cpu}, timestamptz '2026-12-20 05:00:00+00', 99, 'CRIT', '%');
+            PREPARE custom_calendar(bigint) AS {fixed};
+            EXECUTE custom_calendar({check_cpu}); ROLLBACK;"""))["sla"]
         assert sunday["office_schedule"] == calendar
-        assert all(p["window_seconds"] == 30600 for p in sunday["office_hours"].values()), sunday["office_hours"]
+        assert all(p["window_seconds"] == 23400 for p in sunday["office_hours"].values()), sunday["office_hours"]
+        assert sunday["down_seconds"] == 180
+        assert sunday["office_hours"]["WIB"]["down_seconds"] == 0
+        assert sunday["office_hours"]["WIB"]["up_seconds"] == 180
+        assert sunday["office_hours"]["WIT"]["down_seconds"] == 180
         assert all(p["window_seconds"] == p["up_seconds"] + p["down_seconds"]
                    + p["unknown_state_seconds"] + p["gap_seconds"] for p in sunday["office_hours"].values())
         with closing(HTTPConnection(LOCAL, port, timeout=12)) as conn:
@@ -1383,7 +1404,7 @@ def custom_agent_lab():
             with zipfile.ZipFile(io.BytesIO(response.read())) as workbook:
                 label = calendar["label"].encode()
                 assert any(label in workbook.read(name) for name in workbook.namelist() if name.endswith(".xml"))
-        print("PASS inherited service calendar host override, Sunday window and workbook label")
+        print("PASS split-shift service calendar, conflict validation, zone coverage and workbook label")
         def poll_cpu(source):
             listener.payload = source
             api(path + "/poll", {}, 204)

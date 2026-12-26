@@ -43,13 +43,15 @@ WITH timeline AS (
  WHERE c.id=$1
 ), service_windows AS (
  -- Intersect both local dates with the rolling 24h window, independent of DB timezone.
- SELECT code,greatest((day + make_interval(mins => (schedule->>'opens')::int)) AT TIME ZONE tz,
+ SELECT code,greatest((day + make_interval(mins => (shift->>'opens')::int)) AT TIME ZONE tz,
                        now()-interval '24 hours') AS opened,
-        least((day + make_interval(mins => (schedule->>'closes')::int)) AT TIME ZONE tz,now()) AS closed
+        least((day + make_interval(mins => (shift->>'closes')::int)) AT TIME ZONE tz,now()) AS closed
  FROM (SELECT code,tz,(now() AT TIME ZONE tz)::date - n AS day
        FROM zones CROSS JOIN generate_series(0,1) AS d(n)) dates
  CROSS JOIN calendar
- WHERE extract(isodow FROM day) BETWEEN (schedule->>'first_day')::int AND (schedule->>'last_day')::int
+ CROSS JOIN LATERAL jsonb_array_elements(
+   coalesce(schedule->'windows', jsonb_build_array(schedule))) AS shifts(shift)
+ WHERE extract(isodow FROM day) BETWEEN (shift->>'first_day')::int AND (shift->>'last_day')::int
 ), service_time AS (
  SELECT code,state,extract(epoch FROM least(stopped,closed)-greatest(started,opened)) AS seconds
  FROM service_windows JOIN (
