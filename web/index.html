@@ -3204,6 +3204,7 @@
               <option value="host_sla">SLA host · 24 jam</option>
               <option value="service_sla">SLA layanan · 24 jam</option>
               <option value="rrd_matrix">Matriks dan grafik · 24 jam</option>
+              <option value="rrd">Statistik metrik · 24 jam</option>
               <option value="alerts">Riwayat kejadian</option>
             </select></label>
             <fieldset id="groupBox" hidden><legend>Host di site terpilih</legend>
@@ -3341,10 +3342,11 @@
             resetMetrics();
           }
           box.hidden = !full && scope.value !== "rrd_matrix";
-          $("bookHostLabel").textContent = box.hidden ? "Host (opsional)" : "Host (wajib)";
-          target.placeholder = box.hidden ? "Semua host di site" : "Pilih satu host";
+          const hostRequired = !box.hidden || scope.value === "rrd";
+          $("bookHostLabel").textContent = hostRequired ? "Host (wajib)" : "Host (opsional)";
+          target.placeholder = hostRequired ? "Pilih satu host" : "Semua host di site";
           $("matrixLegend").textContent = (full ? "Grafik opsional · " : "") + "Pilih 2–8 layanan dengan satuan sama";
-          target.required = !box.hidden;
+          target.required = hostRequired;
           choices.replaceChildren();
           if (!groupBox.hidden && groupSite !== picker.value) {
             groupSite = picker.value;
@@ -3397,6 +3399,7 @@
             "Ringkasan, status, SLA host dan layanan, serta kejadian. Maksimal 500 layanan dan 10.000 kejadian. Biarkan pilihan grafik kosong untuk lima lembar." :
             scope.value === "rrd_matrix" ?
             "Rerata per 5 menit. Sel kosong menandakan tidak ada sampel." :
+            scope.value === "rrd" ? "Min, Avg, Peak dan Last dari sampel 24 jam. Maksimal 500 layanan numerik pada satu host." :
             scope.value === "host_sla" ? "Maksimal 500 host. Hanya observasi host eksplisit, berlaku hingga 180 detik. DOWN dan UNREACHABLE mengurangi ketersediaan. Tanpa cakupan, persentase kosong." :
             scope.value === "service_sla" ? "Maksimal 500 layanan aktif. Ketersediaan kosong bila cakupan nol." :
             scope.value === "alerts" ?

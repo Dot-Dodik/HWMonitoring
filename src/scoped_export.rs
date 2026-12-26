@@ -9,6 +9,7 @@ enum Scope {
     ServiceSla,
     HostSla,
     RrdMatrix,
+    Rrd,
     Full,
 }
 
@@ -512,6 +513,93 @@ fn listing(data: Rows, live: bool) -> Worksheet {
     }
 }
 
+const METRIC_STATISTICS: &str = "WITH targets AS MATERIALIZED (
+    SELECT c.id,c.service,c.unit FROM checks c JOIN monitored_hosts h USING(site,host)
+    WHERE c.site=$1 AND c.host=$2 AND h.status='enabled'
+      AND c.decision='active' AND c.unit<>'state'
+    ORDER BY c.service,c.id LIMIT 501
+)
+SELECT t.service,t.unit,stats.points,stats.minimum,stats.mean,stats.maximum,latest.value,
+    to_char(latest.ts AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.MS')
+FROM targets t
+CROSS JOIN LATERAL (
+    SELECT count(*)::float8 AS points,min(s.value) AS minimum,
+        avg(s.value)::float8 AS mean,max(s.value) AS maximum
+    FROM samples s
+    WHERE s.check_id=t.id AND s.unit=t.unit AND s.ts>=now()-interval '24 hours' AND s.ts<=now()
+) stats
+LEFT JOIN LATERAL (
+    SELECT s.value,s.ts FROM samples s
+    WHERE s.check_id=t.id AND s.unit=t.unit AND s.ts>=now()-interval '24 hours' AND s.ts<=now()
+    ORDER BY s.ts DESC,s.value DESC LIMIT 1
+) latest ON true
+ORDER BY t.service,t.id";
+
+async fn metric_statistics(site: &str, host: &str) -> Result<Rows> {
+    let mut db = report_connection().await?;
+    let tx = db
+        .build_transaction()
+        .read_only(true)
+        .start()
+        .await
+        .map_err(db_err)?;
+    tx.batch_execute("SET LOCAL statement_timeout = '12s'")
+        .await
+        .map_err(db_err)?;
+    let rows = tx
+        .query(METRIC_STATISTICS, &[&site, &host])
+        .await
+        .map_err(db_err)?;
+    tx.commit().await.map_err(db_err)?;
+    if rows.len() > 500 {
+        return Err(Code::PAYLOAD_TOO_LARGE);
+    }
+    if rows.is_empty() {
+        return Err(Code::NOT_FOUND);
+    }
+    Ok(rows)
+}
+
+fn statistics_workbook(data: Rows, site: String, host: String) -> Vec<u8> {
+    let headings = [
+        "Site",
+        "Host",
+        "Layanan",
+        "Satuan",
+        "Sampel",
+        "Min",
+        "Avg",
+        "Peak",
+        "Last",
+        "Last (UTC)",
+    ];
+    let mut rows = vec![headings
+        .iter()
+        .map(|heading| StyledText((*heading).into(), 1))
+        .collect()];
+    for row in data {
+        let mut cells = vec![
+            Text(site.clone()),
+            Text(host.clone()),
+            Text(row.get(0)),
+            Text(row.get(1)),
+            Num(row.get(2)),
+        ];
+        for index in 3usize..7 {
+            cells.push(row.get::<_, Option<f64>>(index).map_or(Empty, Num));
+        }
+        cells.push(row.get::<_, Option<String>>(7).map_or(Empty, Text));
+        rows.push(cells);
+    }
+    xlsx::build_xlsx_bytes(
+        &[Worksheet {
+            name: "Statistik metrik 24 jam".into(),
+            rows,
+        }],
+        None,
+    )
+}
+
 async fn dated_alerts(site: &str, host: Option<&str>, from: &str, through: &str) -> Result<Rows> {
     let mut db = report_connection().await?;
     let tx = db
@@ -627,6 +715,17 @@ pub async fn download(
             let bytes = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 xlsx::build_xlsx_bytes(&[sla_sheet(data, hosts)], None)
+            })
+            .await
+            .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+            return Ok(export::attachment(bytes));
+        }
+        Scope::Rrd => {
+            let host = host.ok_or(Code::BAD_REQUEST)?;
+            let data = metric_statistics(&site, &host).await?;
+            let bytes = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                statistics_workbook(data, site, host)
             })
             .await
             .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;

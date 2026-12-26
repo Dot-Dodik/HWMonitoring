@@ -850,6 +850,17 @@ async function test() {
     assert.equal($("bookRegexMetric").value,"");
   } finally { w.fetch = regexFetch; }
   console.log("PASS regex workbook selector, optional metric and single-host chart rejection");
+  $("bookScope").value = "rrd";
+  await $("bookScope").onchange();
+  assert.equal($("bookHost").required,true);
+  assert.equal($("matrixBox").hidden,true);
+  assert.match($("bookHint").textContent,/Min, Avg, Peak dan Last/);
+  $("bookHost").value = exportedFixtureHost;
+  filename = "";
+  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.equal($("hostError").textContent,"");
+  assert.equal(filename,"hwmonitoring-rrd.xlsx");
+
   $("bookScope").value = "alerts";
   await $("bookScope").onchange();
   assert.equal($("groupBox").hidden,true);

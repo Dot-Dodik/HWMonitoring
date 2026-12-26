@@ -1032,6 +1032,46 @@ def comparison_workbooks(port, admin, sql):
     print("PASS service SLA, sparse matrix, target order, mean, chart, missing and mixed units")
 
 
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host,status)
+        VALUES ('statistics','node','enabled'),('statistics','paused','paused'),
+               ('other-statistics','node','enabled'),('statistics','large','enabled');
+        INSERT INTO checks(site,host,service,value,state,unit,decision)
+        VALUES ('statistics','node','CPU',70,'OK','%','active'),
+               ('statistics','node','Empty',5,'OK','ms','active'),
+               ('statistics','node','Pending',99,'OK','%','new'),
+               ('statistics','node','Status',0,'OK','state','active'),
+               ('statistics','paused','CPU',10,'OK','%','active'),
+               ('other-statistics','node','CPU',999,'OK','%','active');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        SELECT 'statistics','large','metric-'||n,0,'OK','%' FROM generate_series(1,501) n;
+        INSERT INTO samples(check_id,ts,value,unit)
+        SELECT c.id,now()-v.age*interval '1 second',v.value,v.series_unit
+          FROM checks c CROSS JOIN (VALUES
+            (300,11,'%'),(240,70,'%'),(120,30,'%'),(30,999,'ms'),
+            (90000,999,'%'),(-60,999,'%')) v(age,value,series_unit)
+          WHERE c.site='statistics' AND c.host='node' AND c.service='CPU';
+        COMMIT;""")
+    with fetch("rrd", host="node", site="statistics") as workbook:
+        sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+        rows = sheet.findall(".//{*}row")
+        assert [v.text for v in rows[0].findall(".//{*}t")][4:] == [
+            "Sampel", "Min", "Avg", "Peak", "Last", "Last (UTC)"]
+        assert len(rows) == 3 and not sheet.findall(".//{*}f")
+        cpu, empty = rows[1:]
+        assert [v.text for v in cpu.findall(".//{*}t")][:4] == ["statistics", "node", "CPU", "%"]
+        assert [float(v.text) for v in cpu.findall(".//{*}v")] == [3, 11, 37, 70, 30]
+        assert len(cpu.findall(".//{*}t")) == 5
+        assert [v.text for v in empty.findall(".//{*}t")] == ["statistics", "node", "Empty", "ms"]
+        assert [float(v.text) for v in empty.findall(".//{*}v")] == [0]
+    fetch("rrd", host=None, site="statistics", code=400)
+    fetch("rrd", host="missing", site="statistics", code=404)
+    fetch("rrd", host="paused", site="statistics", code=404)
+    fetch("rrd", host="large", site="statistics", code=413)
+    fetch("rrd", ["CPU"], host="node", site="statistics", code=400)
+    print("PASS 24-hour metric statistics, latest value, units, empty, overflow and site isolation")
+
+
 def host_history_check(port, admin, sql):
     sql("""INSERT INTO monitored_hosts(site,host,last_seen) VALUES
         ('history','empty',now()),('history','probe',NULL),('history','record',NULL)""")
