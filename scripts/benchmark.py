@@ -524,13 +524,24 @@ def mixed_load(port, agent, admin, sql, server):
         gate.wait()
         return [send(i, value)[1] for i in range(first + offset, stop, 8)]
 
-    def view(count, gate):
+    def view(count, first, gate):
         gate.wait()
         begin = time.perf_counter()
         result = json.loads(request("dashboard?site=load"))
         elapsed = 1000 * (time.perf_counter() - begin)
         assert (result["hosts"], result["matches"], len(result["rows"])) == (count, service_count, 50)
-        return elapsed
+        page = first // 50
+        offset = page * 50
+        begin = time.perf_counter()
+        hosts = json.loads(request(f"hosts?site=load&status=enabled&page={page}"))
+        host_ms = 1000 * (time.perf_counter() - begin)
+        assert [h["host"] for h in hosts] == [name(i) for i in range(offset, min(count, offset + 51))]
+        assert all(h["site"] == "load" for h in hosts)
+        begin = time.perf_counter()
+        exact = json.loads(request("hosts?site=load&q=" + name(first)))
+        filter_ms = 1000 * (time.perf_counter() - begin)
+        assert len(exact) == 1 and exact[0]["host"] == name(first) and exact[0]["site"] == "load"
+        return elapsed, host_ms, filter_ms
 
     def workbook(gate):
         gate.wait()
@@ -548,9 +559,41 @@ def mixed_load(port, agent, admin, sql, server):
 
     def stats(values):
         ordered = sorted(values)
+        assert ordered and ordered[0] >= 0
         return dict(n=len(values), p95_ms=round(ordered[ceil(len(values)*.95)-1], 3),
+                    p99_ms=round(ordered[ceil(len(values)*.99)-1], 3),
                     max_ms=round(ordered[-1], 3))
 
+    # Measure the disposable Linux runner at stage boundaries. RSS summed over
+    # PostgreSQL processes can count shared pages repeatedly, so report it separately.
+    def memory_fields(path):
+        return {line.split(":")[0]: int(line.split()[1])
+                for line in path.read_text().splitlines() if line.startswith(("VmRSS:", "VmHWM:", "MemTotal:", "MemAvailable:"))}
+
+    def resources():
+        from shutil import disk_usage
+        rust = memory_fields(Path(f"/proc/{server.pid}/status"))
+        assert 0 < rust["VmRSS"] <= rust["VmHWM"]
+        system = memory_fields(Path("/proc/meminfo"))
+        pids = sql("SELECT pid FROM pg_stat_activity WHERE pid<>pg_backend_pid()").splitlines()
+        backend_rss, sampled = 0, 0
+        for pid in pids:
+            try:
+                fields = memory_fields(Path(f"/proc/{int(pid)}/status"))
+                backend_rss += fields["VmRSS"]
+                sampled += 1
+            except (FileNotFoundError, PermissionError, KeyError):
+                # A backend can exit between the SQL snapshot and /proc read.
+                continue
+        data_dir = Path(sql("SHOW data_directory"))
+        disk = disk_usage(data_dir)
+        return dict(rust_rss_kib=rust["VmRSS"], rust_peak_kib=rust["VmHWM"],
+                    postgres_backend_rss_kib_sum=backend_rss, postgres_backends_sampled=sampled,
+                    postgres_backends_observed=len(pids), db_bytes=int(sql("SELECT pg_database_size(current_database())")),
+                    runner_ram_kib=system["MemTotal"], runner_available_kib=system["MemAvailable"],
+                    data_filesystem_free_bytes=disk.free)
+
+    binary_sha256 = hashlib.sha256(SERVER.read_bytes()).hexdigest()
     previous = 0
     with ThreadPoolExecutor(10) as pool:
         for count, cpu, skew in ((1000, 31, False), (5000, 32, False),
@@ -565,10 +608,12 @@ def mixed_load(port, agent, admin, sql, server):
             assert int(sql("SELECT count(*) FROM wave_baseline")) == service_count
             width = count // 20
             ingest, visible, search, dashboard, books = [], [], [], [], []
+            host_list, host_filter = [], []
+            resource_before = resources()
             for first in range(0, count, width):
                 gate = Barrier(11, timeout=30)
                 tasks = [pool.submit(writer, n, first+1, first+width, cpu, gate) for n in range(8)]
-                overview = pool.submit(view, count, gate)
+                overview = pool.submit(view, count, first, gate)
                 report = pool.submit(workbook, gate)
                 gate.wait()
                 started, latency = send(first, cpu)
@@ -581,7 +626,10 @@ def mixed_load(port, agent, admin, sql, server):
                 assert row["service"] == "CPU" and row["value"] == cpu
                 visible.append(1000 * (end - started))
                 search.append(1000 * (end - begin))
-                dashboard.append(overview.result())
+                dashboard_ms, host_ms, filter_ms = overview.result()
+                dashboard.append(dashboard_ms)
+                host_list.append(host_ms)
+                host_filter.append(filter_ms)
                 books.append(report.result())
                 for task in tasks:
                     ingest.extend(task.result())
@@ -594,11 +642,19 @@ def mixed_load(port, agent, admin, sql, server):
                 ) bad""")
             assert mismatch == "0", mismatch
             sql("DROP TABLE wave_baseline")
+            resource_after = resources()
+            assert len(host_list) == len(host_filter) == len(books) == 20
+            host_stats, filter_stats, visible_stats = stats(host_list), stats(host_filter), stats(visible)
             print(json.dumps(dict(profile="concurrent", hosts=count, services=service_count,
                                   services_per_host=[10, 30] if skew else [10],
-                                  ingest=stats(ingest), probe_to_dashboard=stats(visible),
+                                  binary_sha256=binary_sha256, runner_logical_cpus=os.cpu_count(),
+                                  ingest=stats(ingest), probe_to_dashboard=visible_stats,
                                   exact_search=stats(search), dashboard=stats(dashboard),
-                                  xlsx=stats(books))), flush=True)
+                                  xlsx=stats(books), host_list=host_stats, host_filter=filter_stats,
+                                  resources_before=resource_before, resources_after=resource_after,
+                                  targets=dict(host_list_p95=host_stats["p95_ms"] <= 1500,
+                                               host_filter_p95=filter_stats["p95_ms"] <= 1000,
+                                               visibility_p95=visible_stats["p95_ms"] <= 30000))), flush=True)
             previous = count
 
 
