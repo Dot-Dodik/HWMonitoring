@@ -444,11 +444,11 @@ struct FolderDraft {
     overrides: DraftLayer,
 }
 
-fn folder_threshold(raw: &str) -> Result<[f64; 2]> {
+fn folder_threshold(raw: &str, unit: &str) -> Result<[f64; 2]> {
     let (warn, crit) = raw.split_once('/').ok_or(Code::BAD_REQUEST)?;
     let warn: f64 = warn.trim().parse().map_err(|_| Code::BAD_REQUEST)?;
     let crit: f64 = crit.trim().parse().map_err(|_| Code::BAD_REQUEST)?;
-    if !(0.0..=100.0).contains(&warn) || !(warn..=100.0).contains(&crit) || warn == crit {
+    if !rules::valid_limits(unit, Some(warn), Some(crit)) {
         return Err(Code::BAD_REQUEST);
     }
     Ok([warn, crit])
@@ -499,7 +499,18 @@ fn resolve_folder(draft: &FolderDraft) -> Result<Value> {
                         _ => None,
                     };
                     if let Some(name) = service {
-                        thresholds[name] = json!(folder_threshold(value)?);
+                        let [warn, crit] = folder_threshold(value, "%")?;
+                        if warn >= crit {
+                            return Err(Code::BAD_REQUEST);
+                        }
+                        thresholds[name] = json!([warn, crit]);
+                    } else if let Some(name) = key.strip_prefix("hw.metric.") {
+                        if !rustmon::valid_id(name) || matches!(name, "CPU" | "Memory") {
+                            return Err(Code::BAD_REQUEST);
+                        }
+                        let (unit, limits) = value.split_once('/').ok_or(Code::BAD_REQUEST)?;
+                        let [warn, crit] = folder_threshold(limits, unit)?;
+                        thresholds[name] = json!([warn, crit, unit]);
                     }
                 }
                 effective[kind][key.as_str()] = json!({"value": value, "source": source});

@@ -245,7 +245,15 @@ def folder_rule_check():
     for invalid in ['90/70', '80/80', 'NaN/80', '10/101', '10/20/30']:
         bad = dict(parent, attributes={'hw.cpu_pct':invalid})
         api('folder-preview', admin, dict(draft, folders=[bad, child]), 400)
+    parent['attributes']['hw.metric.Radio'] = 'dBm/-40/-50'
+    child['attributes']['hw.metric.Radio'] = 'dBm/-70/-80'
+    local['attributes']['hw.metric.Delay'] = 'ms/20/40'
+    for key, value in [('CPU', '%/10/20'), ('', 'ms/10/20'), ('Delay', 'ms/-1/1'),
+                       ('Radio', 'dBm/-201/-90'), ('Temp', '°C/10/10'), ('X', 'bad/1/2')]:
+        bad = dict(local, attributes={'hw.metric.'+key:value})
+        api('folder-preview', admin, dict(draft, overrides=bad), 400)
     preview = api('folder-preview', admin, draft)
+    assert preview['thresholds']['Radio'] == [-70, -80, 'dBm']
     assert preview['thresholds']['CPU'] == [35, 45]
     write = dict(site=site, targets=targets, revision=0, save=draft)
     saved = api('folder-drafts', admin, write)
@@ -269,6 +277,23 @@ def folder_rule_check():
     api(endpoint, admin, dict(unit='%', warn=None, crit=None, revision=1), 204)
     api('ingest', agent, report, 204)
     assert readings()['CPU']['state'] == 'WARN'
+    inventory = 'hosts/'+str(record['id'])
+    radio = dict(id='Radio', unit='dbm', value=-70, limits=dict(warn=-90, crit=-95))
+    delay = dict(id='Delay', unit='ms', value=40, limits=dict(warn=60, crit=80))
+    def send_sensors():
+        api('ingest', agent, dict(version=2, site=site, host=host, complete=False,
+                                  metrics=[radio, delay]), 204)
+        return {item['name']:item['state'] for item in api(inventory)['services']}
+
+    sensors = send_sensors()
+    assert sensors['Radio'] == 'WARN' and sensors['Delay'] == 'CRIT'
+    radio['value'] = -80
+    delay['unit'] = 'seconds'
+    sensors = send_sensors()
+    assert sensors['Radio'] == 'CRIT' and sensors['Delay'] == 'OK'
+    radio['value'] = None
+    assert send_sensors()['Radio'] == 'UNKNOWN'
+    print('PASS custom folder thresholds, inverse limits, unit mismatch and missing readings')
     print('PASS folder percentage inheritance, validation, service priority and reset')
 
 

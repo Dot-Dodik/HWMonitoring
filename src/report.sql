@@ -9,7 +9,8 @@ WITH accepted AS (
 ), updated AS (
  INSERT INTO checks(site,host,service,value,unit,state,decision)
  SELECT site,host,s,v,u,
-   CASE WHEN folder_thresholds IS NOT NULL AND u='%' AND folder_thresholds ? s
+   CASE WHEN folder_thresholds IS NOT NULL AND folder_thresholds ? s
+             AND u=coalesce(folder_thresholds->s->>2,'%')
         THEN evaluate_rule(v,st,(folder_thresholds->s->>0)::float8,
                                 (folder_thresholds->s->>1)::float8)
         ELSE st END,

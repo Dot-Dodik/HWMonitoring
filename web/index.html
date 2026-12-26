@@ -3837,7 +3837,7 @@
         <span id="folderNotice" role="status"></span>
         <form id="folderForm">
           <label>Jalur folder <input id="folderPath" placeholder="Wilayah/Cabang" required maxlength="807"></label>
-          <p>Tulis pasangan nama=nilai, pisahkan dengan koma. Nilai pada tingkat lebih dalam menggantikan nilai induk. Atribut hw.cpu_pct, hw.memory_pct dan hw.disk_pct memakai WARN/CRIT, misalnya hw.cpu_pct=75/90. Aturan layanan lebih diutamakan.</p>
+          <p>Tulis pasangan nama=nilai, pisahkan dengan koma. Nilai pada tingkat lebih dalam menggantikan nilai induk. Atribut hw.cpu_pct, hw.memory_pct dan hw.disk_pct memakai WARN/CRIT, misalnya hw.cpu_pct=75/90. Untuk metrik native tambahan gunakan hw.metric.ID=unit/WARN/CRIT, misalnya hw.metric.WiFi=dBm/-70/-80. Unit yang didukung adalah %, °C, dBm, ms dan s. Aturan layanan lebih diutamakan.</p>
           <div id="folderLayers"></div>
           <button class="green" id="folderCheck">Periksa hasil</button>
           <button type="button" id="folderSave" disabled>Simpan draf</button>
@@ -4112,8 +4112,10 @@
             rows.join("") + "</tbody></table></div>" : "<p>Tanpa tag dan atribut.</p>");
           for (const [service,limits] of Object.entries(data.thresholds || {})) {
             const line = document.createElement("p");
-            line.textContent = service + " · mulai laporan native berikutnya · WARN ≥ " +
-              limits[0] + "% · CRIT ≥ " + limits[1] + "%";
+            const unit = limits[2] || "%";
+            const sign = limits[0] < limits[1] ? " ≥ " : " ≤ ";
+            line.textContent = service + " · mulai laporan native berikutnya · WARN" + sign +
+              limits[0] + " " + unit + " · CRIT" + sign + limits[1] + " " + unit;
             output.append(line);
           }
           if (baseline) output.insertAdjacentHTML("beforeend", compareFolders(baseline, data));
