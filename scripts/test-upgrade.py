@@ -1265,6 +1265,8 @@ def custom_agent_lab():
         assert api("dashboard?site=fixture")["matches"] == 2
 
         # Two editors start with the same pair. Roll back the entire group on conflict.
+        # The second editor leaves a service override. Keep it on disk regardless of API order.
+        pending.sort(key=lambda c: c["name"] != "Info_CPU")
         targets = ["checks/" + str(c["id"]) for c in pending]
         def revisions():
             return [api(t)["check"]["rule_revision"] for t in targets]
