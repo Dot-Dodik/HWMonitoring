@@ -5,10 +5,15 @@ WITH accepted AS (
  WHERE $6='push' OR EXISTS(SELECT 1 FROM monitored_hosts WHERE site=$1 AND host=$2)
  ON CONFLICT(site,host) DO UPDATE SET last_seen=statement_timestamp()
  WHERE (h.mode=$6 OR h.mode='hybrid') AND h.status='enabled' AND ($7::bigint IS NULL OR h.revision=$7)
- RETURNING site,host
+ RETURNING site,host,folder_thresholds
 ), updated AS (
  INSERT INTO checks(site,host,service,value,unit,state,decision)
- SELECT site,host,s,v,u,st,CASE WHEN s IN ('CPU','Memory','Filesystem /') THEN 'active' ELSE 'new' END
+ SELECT site,host,s,v,u,
+   CASE WHEN folder_thresholds IS NOT NULL AND u='%' AND folder_thresholds ? s
+        THEN evaluate_rule(v,st,(folder_thresholds->s->>0)::float8,
+                                (folder_thresholds->s->>1)::float8)
+        ELSE st END,
+   CASE WHEN s IN ('CPU','Memory','Filesystem /') THEN 'active' ELSE 'new' END
  FROM accepted CROSS JOIN unnest($3::text[],$4::float8[],$5::text[],$9::text[]) AS src(s,v,st,u)
  ON CONFLICT(site,host,service) DO UPDATE SET
  value=excluded.value,unit=excluded.unit,seen=now(),misses=0,

@@ -15,7 +15,9 @@ WITH locked AS MATERIALIZED (
     SELECT actor,site,host_ids,host_versions,revision,draft,$5->'resolved' FROM approved
     RETURNING id,host_ids
 ), applied AS (
-    UPDATE monitored_hosts h SET folder_activation_id = r.id, revision = h.revision + 1
+    UPDATE monitored_hosts h SET folder_activation_id = r.id,
+        folder_thresholds = NULLIF($5->'resolved'->'thresholds', '{}'::jsonb),
+        revision = h.revision + 1
     FROM recorded r WHERE h.id = ANY(r.host_ids) AND h.site = $2
     RETURNING h.id, h.folder_activation_id
 )

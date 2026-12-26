@@ -3837,7 +3837,7 @@
         <span id="folderNotice" role="status"></span>
         <form id="folderForm">
           <label>Jalur folder <input id="folderPath" placeholder="Wilayah/Cabang" required maxlength="807"></label>
-          <p>Tulis pasangan nama=nilai, pisahkan dengan koma. Nilai pada tingkat lebih dalam menggantikan nilai induk.</p>
+          <p>Tulis pasangan nama=nilai, pisahkan dengan koma. Nilai pada tingkat lebih dalam menggantikan nilai induk. Atribut hw.cpu_pct, hw.memory_pct dan hw.disk_pct memakai WARN/CRIT, misalnya hw.cpu_pct=75/90. Aturan layanan lebih diutamakan.</p>
           <div id="folderLayers"></div>
           <button class="green" id="folderCheck">Periksa hasil</button>
           <button type="button" id="folderSave" disabled>Simpan draf</button>
@@ -4110,6 +4110,12 @@
             data.hosts.map(h => esc(h.host) + " (r" + Number(h.revision) + ")").join(", ") + "</p>" +
             (rows.length ? '<div class="scroll"><table><thead><tr><th>Jenis</th><th>Nama</th><th>Nilai</th><th>Sumber</th></tr></thead><tbody>' +
             rows.join("") + "</tbody></table></div>" : "<p>Tanpa tag dan atribut.</p>");
+          for (const [service,limits] of Object.entries(data.thresholds || {})) {
+            const line = document.createElement("p");
+            line.textContent = service + " · mulai laporan native berikutnya · WARN ≥ " +
+              limits[0] + "% · CRIT ≥ " + limits[1] + "%";
+            output.append(line);
+          }
           if (baseline) output.insertAdjacentHTML("beforeend", compareFolders(baseline, data));
           currentPreview = data;
           checkedDraft = {site,targets,folders,overrides};

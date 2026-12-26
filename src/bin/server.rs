@@ -444,6 +444,16 @@ struct FolderDraft {
     overrides: DraftLayer,
 }
 
+fn folder_threshold(raw: &str) -> Result<[f64; 2]> {
+    let (warn, crit) = raw.split_once('/').ok_or(Code::BAD_REQUEST)?;
+    let warn: f64 = warn.trim().parse().map_err(|_| Code::BAD_REQUEST)?;
+    let crit: f64 = crit.trim().parse().map_err(|_| Code::BAD_REQUEST)?;
+    if !(0.0..=100.0).contains(&warn) || !(warn..=100.0).contains(&crit) || warn == crit {
+        return Err(Code::BAD_REQUEST);
+    }
+    Ok([warn, crit])
+}
+
 fn resolve_folder(draft: &FolderDraft) -> Result<Value> {
     use serde_json::json;
 
@@ -456,6 +466,7 @@ fn resolve_folder(draft: &FolderDraft) -> Result<Value> {
     }
     let mut path = String::new();
     let mut effective = json!({"tags": {}, "attributes": {}});
+    let mut thresholds = json!({});
     let layers = draft.folders.iter().chain([&draft.overrides]);
     for (depth, layer) in layers.enumerate() {
         let source = if depth == draft.folders.len() {
@@ -480,11 +491,26 @@ fn resolve_folder(draft: &FolderDraft) -> Result<Value> {
                 {
                     return Err(Code::BAD_REQUEST);
                 }
+                if kind == "attributes" {
+                    let service = match key.as_str() {
+                        "hw.cpu_pct" => Some("CPU"),
+                        "hw.memory_pct" => Some("Memory"),
+                        "hw.disk_pct" => Some("Filesystem /"),
+                        _ => None,
+                    };
+                    if let Some(name) = service {
+                        thresholds[name] = json!(folder_threshold(value)?);
+                    }
+                }
                 effective[kind][key.as_str()] = json!({"value": value, "source": source});
             }
         }
     }
-    Ok(json!({"path": path, "effective": effective}))
+    Ok(json!({
+        "path": path,
+        "effective": effective,
+        "thresholds": thresholds
+    }))
 }
 
 async fn folder_preview(
@@ -934,6 +960,12 @@ async fn main() {
             tx.batch_execute(include_str!("../folder-history.sql"))
                 .await
                 .expect("folder activation history");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (45) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("folder rules") == 1 {
+            tx.batch_execute("ALTER TABLE monitored_hosts ADD COLUMN folder_thresholds jsonb")
+                .await
+                .expect("materialize active folder thresholds");
         }
         tx.commit().await.expect("commit migration");
     }
