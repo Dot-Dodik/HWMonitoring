@@ -9,6 +9,7 @@ on:
       - 'src/google*.sql'
       - 'src/google_login.rs'
       - 'src/identity.rs'
+      - 'src/layouts.rs'
       - 'src/totp*'
       - 'src/bin/server.rs'
       - 'scripts/test-google-provider.py'

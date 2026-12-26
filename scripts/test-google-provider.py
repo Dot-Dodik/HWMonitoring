@@ -120,7 +120,45 @@ def otp(secret):
     return f"{value % 1000000:06d}"
 
 
-def test(port, provider, tls_context, admin):
+def verify_layout_acl(api, admin, viewer, google):
+    site = "oidc-layout-lab"
+    actor = "google/" + SUBJECT
+    layout = {"order": [2, 0, 1, 3], "wide": [2]}
+    draft = {**layout, "site": site, "revision": 0,
+             "readers": ["google/" + SUBJECT.upper(), "token/viewer"]}
+    _, saved = api("layouts", token=admin, payload=draft)
+    listing = "layouts?" + urlencode({"site": site})
+    detail = listing + "&" + urlencode({"id": saved["id"]})
+    api(detail, 401)
+    assert api(listing, token=google)[1] == []
+    api(detail, 404, token=google)
+
+    draft.update(saved, readers=[actor, "token/viewer"])
+    _, granted = api("layouts", token=admin, payload=draft)
+    headers, rows = api(listing, token=google)
+    assert headers["Cache-Control"] == "private, no-store"
+    entry, = rows
+    assert entry["id"] == saved["id"] and not entry["mine"]
+    assert entry["readers"] is None and entry["reader"] is None and entry["layout"] is None
+    headers, rows = api(detail, token=google)
+    assert headers["Cache-Control"] == "private, no-store"
+    entry, = rows
+    assert entry["layout"] == layout and entry["revision"] == granted["revision"]
+    assert entry["readers"] is None and entry["reader"] is None
+    api("layouts?" + urlencode({"site": "other-site", "id": saved["id"]}), 404, token=google)
+    api("layouts", 403, token=google, payload=dict(draft, revision=granted["revision"]))
+
+    draft.update(granted, readers=["token/viewer"])
+    api("layouts", token=admin, payload=draft)
+    assert api(listing, token=google)[1] == []
+    api(detail, 404, token=google)
+    assert api("dashboard", token=google)[1]["actor"] == actor
+    other, = api(detail, token=viewer)[1]
+    assert other["layout"] == layout and other["readers"] is None
+    print("PASS dashboard layout ACL with live Google + TOTP session and selective revocation")
+
+
+def test(port, provider, tls_context, admin, viewer):
     def api(path, expected=200, payload=None, token=None, headers=None):
         return app(port, "/api/" + path, expected, payload, token, headers)
 
@@ -193,6 +231,7 @@ def test(port, provider, tls_context, admin):
     _, result = api("auth/google/finish", payload={"second_factor": google_codes[0]}, headers=headers)
     google_session = result["token"]
     assert api("dashboard", token=google_session)[1]["actor"] == "google/" + SUBJECT
+    verify_layout_acl(api, admin, viewer, google_session)
     headers = oidc()
     api("auth/google/finish", 401, payload={"second_factor": google_codes[0]}, headers=headers)
     api("auth/google/finish", payload={"second_factor": google_codes[1]}, headers=headers)
@@ -309,9 +348,9 @@ def main(binary):
             ctl = ["pg_ctl", "-D", db, "-w", "-s"]
             sp.run(ctl + ["-l", root / "pg.log", "-o", f"-p {db_port} -k '' -h 127.0.0.1", "start"], check=True)
             try:
-                admin = secrets.token_hex(24)
+                admin, viewer = secrets.token_hex(24), secrets.token_hex(24)
                 env = dict(PATH=os.environ["PATH"], HOME=folder, POLL_ROLE="central",
-                           ADMIN_TOKEN=admin, AGENT_TOKEN=secrets.token_hex(24),
+                           ADMIN_TOKEN=admin, VIEWER_TOKEN=viewer, AGENT_TOKEN=secrets.token_hex(24),
                            BIND_ADDR=f"127.0.0.1:{app_port}",
                            DATABASE_URL=f"postgresql://postgres@127.0.0.1:{db_port}/postgres",
                            GOOGLE_OIDC_CLIENT_ID=CLIENT, GOOGLE_OIDC_CLIENT_SECRET=SECRET,
@@ -321,7 +360,8 @@ def main(binary):
                            HWM_GOOGLE_OIDC_LOOPBACK_LAB=str(provider.server_port))
                 with running_server(binary, env, app_port):
                     try:
-                        primary, codes, old_google = test(app_port, provider, ssl.create_default_context(cafile=str(ca)), admin)
+                        client_tls = ssl.create_default_context(cafile=str(ca))
+                        primary, codes, old_google = test(app_port, provider, client_tls, admin, viewer)
                     except Exception:
                         print("Synthetic provider requests:", provider.requests, flush=True)
                         raise
