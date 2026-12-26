@@ -235,7 +235,7 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42)") != "26":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43)") != "27":
         raise RuntimeError("missing migrations")
     if request("auth-policy", admin) != {
         "revision": 1, "google_oidc_enabled": False, "totp_enabled": False

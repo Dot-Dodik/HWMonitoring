@@ -1157,6 +1157,18 @@ async function test() {
   });
   const saves = await Promise.all([saveFolder(),saveFolder()]);
   assert.deepEqual(saves.map(r => r.status).sort(),[200,409]);
+  const treeApi = payload => fetch(url + "/api/folder-tree", {
+    method:"POST",headers:{...auth,"Content-Type":"application/json"},body:JSON.stringify(payload)
+  });
+  const expectedTree = await (await treeApi({site})).json();
+  const moveTree = {site,source:["region"],destination:["west"],expected:expectedTree};
+  assert.equal((await treeApi({...moveTree,destination:["region","loop"]})).status,409);
+  assert.equal((await treeApi({...moveTree,destination:["missing","west"]})).status,409);
+  assert.equal((await treeApi({...moveTree,site:"different-site"})).status,409);
+  const moves = await Promise.all([treeApi(moveTree),treeApi(moveTree)]);
+  assert.deepEqual(moves.map(r => r.status).sort(),[200,409]);
+  const updatedTree = await (await treeApi({site})).json();
+  assert.deepEqual(updatedTree.find(row => row.ids.includes(id)).path,["west"]);
   const responseDraft = await folderRequest(draft);
   assert.equal(responseDraft.status,200);
   assert.deepEqual((await responseDraft.json()).effective.tags.type,{source:"host",value:"local"});

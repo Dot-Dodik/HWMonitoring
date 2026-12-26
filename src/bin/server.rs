@@ -587,6 +587,53 @@ async fn folder_storage(
     Ok(Json(row.ok_or(Code::CONFLICT)?.get(0)))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TreeRequest {
+    site: String,
+    #[serde(default)]
+    source: Vec<String>,
+    #[serde(default)]
+    destination: Vec<String>,
+    expected: Option<Value>,
+}
+
+async fn folder_tree(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Json(request): Json<TreeRequest>,
+) -> Result<Json<Value>> {
+    user.require(Role::Admin)?;
+    let TreeRequest {
+        site,
+        source,
+        destination,
+        expected,
+    } = request;
+    if !rustmon::valid_id(&site) {
+        return Err(Code::BAD_REQUEST);
+    }
+    if expected.is_some() {
+        let invalid = |s: &String| !rustmon::valid_id(s) || s == "." || s == "..";
+        for path in [&source, &destination] {
+            if !(1..=8).contains(&path.len()) || path.iter().any(invalid) {
+                return Err(Code::BAD_REQUEST);
+            }
+        }
+        if destination.starts_with(&source) {
+            return Err(Code::CONFLICT);
+        }
+    } else if !source.is_empty() || !destination.is_empty() {
+        return Err(Code::BAD_REQUEST);
+    }
+    let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
+        &[&user.actor, &site, &source, &destination, &expected];
+    let sql = "SELECT edit_folder_tree($1,$2,$3,$4,$5)";
+    let row = a.db.query_one(sql, params).await.map_err(db_err)?;
+    let result: Option<Value> = row.get(0);
+    Ok(Json(result.ok_or(Code::CONFLICT)?))
+}
+
 #[tokio::main]
 async fn main() {
     let role = std::env::var("POLL_ROLE").unwrap_or("embedded".into());
@@ -865,6 +912,12 @@ async fn main() {
                 .await
                 .expect("folder drafts");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (43) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("tree migration") == 1 {
+            tx.batch_execute(include_str!("../folder-tree.sql"))
+                .await
+                .expect("folder tree");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -1000,6 +1053,7 @@ async fn main() {
         .route("/api/hosts", get(management::list).post(management::save))
         .route("/api/folder-preview", post(folder_preview))
         .route("/api/folder-drafts", post(folder_storage))
+        .route("/api/folder-tree", post(folder_tree))
         .route("/api/host-changes", post(management::apply_group))
         .route("/api/hosts/{id}/history", get(management::history))
         .route("/api/hosts/{id}/observations", post(host_history::record))

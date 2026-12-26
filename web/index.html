@@ -3829,6 +3829,10 @@
       openHostDialog(`<h2>Pratinjau folder · ${esc(site)}</h2>
         <p>${targets.length} host dipilih. Draf tersimpan per Admin dan pilihan host. Penyimpanan tidak mengaktifkan perubahan.</p>
         <button id="folderLoad" type="button">Buka draf tersimpan</button>
+        <details><summary>Pohon draf saya</summary>
+          <button type="button" id="treeRefresh">Muat pohon</button>
+          <div id="treePanel"></div>
+        </details>
         <span id="folderNotice" role="status"></span>
         <form id="folderForm">
           <label>Jalur folder <input id="folderPath" placeholder="Wilayah/Cabang" required maxlength="807"></label>
@@ -3843,6 +3847,52 @@
       let generation = 0;
       const save = $("folderSave"), load = $("folderLoad"), notice = $("folderNotice");
       let draftRevision = 0, checkedDraft = null;
+      const refreshTree = $("treeRefresh"), panel = $("treePanel");
+      refreshTree.onclick = async () => {
+        refreshTree.disabled = true;
+        panel.replaceChildren();
+        try {
+          const tree = await api("folder-tree",{site});
+          if (!form.isConnected) return;
+          if (!tree.length) {
+            panel.textContent = "Belum ada draf di site ini.";
+            return;
+          }
+          const branches = new Map();
+          for (const row of tree) {
+            for (let depth = 1; depth <= row.path.length; depth++) {
+              const key = row.path.slice(0,depth).join("/");
+              if (!branches.has(key)) branches.set(key,[]);
+              branches.get(key).push(row);
+            }
+          }
+          const options = [...branches.keys()].sort().map(key =>
+            '<option value="' + esc(key) + '">' + esc(key) + '</option>');
+          panel.innerHTML = '<label>Cabang <select id="treeFrom">' + options.join("") +
+            '</select></label><label>Jalur tujuan lengkap <input id="treeTo" placeholder="Wilayah/Baru"></label>' +
+            '<p id="treeImpact"></p><button type="button" id="treeMove">Pindahkan draf</button>';
+          const from = $("treeFrom"), to = $("treeTo"), move = $("treeMove");
+          function showImpact() {
+            const rows = branches.get(from.value);
+            const ids = [...new Set(rows.flatMap(row => row.ids))];
+            $("treeImpact").textContent = rows.length + " draf terdampak · ID host " + ids.join(", ");
+          }
+          from.onchange = showImpact;
+          showImpact();
+          move.onclick = async () => {
+            move.disabled = true;
+            refreshTree.disabled = true;
+            try {
+              const result = await api("folder-tree",{site,source:from.value.split("/"),
+                destination:to.value.trim().split("/"),expected:tree});
+              panel.textContent = result.changed + " draf dipindahkan. Buka kembali draf untuk menyunting.";
+            } catch (ex) {
+              panel.textContent = ex.message + " Periksa induk, tujuan dan revisi draf.";
+            } finally { refreshTree.disabled = false; }
+          };
+        } catch (ex) { panel.textContent = ex.message; }
+        finally { refreshTree.disabled = false; }
+      };
       const baselineButton = $("folderBaseline");
       let baseline = null;
       let currentPreview = null;

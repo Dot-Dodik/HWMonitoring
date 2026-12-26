@@ -463,3 +463,7 @@ Di Setup, pilih host satu site, buka Pratinjau folder, periksa hasil dan pilih J
 ### v13 · Draf folder per Admin
 
 Migrasi 42 menyimpan satu draf per aktor, site dan kumpulan ID host. Periksa hasil lalu Simpan draf. Pilih kembali host yang sama dan Buka draf tersimpan. Setelah perubahan revisi host, periksa ulang simulasi terhadap host terkini. Konflik penyimpanan menghasilkan 409. Buka kembali draf sebelum menyunting versi baru. Draf belum mengubah konfigurasi aktif. Uji UI mencakup pembukaan ulang dan dua penulis bersamaan. [CI pembanding ea17fb8](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51893080188).
+
+### v13 · Pemindahan cabang draf
+
+[CI 1aff69c](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51896074302) lulus untuk penyimpanan draf. Migrasi 43 menyusun pohon per Admin dan site dari jalur draf. Di Pratinjau folder pilih Pohon draf saya, muat pohon dan periksa ID host terdampak. Isi jalur tujuan lengkap. Induk harus ada dengan pewarisan konsisten. Tujuan yang telah dipakai, siklus, kedalaman lebih dari delapan dan snapshot lama ditolak. Setelah pindah buka kembali draf. Aktivasi konfigurasi host tetap menunggu v15.
