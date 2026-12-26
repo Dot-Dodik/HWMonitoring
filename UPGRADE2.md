@@ -15,8 +15,8 @@ Cabang aktif: [PR #36](https://github.com/Dot-Dodik/HWMonitoring/pull/36) · `ag
 | v15 parsial | Aktivasi dan pemulihan folder serta aturan layanan, revisi dan audit, ambang native/local check, prioritas, validasi dan simulasi. | Aturan individual tertentu masih langsung berlaku, skenario gabungan aktivasi/polling mTLS asli dan ruleset lebih luas terbuka. |
 | v16 parsial | Grafik pembanding dan zoom, interval status, SLA/Excel dengan maintenance serta jam layanan yang diwarisi. | Kalender historis per layanan, rentang kalender lebih luas dan visual operator. Kalender host mendukung beberapa shift dan pengecualian tanggal lokal. |
 | v17 parsial | Empat widget, urutan/lebar, riwayat lokal dan salinan server berversi, beberapa pembaca eksplisit dengan pencabutan. | Grup dinamis, kisi bebas dan sinkronisasi. Bukti ACL sesi OIDC pada checkpoint di bawah. |
-| v18 parsial | NOC, Cardbook, eskalasi, tujuh cakupan laporan, pilihan lintas halaman sampai 50 host atau 2–8 dengan grafik. | Matriks pembanding AddOn nyata, rentang kustom untuk cakupan selain laporan kejadian, cakupan preset dan visual Excel. |
-| v19 parsial | Uji singkat campuran 1.000/5.000/10.000 host sampai 200.000 layanan, semua sasaran p95 di CI; data dan sumber daya diukur. | Endurance 24 jam ditunda, pengukuran host fisik, rendering dan gangguan fisik belum dibuktikan. |
+| v18 parsial | NOC, Cardbook, eskalasi, enam cakupan XLSX, pilihan lintas halaman sampai 50 host atau 2–8 dengan grafik. | Pembandingan sumber AddOn tercatat. Statistik historis khusus, rentang kustom di cakupan lain, preset dan visual Excel masih terbuka. |
+| v19 parsial | Uji singkat campuran 1.000/5.000/10.000 host sampai 200.000 layanan, semua sasaran p95 di CI; data dan sumber daya diukur. Chrome lab lulus paginasi dan filter 10.000 host. | Endurance 24 jam ditunda, pengukuran render pada mesin fisik dan gangguan fisik belum dibuktikan. |
 | v20 parsial | Pemulihan PostgreSQL 32 tabel/11 sequence, konfigurasi, CA, volume TLS, HTTPS dan dashboard salinan lulus; rollback image baseline berbeda lulus di Compose. | Pemulihan seluruh VM Ubuntu/OMV, penerimaan operator dan keputusan rilis. |
 
 ### v16 · Pembanding jam layanan · 17 Desember 2026
@@ -636,4 +636,24 @@ Uji API memeriksa urutan seri, nilai sampel, isolasi host paused/site, metrik hi
 
 Pada CI PR, Compose mengisi 10.000 host dan 30.000 layanan sintetis di PostgreSQL. Chrome headless membuka aplikasi di loopback dengan token Viewer lab, menguji 12 perpindahan halaman dan 12 perubahan filter, termasuk pencarian host terakhir. Log Actions mencatat p95 dan maksimum dari akhir respons API hingga dua frame browser pada viewport 1.440 × 900. Batas p95 adalah 1.000 ms untuk setiap jenis interaksi. Cakupan ini mengukur sampel render browser dan tidak mencakup latensi sebelum akhir respons API, referensi Ultimate, perangkat fisik atau endurance 24 jam. Status penerimaan v19 tetap terbuka.
 
-[CI 50d359a](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52021607199/job/160847071619) mengisi seluruh fixture, lalu Chrome gagal membuka halaman loopback. Aturan resolver browser kini mengecualikan `127.0.0.1` dari blokir nama host dan mencatat kode galat navigasi bila tersedia. Hasil ukur menunggu CI koreksi.
+[CI 50d359a](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52021607199/job/160847071619) mengisi seluruh fixture, lalu Chrome gagal membuka halaman loopback. Aturan resolver browser kini mengecualikan `127.0.0.1` dari blokir nama host dan mencatat kode galat navigasi bila tersedia. [CI koreksi 01f0c47](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52022617955/job/160850237780) lulus. Dari 12 pengamatan per jenis, p95 sekaligus maksimum tercatat 33,2 ms untuk paginasi dan 28,5 ms untuk filter. Fixture memakai sampel pendek pada runner Ubuntu dan nilai ini tidak mencakup waktu permintaan atau respons API.
+
+
+### v18 · Perbandingan cakupan Excel · 27 Desember 2026
+
+Acuan baca saja [portal AddOn pada 80693af](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/80693af45dff45dcd2374df6d56f0301ddc1bc19/crates/cmk-exporter/src/portal.html). Cakupan kandidat dibaca dari `src/scoped_export.rs`. Baris di bawah memetakan kontrak yang terlihat pada sumber. Nama cakupan yang sama belum membuktikan hasil workbook sama.
+
+| Cakupan AddOn | HWMonitoring pada kandidat | Selisih yang terbuka |
+| --- | --- | --- |
+| `full` | Workbook gabungan untuk satu, beberapa atau pola host. Ketiga pilihan tetap memakai cakupan `full`. | Isi dan grafik perlu dibandingkan pada dataset yang sama. |
+| `live_services` | Status layanan aktif pada host enabled dengan penanda CURRENT, STALE atau VANISHED. | Query kandidat hanya mengosongkan nilai numerik untuk unit status. AddOn mendokumentasikan pengosongan nilai saat offline. Bandingkan sampel terakhir pada host offline. |
+| `host_sla` dan `service_sla` | Dua cakupan 24 jam. | Preset dan rentang lain belum tersedia di cakupan ini. |
+| `alerts` | Rolling 24 jam atau rentang tanggal UTC inklusif sampai 31 hari. | Preset menit dan jam serta rentang lebih panjang belum tersedia. |
+| `rrd_matrix` | Sampel PostgreSQL dibagi ke 288 interval lima menit selama 24 jam. | Samakan interval dan data contoh sebelum membandingkan hasil dengan RRD dan Excel. |
+| `rrd` | Belum ada cakupan khusus untuk Min, Avg, Peak, dan Last. | Cakupan ketujuh serta perbandingan visual Excel masih terbuka. |
+
+Portal AddOn menyediakan 14 preset tetap, dari 5 menit sampai 4 tahun, dengan default 30 hari. Kandidat memiliki **enam cakupan API** dan pilihan beberapa host atau pola host pada workbook gabungan. Bukti ini berasal dari inspeksi sumber, tanpa menjalankan AddOn, Excel atau Checkmk Ultimate.
+
+### v19 · Antrean agen saat koneksi ditolak · 27 Desember 2026
+
+Fixture Linux menahan port loopback tanpa menerima koneksi dan menjalankan agen native dua kali. Kedua laporan harus tersimpan tanpa sampel di PostgreSQL. Setelah relay lab mulai mendengar, satu laporan baru harus tampil sebagai nilai aktif dan dua laporan lama harus masuk sebagai histori dengan stempel waktu semula. Percobaan replay berikutnya tidak boleh mengubah jumlah sampel atau nilai aktif. Uji menilai penolakan TCP lokal dan penyimpanan dua laporan. Bukti penerimaan berasal dari job isolated-benchmark. Gangguan jaringan fisik, antrean pada 10.000 agen dan endurance 24 jam belum tercakup.
