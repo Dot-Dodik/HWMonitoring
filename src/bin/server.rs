@@ -733,9 +733,8 @@ async fn active_folders(
     if !rustmon::valid_id(&filter.site) || !valid_cursor {
         return Err(Code::BAD_REQUEST);
     }
-    let row = a
-        .db
-        .query_one(
+    let row =
+        a.db.query_one(
             include_str!("../folder-active.sql"),
             &[&filter.site, &filter.after],
         )
