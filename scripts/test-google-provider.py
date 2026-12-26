@@ -243,7 +243,8 @@ def test(port, provider, tls_context, admin):
     _, other = api("auth/google/finish", payload={"second_factor": other_codes[0]},
                    headers=oidc(subject=OTHER_SUBJECT))
     api("layouts?site=oidc-layout-lab", 401, token=admin)
-    _, owner = api("local-admin", payload={**primary, "second_factor": local_codes[3]})
+    # Keep codes 2 and 3 unspent for the subsequent restore acceptance.
+    _, owner = api("local-admin", payload={**primary, "second_factor": local_codes[4]})
     verify_layout_acl(api, owner["token"], google_session, other["token"])
     headers = oidc()
     api("auth/google/finish", 401, payload={"second_factor": google_codes[0]}, headers=headers)
