@@ -502,3 +502,12 @@ Atribut seperti `hw.local.Power Supply (1)=%/10/20` kini menerima nama layanan d
 CI 87feeb6 pada [run 51931683029](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51931683029) berhenti di pemeriksaan rustfmt. Terapkan format yang dilaporkan tanpa perubahan logika. Verifikasi uji integrasi menunggu SHA berikutnya.
 
 Job [isolated-benchmark 87feeb6](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51931690958/job/160561938863) lulus, termasuk aktivasi draf, polling nama lokal dengan pencocokan kapitalisasi dan kontinuitas registrasi. Uji DOM masih menunggu job test. Rustfmt tetap perlu diperbaiki sebelum melanjutkan.
+
+
+### v13/v15 · Pohon folder aktif per site · 26 Desember 2026
+
+[CI e672630](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51932572282) lulus, termasuk [uji DOM](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51932572282/job/160564709692) dan [uji integrasi](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51932572282/job/160564709904) untuk nama local check lengkap, pencocokan huruf besar-kecil, keputusan discovery dan kontinuitas registrasi. Keseluruhan enam workflow lulus.
+
+Setup → pilih host satu site → Pratinjau folder → Pohon folder aktif. Admin dapat menampilkan jalur aktif dari referensi aktivasi pada host, jumlah langsung dan subtotal per subtree, serta jumlah host tanpa folder aktif. Definisi folder yang berbeda pada jalur yang sama ditandai Bertentangan. Pengecualian lokal host tidak dihitung sebagai perbedaan definisi folder. Host paused dan archived tetap masuk hitungan. Endpoint GET /api/folder-active?site=lab&after=/wilayah membatasi 101 baris; UI menampilkan 100 baris dan memakai baris tambahan sebagai penanda halaman berikutnya. Setiap halaman adalah snapshot tersendiri. Uji mencakup draf tidak aktif, pemulihan, konflik, cursor dan isolasi site/role. Tidak ada perubahan schema.
+
+Pohon ini hanya membaca konfigurasi aktif. Pemindahan subtree tetap melalui pohon draf dan persetujuan aktivasi. Konflik antar definisi aktif ditampilkan untuk pemeriksaan; belum ada penolakan aktivasi global lintas kelompok atau perbaikan konflik otomatis.

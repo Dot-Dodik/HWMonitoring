@@ -706,6 +706,44 @@ async fn folder_tree(
     Ok(Json(result.ok_or(Code::CONFLICT)?))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActiveFolderFilter {
+    site: String,
+    #[serde(default)]
+    after: String,
+}
+
+async fn active_folders(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+    Query(filter): Query<ActiveFolderFilter>,
+) -> Result<Json<Value>> {
+    user.require(Role::Admin)?;
+    let valid_cursor = match filter.after.strip_prefix('/') {
+        Some(path) => {
+            let parts: Vec<_> = path.split('/').collect();
+            (1..=8).contains(&parts.len())
+                && parts
+                    .iter()
+                    .all(|name| rustmon::valid_id(name) && !matches!(*name, "." | ".."))
+        }
+        None => filter.after.is_empty(),
+    };
+    if !rustmon::valid_id(&filter.site) || !valid_cursor {
+        return Err(Code::BAD_REQUEST);
+    }
+    let row = a
+        .db
+        .query_one(
+            include_str!("../folder-active.sql"),
+            &[&filter.site, &filter.after],
+        )
+        .await
+        .map_err(db_err)?;
+    Ok(Json(row.get(0)))
+}
+
 #[tokio::main]
 async fn main() {
     let role = std::env::var("POLL_ROLE").unwrap_or("embedded".into());
@@ -1138,6 +1176,7 @@ async fn main() {
         .route("/api/folder-preview", post(folder_preview))
         .route("/api/folder-drafts", post(folder_storage))
         .route("/api/folder-tree", post(folder_tree))
+        .route("/api/folder-active", get(active_folders))
         .route("/api/host-changes", post(management::apply_group))
         .route("/api/hosts/{id}/history", get(management::history))
         .route("/api/hosts/{id}/observations", post(host_history::record))

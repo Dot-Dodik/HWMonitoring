@@ -3833,6 +3833,12 @@
           <button type="button" id="treeRefresh">Muat pohon</button>
           <div id="treePanel"></div>
         </details>
+        <details><summary>Pohon folder aktif</summary>
+          <p class="muted">Jalur dari aktivasi terakhir tiap host. Termasuk host yang dijeda atau diarsipkan. Definisi bertentangan perlu diperiksa sebelum aktivasi berikutnya.</p>
+          <div class="row"><button type="button" id="activeTreeRefresh">Muat dari awal</button>
+          <button type="button" id="activeTreeNext" disabled>Halaman berikutnya</button></div>
+          <div id="activeTreePanel" aria-live="polite"></div>
+        </details>
         <div id="folderHistory"></div>
         <span id="folderNotice" role="status"></span>
         <form id="folderForm">
@@ -3849,6 +3855,34 @@
       let generation = 0;
       const save = $("folderSave"), load = $("folderLoad"), notice = $("folderNotice");
       let draftRevision = 0, checkedDraft = null;
+      const activeRefresh = $("activeTreeRefresh"), activeNext = $("activeTreeNext");
+      const activePanel = $("activeTreePanel");
+      let activeCursor = "";
+      async function readActiveTree(after = "") {
+        activeRefresh.disabled = activeNext.disabled = true;
+        activePanel.textContent = "Memuat folder aktif…";
+        try {
+          const data = await api("folder-active?" + new URLSearchParams({site,after}));
+          if (!form.isConnected) return;
+          const rows = data.rows.slice(0,100);
+          activeCursor = data.rows.length > 100 ? rows[rows.length - 1].path : "";
+          activePanel.innerHTML = "<p>Tanpa folder aktif: " + Number(data.unassigned) +
+            " host · Snapshot tiap halaman</p>" + (rows.length ?
+            '<div class="scroll"><table><thead><tr><th>Jalur</th><th>Langsung</th><th>Subtree</th><th>Definisi</th></tr></thead><tbody>' +
+            rows.map(row => '<tr><td>' + esc(row.path) + '</td><td>' + Number(row.direct) +
+              '</td><td>' + Number(row.hosts) + '</td><td>' +
+              (row.conflicting ? 'Bertentangan' : 'Konsisten') + '</td></tr>').join("") +
+            '</tbody></table></div>' : "<p>Belum ada jalur folder pada halaman ini.</p>");
+        } catch (ex) {
+          activeCursor = "";
+          if (form.isConnected) activePanel.textContent = ex.message;
+        } finally {
+          activeRefresh.disabled = false;
+          activeNext.disabled = !activeCursor;
+        }
+      }
+      activeRefresh.onclick = () => readActiveTree();
+      activeNext.onclick = () => readActiveTree(activeCursor);
       const refreshTree = $("treeRefresh"), panel = $("treePanel");
       refreshTree.onclick = async () => {
         refreshTree.disabled = true;
@@ -3911,6 +3945,7 @@
             historyPanel.replaceChildren();
             load.hidden = true;
             notice.textContent = result.changed + " host diperbarui · aktivasi " + result.activation;
+            if (activePanel.textContent) await readActiveTree();
           }
           if (!$("hostView").hidden) await hosts();
         } catch (ex) {
