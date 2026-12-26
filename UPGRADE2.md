@@ -533,3 +533,10 @@ Migrasi 46 menambahkan daftar pembaca dengan indeks GIN dan menyalin pembaca tun
 CI 31deb7e pada [run 51936998105](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51936998105) berhenti pada format deklarasi migrasi dan query pembaruan layout. Terapkan format rustfmt tanpa perubahan perilaku.
 
 [Isolated benchmark 31deb7e](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51937001968/job/160578741429) lulus termasuk migrasi 46 dan pengujian lab. Uji DOM dan format seluruh kandidat menunggu perbaikan berikutnya.
+
+
+### v18 · Pemilihan host laporan lintas halaman · 26 Desember 2026
+
+[CI 075bde7](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51937814461/job/160581306841) lulus 6 workflow. Uji DOM membuktikan daftar beberapa pembaca tata letak, pencabutan selektif dan penolakan ACL invalid. Migrasi 46 dan regresi mTLS/OIDC lulus.
+
+Laporan → Excel → Workbook gabungan banyak host. Pemilih mengambil halaman host khusus site melalui API reports, hingga 100 host per halaman. Pilih hingga 50 total, atau 2–8 dengan grafik. Pilihan tetap tersimpan ketika berpindah halaman di dialog; daftar nama yang dipilih mengikuti urutan pemilihan. Perubahan site, perubahan cakupan atau Hapus semua pilihan mereset daftar dan metrik. Uji fleet sintetis 1.000 host mencakup memilih dua host dari halaman berbeda, kembali dan memastikan centang, mencari metrik bersama, ekspor XLSX serta reset. Batas 500 layanan dan 10.000 kejadian tetap berlaku. Belum ada hostRegex dan pemeriksaan kesetaraan AddOn menggunakan data referensi nyata.

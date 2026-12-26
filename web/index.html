@@ -3205,8 +3205,12 @@
               <option value="rrd_matrix">Matriks dan grafik · 24 jam</option>
               <option value="alerts">Riwayat kejadian · 24 jam</option>
             </select></label>
-            <fieldset id="groupBox" hidden><legend>Host di halaman ini</legend>
+            <fieldset id="groupBox" hidden><legend>Host di site terpilih</legend>
+              <div class="row"><button type="button" id="groupPrev" disabled>Sebelumnya</button>
+                <small id="groupPage">Halaman 1</small><button type="button" id="groupNext" disabled>Berikutnya</button>
+                <button type="button" id="groupClear">Hapus semua pilihan</button></div>
               <div class="scroll" style="max-height:180px" id="groupChoices"></div>
+              <details><summary id="groupCount">0 host dipilih</summary><p id="groupNames"></p></details>
               <button type="button" id="findMetrics" disabled>Cari layanan bersama</button>
               <label>Layanan bersama untuk grafik (opsional)<input id="groupMetric" list="commonMetrics" maxlength="256" placeholder="Pilih atau ketik nama persis"></label>
               <datalist id="commonMetrics"></datalist><small id="metricStatus" role="status"></small>
@@ -3233,7 +3237,57 @@
         const choices = $("matrixChoices"), box = $("matrixBox");
         let version = 0;
         const find = $("findMetrics"), common = $("commonMetrics"), status = $("metricStatus");
-        const selectedHosts = () => Array.from(groupChoices.querySelectorAll("input:checked"),i=>i.value);
+        const groupSelected = new Set();
+        const groupPrev = $("groupPrev"), groupNext = $("groupNext");
+        let groupPage = 0, groupSeq = 0, groupSite = null;
+        function selectedHosts() {
+          const inputs = Array.from(groupChoices.querySelectorAll("input"));
+          for (const input of inputs) if (!input.checked) groupSelected.delete(input.value);
+          for (const input of inputs) if (input.checked && !groupSelected.has(input.value)) {
+            if (groupSelected.size < 50) groupSelected.add(input.value);
+            else input.checked = false;
+          }
+          $("groupCount").textContent = groupSelected.size + " host dipilih (maks. 50)";
+          $("groupNames").textContent = [...groupSelected].join(", ");
+          return [...groupSelected];
+        }
+        async function loadGroup(pageNumber) {
+          const request = ++groupSeq, chosenSite = picker.value;
+          groupPrev.disabled = groupNext.disabled = true;
+          groupChoices.textContent = chosenSite ? "Memuat host…" : "Pilih site.";
+          if (!chosenSite) return;
+          try {
+            const response = await api("reports?" + new URLSearchParams({site:chosenSite,page:pageNumber}));
+            if (request !== groupSeq || !groupChoices.isConnected) return;
+            groupPage = pageNumber;
+            $("groupPage").textContent = "Halaman " + (pageNumber + 1);
+            const rows = response.rows.filter(row=>row.site===chosenSite);
+            groupChoices.replaceChildren();
+            for (const row of rows) {
+              const input = document.createElement("input"), label = document.createElement("label");
+              input.type = "checkbox";
+              input.value = row.host;
+              input.checked = groupSelected.has(row.host);
+              label.append(input," " + row.host);
+              groupChoices.append(label);
+            }
+            if (!rows.length) groupChoices.textContent = "Tidak ada host pada halaman ini.";
+            groupPrev.disabled = pageNumber === 0;
+            groupNext.disabled = (pageNumber + 1) * 100 >= response.total;
+            selectedHosts();
+          } catch(err) {
+            if (request !== groupSeq || !groupChoices.isConnected) return;
+            groupChoices.textContent = err.message;
+            groupPrev.disabled = groupPage === 0;
+          }
+        }
+        groupPrev.onclick = () => { selectedHosts(); return loadGroup(groupPage - 1); };
+        groupNext.onclick = () => { selectedHosts(); return loadGroup(groupPage + 1); };
+        $("groupClear").onclick = () => {
+          groupSelected.clear();
+          groupChoices.querySelectorAll("input").forEach(input=>input.checked=false);
+          resetMetrics();
+        };
         let lookup = 0;
         function resetMetrics() {
           lookup++;
@@ -3267,17 +3321,12 @@
           const full = scope.value === "full";
           groupBox.hidden = scope.value !== "group";
           target.closest("label").hidden = !groupBox.hidden;
-          groupChoices.replaceChildren();
-          resetMetrics();
-          if (!groupBox.hidden) {
-            for (const row of data.rows.filter(r=>r.site===picker.value)) {
-              const input = document.createElement("input"), label = document.createElement("label");
-              input.type = "checkbox";
-              input.value = row.host;
-              label.append(input," " + row.host);
-              groupChoices.append(label);
-            }
-            if (!groupChoices.childElementCount) groupChoices.textContent = "Pilih site dengan host di halaman ini.";
+          if (groupBox.hidden) {
+            groupSeq++;
+            groupSite = null;
+            groupSelected.clear();
+            groupChoices.replaceChildren();
+            resetMetrics();
           }
           box.hidden = !full && scope.value !== "rrd_matrix";
           $("bookHostLabel").textContent = box.hidden ? "Host (opsional)" : "Host (wajib)";
@@ -3285,6 +3334,15 @@
           $("matrixLegend").textContent = (full ? "Grafik opsional · " : "") + "Pilih 2–8 layanan dengan satuan sama";
           target.required = !box.hidden;
           choices.replaceChildren();
+          if (!groupBox.hidden && groupSite !== picker.value) {
+            groupSite = picker.value;
+            groupPage = 0;
+            $("groupPage").textContent = "Halaman 1";
+            groupSelected.clear();
+            groupChoices.replaceChildren();
+            resetMetrics();
+            await loadGroup(0);
+          }
           if (box.hidden) return;
           const row = data.rows.find(r=>r.site===picker.value && r.host===target.value.trim());
           if (!row) { choices.textContent = "Pilih host dari halaman ini."; return; }
@@ -3309,14 +3367,15 @@
         target.onchange = listMetrics;
         picker.onchange = () => {
           target.value = "";
-          listMetrics();
+          groupSite = null;
           $("bookChoices").replaceChildren(...data.rows.filter(r=>r.site===picker.value)
             .map(r=>new Option(r.host,r.host)));
+          return listMetrics();
         };
         scope.onchange = () => {
           $("hostError").textContent = "";
           $("bookHint").textContent = scope.value === "group" ?
-            "Pilih 2–50 host dari satu site. Untuk grafik pilih 2–8 host dengan layanan numerik aktif bernama dan bersatuan sama. Maksimal 500 layanan dan 10.000 kejadian." :
+            "Pilih 2–50 host dari satu site, termasuk lintas halaman. Untuk grafik pilih 2–8 host dengan layanan numerik aktif bernama dan bersatuan sama. Maksimal 500 layanan dan 10.000 kejadian." :
             scope.value === "full" ?
             "Ringkasan, status, SLA host dan layanan, serta kejadian. Maksimal 500 layanan dan 10.000 kejadian. Biarkan pilihan grafik kosong untuk lima lembar." :
             scope.value === "rrd_matrix" ?
@@ -3337,7 +3396,7 @@
           const kind = scope.value;
           const query = new URLSearchParams({site:picker.value,scope:kind==="group"?"full":kind});
           if (kind === "group") {
-            const names = Array.from(groupChoices.querySelectorAll("input:checked"),i=>i.value);
+            const names = selectedHosts();
             const metric = $("groupMetric").value.trim();
             if (names.length < 2 || names.length > (metric ? 8 : 50)) {
               $("hostError").textContent = metric ? "Pilih 2–8 host untuk grafik." : "Pilih 2–50 host.";

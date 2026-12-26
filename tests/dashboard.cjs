@@ -1418,6 +1418,41 @@ async function fleetWalk(url, w, $, wait) {
   assert.ok($("matrixRows").textContent.includes("fleet-0999"));
   console.log("PASS DOM 1000 hosts / 20 pages, CRIT to graph and back, max_page_wait_ms=" +
     Math.max(...elapsed).toFixed(1));
+  await w.reports(0,site);
+  $("bookScope").value = "group";
+  await $("bookScope").onchange();
+  const pick = name => Array.from($("groupChoices").querySelectorAll("input")).find(i=>i.value===name);
+  assert.ok(pick("fleet-0000"));
+  pick("fleet-0000").click();
+  assert.match($("groupCount").textContent,/1 host dipilih/);
+  assert.equal($("groupNext").disabled,false);
+  await $("groupNext").onclick();
+  assert.equal($("groupPage").textContent,"Halaman 2");
+  assert.ok(pick("fleet-0100"));
+  pick("fleet-0100").click();
+  assert.match($("groupCount").textContent,/2 host dipilih/);
+  assert.match($("groupNames").textContent,/fleet-0000, fleet-0100/);
+  await $("groupPrev").onclick();
+  assert.equal(pick("fleet-0000").checked,true);
+  assert.match($("groupCount").textContent,/2 host dipilih/);
+  await $("findMetrics").onclick();
+  assert.ok(Array.from($("commonMetrics").options).some(o=>o.value==="CPU"));
+  $("groupMetric").value = "CPU";
+  const click = w.HTMLAnchorElement.prototype.click;
+  let filename = "";
+  try {
+    w.HTMLAnchorElement.prototype.click = function() {filename=this.download;};
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(filename,"hwmonitoring-group.xlsx");
+  } finally {w.HTMLAnchorElement.prototype.click=click;}
+  $("groupClear").click();
+  assert.match($("groupCount").textContent,/0 host dipilih/);
+  assert.equal($("groupChoices").querySelectorAll("input:checked").length,0);
+  assert.equal($("findMetrics").disabled,true);
+  await $("bookSite").onchange();
+  assert.match($("groupCount").textContent,/0 host dipilih/);
+  $("modal").close();
+  console.log("PASS 1000-host report picker cross-page selection, common metric, XLSX and reset");
 }
 
 function browserLayouts() {
