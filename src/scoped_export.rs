@@ -335,7 +335,8 @@ async fn snapshot(
     site: &str,
     target: ReportTarget<'_>,
     names: &[String],
-) -> Result<(Snapshot, String)> {
+    metric: Option<&str>,
+) -> Result<(Snapshot, String, Vec<String>)> {
     let mut db = report_connection().await?;
     let tx = db
         .build_transaction()
@@ -350,6 +351,8 @@ async fn snapshot(
     let host = match target {
         ReportTarget::Exact(host) => host.to_owned(),
         ReportTarget::Pattern(pattern) => {
+            let limit = if metric.is_some() { 8 } else { 50 };
+            let scan = (limit + 1) as i64;
             // Validate even on an empty site. Match within the same snapshot
             // as the workbook so concurrent host changes cannot widen it.
             tx.query_one("SELECT '' COLLATE \"C\" ~ $1", &[&pattern])
@@ -359,27 +362,30 @@ async fn snapshot(
                 .query(
                     "SELECT host FROM monitored_hosts
                      WHERE site=$1 AND status='enabled' AND host COLLATE \"C\" ~ $2
-                     ORDER BY host COLLATE \"C\" LIMIT 51",
-                    &[&site, &pattern],
+                     ORDER BY host COLLATE \"C\" LIMIT $3",
+                    &[&site, &pattern, &scan],
                 )
                 .await
                 .map_err(pattern_error)?;
             if rows.is_empty() {
                 return Err(Code::NOT_FOUND);
             }
-            if rows.len() > 50 {
+            if rows.len() > limit {
                 return Err(Code::PAYLOAD_TOO_LARGE);
             }
             let selected: Vec<&str> = rows.iter().map(|row| row.get(0)).collect();
             selected.join(",")
         }
     };
+    let selected: Vec<_> = host.split(',').collect();
+    if metric.is_some() && selected.len() < 2 {
+        return Err(Code::BAD_REQUEST);
+    }
     let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&site, &host];
     let hosts = tx
         .query(host_history::SUMMARY, args)
         .await
         .map_err(db_err)?;
-    let selected: Vec<_> = host.split(',').collect();
     if hosts.len() != selected.len() {
         return Err(Code::NOT_FOUND);
     }
@@ -396,6 +402,17 @@ async fn snapshot(
     if live.len() > 10000 || alerts.len() > 10000 {
         return Err(Code::PAYLOAD_TOO_LARGE);
     }
+    let (names, labels) = if let Some(name) = metric {
+        (
+            vec![name.to_owned(); selected.len()],
+            selected
+                .iter()
+                .map(|target| format!("{target} / {name}"))
+                .collect(),
+        )
+    } else {
+        (names.to_vec(), names.to_vec())
+    };
     let points = if names.is_empty() {
         Vec::new()
     } else {
@@ -419,6 +436,7 @@ async fn snapshot(
             points,
         },
         host,
+        labels,
     ))
 }
 
@@ -548,14 +566,18 @@ pub async fn download(
     if host_regex.as_deref().is_some_and(|pattern| {
         !group_allowed
             || hosts.is_some()
-            || metric.is_some()
             || pattern.trim().is_empty()
             || pattern.len() > 96
             || pattern.chars().any(char::is_control)
     }) {
         return Err(Code::BAD_REQUEST);
     }
-    if metric.is_some() && hosts.is_none() {
+    if metric.as_deref().is_some_and(|name| {
+        (hosts.is_none() && host_regex.is_none())
+            || name.is_empty()
+            || name.len() > 256
+            || name.chars().any(char::is_control)
+    }) {
         return Err(Code::BAD_REQUEST);
     }
     if services.is_some() && !matches!(scope, Scope::RrdMatrix | Scope::Full) {
@@ -569,22 +591,11 @@ pub async fn download(
         .map_err(|_| Code::TOO_MANY_REQUESTS)?;
     let (data, live) = match scope {
         Scope::Full => {
-            let (target, names, labels) = if let Some(pattern) = host_regex.as_deref() {
-                (ReportTarget::Pattern(pattern), Vec::new(), Vec::new())
+            let (target, names) = if let Some(pattern) = host_regex.as_deref() {
+                (ReportTarget::Pattern(pattern), Vec::new())
             } else if let Some(group) = hosts.as_deref() {
-                let targets = host_set(group, metric.is_some())?;
-                let mut names = Vec::new();
-                let mut labels = Vec::new();
-                if let Some(name) = metric {
-                    if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
-                        return Err(Code::BAD_REQUEST);
-                    }
-                    for target in targets {
-                        labels.push(format!("{target} / {name}"));
-                        names.push(name.clone());
-                    }
-                }
-                (ReportTarget::Exact(group), names, labels)
+                host_set(group, metric.is_some())?;
+                (ReportTarget::Exact(group), Vec::new())
             } else {
                 let host = host.as_deref().ok_or(Code::BAD_REQUEST)?;
                 let names = services
@@ -592,9 +603,9 @@ pub async fn download(
                     .map(selected_names)
                     .transpose()?
                     .unwrap_or_default();
-                (ReportTarget::Exact(host), names.clone(), names)
+                (ReportTarget::Exact(host), names)
             };
-            let (data, host) = snapshot(&site, target, &names).await?;
+            let (data, host, labels) = snapshot(&site, target, &names, metric.as_deref()).await?;
             let bytes = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 combined(data, site, host, labels, host_regex)

@@ -1001,7 +1001,20 @@ def comparison_workbooks(port, admin, sql):
     fetch("full", host=None, host_regex=" ", code=400)
     fetch("full", host_regex=pattern, code=400)
     fetch("full", host=None, hosts=group, host_regex=pattern, code=400)
-    fetch("full", host=None, host_regex=pattern, metric="Loss A", code=400)
+    with fetch("full", host=None, host_regex=pattern, metric="Loss A") as book:
+        assert int(sheet_rows(1)[6].findtext(".//{*}v")) == 2
+        assert [n.text for n in sheet_rows(6)[0].findall(".//{*}t")][1:] == [
+            "peer / Loss A", "probe / Loss A"]
+        assert len(sheet_rows(6)) == 289 and "xl/charts/chart1.xml" in book.namelist()
+        numbers = [(c.attrib["r"][0], float(c.findtext("{*}v"))) for row in sheet_rows(6)
+                   for c in row.findall(".//{*}c") if c.find("{*}v") is not None]
+        assert numbers == [("C", 15), ("C", 40), ("B", 73)], numbers
+    fetch("full", host=None, host_regex="^probe$", metric="Loss A", code=400)
+    fetch("full", host=None, host_regex=pattern, metric="Loss B", code=404)
+    fetch("full", host=None, host_regex=pattern, metric="Delay", code=400)
+    fetch("full", host=None, host_regex=pattern, metric="", code=400)
+    fetch("full", host=None, host_regex="^router-", site="regex-lab", metric="Loss A", code=413)
+    print("PASS regex workbook chart order, same snapshot, missing metric, unit mismatch and host limits")
     fetch("full", names, host=None, host_regex=pattern, code=400)
     fetch("alerts", host=None, host_regex=pattern, code=400)
     fetch("full", host=None, host_regex="^router-", site="regex-lab", code=413)

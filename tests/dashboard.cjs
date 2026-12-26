@@ -839,8 +839,17 @@ async function test() {
     assert.equal(regexQuery.get("host_regex"),fixturePattern);
     assert.equal(regexQuery.get("scope"),"full");
     assert.equal(regexQuery.has("host"),false);
+    assert.equal(regexQuery.has("metric"),false);
+    $("bookRegexMetric").value = "CPU";
+    filename = "";
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(regexQuery.get("metric"),"CPU");
+    assert.match($("hostError").textContent,/jumlah host/);
+    assert.equal(filename,"");
+    $("bookRegex").oninput();
+    assert.equal($("bookRegexMetric").value,"");
   } finally { w.fetch = regexFetch; }
-  console.log("PASS regex workbook selector and single site request");
+  console.log("PASS regex workbook selector, optional metric and single-host chart rejection");
   $("bookScope").value = "alerts";
   await $("bookScope").onchange();
   assert.equal($("groupBox").hidden,true);
