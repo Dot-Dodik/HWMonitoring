@@ -635,3 +635,5 @@ Uji API memeriksa urutan seri, nilai sampel, isolasi host paused/site, metrik hi
 ### v19 · Render All Hosts di Chrome · 27 Desember 2026
 
 Pada CI PR, Compose mengisi 10.000 host dan 30.000 layanan sintetis di PostgreSQL. Chrome headless membuka aplikasi di loopback dengan token Viewer lab, menguji 12 perpindahan halaman dan 12 perubahan filter, termasuk pencarian host terakhir. Log Actions mencatat p95 dan maksimum dari akhir respons API hingga dua frame browser pada viewport 1.440 × 900. Batas p95 adalah 1.000 ms untuk setiap jenis interaksi. Cakupan ini mengukur sampel render browser dan tidak mencakup latensi sebelum akhir respons API, referensi Ultimate, perangkat fisik atau endurance 24 jam. Status penerimaan v19 tetap terbuka.
+
+[CI 50d359a](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52021607199/job/160847071619) mengisi seluruh fixture, lalu Chrome gagal membuka halaman loopback. Aturan resolver browser kini mengecualikan `127.0.0.1` dari blokir nama host dan mencatat kode galat navigasi bila tersedia. Hasil ukur menunggu CI koreksi.

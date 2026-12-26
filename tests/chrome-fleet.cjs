@@ -117,7 +117,8 @@ async function main() {
   const chrome = spawn("google-chrome", [
     "--headless", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run",
     "--disable-background-networking", "--disable-component-update", "--disable-sync",
-    "--disable-default-apps", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND",
+    "--disable-default-apps", "--no-proxy-server",
+    "--host-resolver-rules=EXCLUDE 127.0.0.1, MAP * ~NOTFOUND",
     "--remote-debugging-pipe", "--user-data-dir=" + dir, "--window-size=1440,900",
   ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
   try {
@@ -126,7 +127,12 @@ async function main() {
     const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
     await send("Page.enable", {}, sessionId);
     await send("Page.bringToFront", {}, sessionId);
-    await send("Page.navigate", { url: origin }, sessionId);
+    const navigation = await send("Page.navigate", { url: origin }, sessionId);
+    if (navigation.errorText) {
+      const code = /^net::ERR_[A-Z0-9_]+$/.test(navigation.errorText) ?
+        " (" + navigation.errorText + ")" : "";
+      throw Error("Chrome could not navigate to Compose loopback" + code);
+    }
     for (let i = 0; ; i++) {
       const ready = await send("Runtime.evaluate", {
         expression: "location.origin === 'http://127.0.0.1:8080' && document.readyState === 'complete'",
