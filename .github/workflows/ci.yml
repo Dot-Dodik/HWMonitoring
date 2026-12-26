@@ -42,9 +42,7 @@ jobs:
           sh scripts/omv-lab.sh init 127.0.0.1
           sh scripts/omv-lab.sh start
           sh scripts/omv-lab.sh check
-          sh scripts/omv-lab.sh stop
-          docker compose -f compose.omv-lab.yaml up -d --no-build --wait --wait-timeout 180
-          sh scripts/omv-lab.sh check
+          sh tests/omv-recovery.sh
           docker compose -f compose.omv-lab.yaml down -v
           rm .env
 
