@@ -355,7 +355,17 @@ def candidate_recovery(folder, env, sql, restart_cluster):
 
 
 def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None, restore_candidate=False,
-        local_agent_port=None, relay_ports=None):
+        local_agent_port=None, relay_ports=None, replica_exercise=None):
+    if replica_exercise is not None:
+        if exercise is not None:
+            raise ValueError("choose one exercise")
+
+        def exercise(first_port, _first_agent, first_admin, sql, _first_server):
+            def with_replica(second_port, _second_agent, second_admin, sql, _second_server):
+                return replica_exercise((first_port, first_admin), (second_port, second_admin), sql)
+
+            return launch(env, sql, with_replica)
+
     env = dict(PATH=os.environ["PATH"], LC_ALL="C", PGUSER="postgres", PGHOST=LOCAL,
                PGDATABASE="postgres", PGPORT=str(free_port()), PGPASSWORD=secrets.token_hex(24))
     password = folder / "pw"

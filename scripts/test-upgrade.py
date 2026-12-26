@@ -1434,10 +1434,99 @@ def custom_agent_lab():
             worker.join()
 
 
+def folder_replica_race(first, second, sql):
+    """Both replicas must enter the activation before the gate releases either."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    site = "folder-replica-lab"
+
+    def request(endpoint, path, body=None):
+        port, admin = endpoint
+        with closing(HTTPConnection(LOCAL, port, timeout=18)) as conn:
+            conn.request("GET" if body is None else "POST", "/api/" + path,
+                         None if body is None else json.dumps(body),
+                         {"Authorization": "Bearer " + admin, "Content-Type": "application/json"})
+            res = conn.getresponse()
+            data = res.read()
+            return res.status, json.loads(data) if res.status == 200 else None
+
+    def stage(endpoint, host, zone):
+        code, row = request(endpoint, "hosts",
+                            dict(site=site, host=host, alias="", mode="push", status="paused"))
+        assert code == 200, code
+        targets = [dict(id=row["id"], revision=row["revision"])]
+        draft = dict(site=site, targets=targets,
+                     folders=[dict(name="shared", tags=dict(zone=zone), attributes={})],
+                     overrides=dict(name="", tags={}, attributes={}))
+        payload = dict(site=site, targets=targets, save=draft, revision=0)
+        code, saved = request(endpoint, "folder-drafts", payload)
+        assert code == 200, code
+        return dict(payload, revision=saved["revision"], activate=True)
+
+    staged = [stage(first, "alpha", "east"), stage(second, "beta", "west")]
+    # Holding the drafts table stalls the first activation after its site lock.
+    # Release the gate only when PostgreSQL sees the other replica queued on
+    # that same site lock. A missing lock or non-overlapping race fails the test.
+    gate = """BEGIN;
+        LOCK TABLE folder_drafts IN EXCLUSIVE MODE;
+        DO $gate$
+        DECLARE deadline timestamptz := clock_timestamp() + interval '10 seconds';
+        BEGIN
+            LOOP
+                EXIT WHEN EXISTS (
+                    SELECT FROM pg_locks WHERE locktype='relation' AND NOT granted
+                    AND relation='folder_drafts'::regclass
+                ) AND EXISTS (
+                    SELECT FROM pg_locks WHERE locktype='advisory' AND NOT granted
+                    AND classid=78462047::oid
+                );
+                IF clock_timestamp() >= deadline THEN
+                    RAISE EXCEPTION 'folder activation did not overlap across replicas';
+                END IF;
+                PERFORM pg_sleep(0.03);
+            END LOOP;
+        END $gate$;
+        COMMIT;"""
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        hold = pool.submit(sql, gate)
+        deadline = time.monotonic() + 5
+        while sql("""SELECT EXISTS (
+            SELECT FROM pg_locks WHERE locktype='relation' AND granted
+            AND relation='folder_drafts'::regclass AND mode='ExclusiveLock')""") != "t":
+            if hold.done():
+                hold.result()
+                raise AssertionError("folder activation gate exited early")
+            assert time.monotonic() < deadline, "folder activation gate did not acquire the lock"
+            time.sleep(0.03)
+        replies = [pool.submit(request, endpoint, "folder-drafts", body)
+                   for endpoint, body in zip((first, second), staged)]
+        hold.result(timeout=15)
+        outcomes = [reply.result(timeout=18) for reply in replies]
+    assert sorted(code for code, _ in outcomes) == [200, 409], outcomes
+    winner = next(index for index, (code, _) in enumerate(outcomes) if code == 200)
+    loser = 1 - winner
+    endpoints = (first, second)
+    code, unchanged = request(endpoints[loser], "folder-drafts",
+                              dict(site=site, targets=staged[loser]["targets"]))
+    assert code == 200 and unchanged["history"] == [], (code, unchanged)
+    assert unchanged["revision"] == staged[loser]["revision"], unchanged
+    assert sql("SELECT count(*) FROM folder_activations WHERE site='folder-replica-lab'") == "1"
+    for endpoint in endpoints:
+        code, tree = request(endpoint, "folder-active?site=" + site)
+        assert code == 200 and tree == {
+            "rows": [dict(path="/shared", hosts=1, direct=1, conflicting=False)],
+            "unassigned": 1,
+        }, (code, tree)
+    print("PASS overlapping folder activations on two Rust replicas, one commit and one conflict")
+
+
 if __name__ == "__main__":
     from delivery_lab import delivery_lab
     delivery_lab()
     custom_agent_lab()
+    with tempfile.TemporaryDirectory() as folder:
+        run(Path(folder), replica_exercise=folder_replica_race)
     for name, commit, revision in BASELINES:
         with tempfile.TemporaryDirectory() as directory:
             run(Path(directory),
