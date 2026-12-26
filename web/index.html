@@ -3840,6 +3840,7 @@
           <div id="folderLayers"></div>
           <button class="green" id="folderCheck">Periksa hasil</button>
           <button type="button" id="folderSave" disabled>Simpan draf</button>
+          <button type="button" id="folderActivate" hidden>Aktifkan draf tersimpan</button>
           <button type="button" id="folderBaseline" disabled>Jadikan hasil sebagai acuan</button>
         </form><div id="folderResult" aria-live="polite"></div>`);
       const form = $("folderForm"), fields = $("folderLayers"), output = $("folderResult");
@@ -3892,6 +3893,30 @@
           };
         } catch (ex) { panel.textContent = ex.message; }
         finally { refreshTree.disabled = false; }
+      };
+      const activate = $("folderActivate");
+      activate.onclick = async () => {
+        if (!checkedDraft || activate.hidden || activate.disabled) return;
+        const names = currentPreview.hosts.map(h => h.host).join(", ");
+        if (!confirm("Aktifkan " + currentPreview.path + " untuk " + site + " · " + names + "?")) return;
+        activate.disabled = true;
+        save.disabled = true;
+        load.disabled = true;
+        try {
+          const result = await api("folder-drafts", {site,targets,save:checkedDraft,
+            revision:draftRevision,activate:true});
+          if (form.isConnected) {
+            form.hidden = true;
+            load.hidden = true;
+            notice.textContent = result.changed + " host diperbarui · aktivasi " + result.activation;
+          }
+          if (!$("hostView").hidden) await hosts();
+        } catch (ex) {
+          error.textContent = ex.message;
+          load.disabled = false;
+          save.disabled = !checkedDraft;
+          activate.disabled = false;
+        }
       };
       const baselineButton = $("folderBaseline");
       let baseline = null;
@@ -3949,6 +3974,7 @@
       }
       load.onclick = async () => {
         const ticket = ++generation;
+        activate.hidden = true;
         load.disabled = true;
         save.disabled = true;
         error.textContent = "";
@@ -3980,12 +4006,14 @@
       save.onclick = async () => {
         if (!checkedDraft || save.disabled) return;
         const ticket = generation;
+        activate.hidden = true;
         save.disabled = true;
         load.disabled = true;
         error.textContent = "";
         try {
           const result = await api("folder-drafts", {site,targets,save:checkedDraft,revision:draftRevision});
           draftRevision = result.revision;
+          activate.hidden = ticket !== generation;
           notice.textContent = "Draf r" + draftRevision + " tersimpan." +
             (ticket === generation ? "" : " Periksa perubahan terbaru.");
         } catch (ex) { error.textContent = ex.message; }
@@ -4009,6 +4037,7 @@
         generation++;
         currentPreview = null;
         checkedDraft = null;
+        activate.hidden = true;
         save.disabled = true;
         baselineButton.disabled = true;
         output.replaceChildren();
@@ -4022,6 +4051,7 @@
         output.replaceChildren();
         currentPreview = null;
         checkedDraft = null;
+        activate.hidden = true;
         save.disabled = true;
         baselineButton.disabled = true;
         renderPath();

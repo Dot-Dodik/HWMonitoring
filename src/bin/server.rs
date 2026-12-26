@@ -536,6 +536,8 @@ struct FolderStorage {
     site: String,
     targets: Vec<DraftTarget>,
     save: Option<FolderDraft>,
+    #[serde(default)]
+    activate: bool,
     revision: Option<i64>,
 }
 
@@ -563,7 +565,7 @@ async fn folder_storage(
     let revision = request.revision;
     let body = match request.save {
         Some(draft) => {
-            resolve_folder(&draft)?;
+            let resolved = resolve_folder(&draft)?;
             if draft.site != site
                 || revision.is_none_or(|v| v < 0)
                 || draft.targets.len() != targets.len()
@@ -575,12 +577,21 @@ async fn folder_storage(
                     return Err(Code::CONFLICT);
                 }
             }
-            Some(serde_json::to_value(draft).map_err(|_| Code::BAD_REQUEST)?)
+            let value = serde_json::to_value(draft).map_err(|_| Code::BAD_REQUEST)?;
+            if request.activate {
+                Some(serde_json::json!({"draft":value,"resolved":resolved}))
+            } else {
+                Some(value)
+            }
         }
-        None if revision.is_none() => None,
+        None if revision.is_none() && !request.activate => None,
         None => return Err(Code::BAD_REQUEST),
     };
-    let sql = include_str!("../folder-storage.sql");
+    let sql = if request.activate {
+        include_str!("../folder-activate.sql")
+    } else {
+        include_str!("../folder-storage.sql")
+    };
     let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
         &[&user.actor, &site, &ids, &versions, &body, &revision];
     let row = a.db.query_opt(sql, params).await.map_err(db_err)?;
@@ -917,6 +928,12 @@ async fn main() {
             tx.batch_execute(include_str!("../folder-tree.sql"))
                 .await
                 .expect("folder tree");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (44) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("folder history") == 1 {
+            tx.batch_execute(include_str!("../folder-history.sql"))
+                .await
+                .expect("folder activation history");
         }
         tx.commit().await.expect("commit migration");
     }

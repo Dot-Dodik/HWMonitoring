@@ -467,3 +467,7 @@ Migrasi 42 menyimpan satu draf per aktor, site dan kumpulan ID host. Periksa has
 ### v13 · Pemindahan cabang draf
 
 [CI 1aff69c](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51896074302) lulus untuk penyimpanan draf. Migrasi 43 menyusun pohon per Admin dan site dari jalur draf. Di Pratinjau folder pilih Pohon draf saya, muat pohon dan periksa ID host terdampak. Isi jalur tujuan lengkap. Induk harus ada dengan pewarisan konsisten. Tujuan yang telah dipakai, siklus, kedalaman lebih dari delapan dan snapshot lama ditolak. Setelah pindah buka kembali draf. Aktivasi konfigurasi host tetap menunggu v15.
+
+### v15 · Aktivasi metadata folder
+
+[CI b70ff7c](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51899873581) lulus termasuk konflik dua editor dan penolakan siklus pohon draf. Migrasi 44 menambahkan riwayat aktivasi dan referensi pada host. Admin memeriksa simulasi, menyimpan draf, memilih Aktifkan draf tersimpan lalu mengonfirmasi daftar host. Transaksi memeriksa isi dan revisi draf serta semua revisi host, mencatat aktor, waktu, jalur, nilai efektif dan asalnya, lalu memperbarui referensi dan revisi host. Penerapan ambang dari folder serta pemulihan versi lewat UI tetap terbuka.

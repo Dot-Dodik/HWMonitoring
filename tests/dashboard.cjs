@@ -1199,6 +1199,23 @@ async function test() {
     const group = await fetch(url + "/api/host-changes", {method:"POST",headers,body:"[]"});
     assert.equal(group.status, 403);
   }
+  const paused = await currentHost();
+  const newTargets = [{id,revision:paused.revision}];
+  const folderWrite = (payload,headers=auth) => fetch(url + "/api/folder-drafts", {
+    method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify(payload)
+  });
+  const candidate = {site,targets:newTargets,revision:3,save:{...draft,targets:newTargets}};
+  assert.equal((await folderWrite(candidate)).status,200);
+  const activateFolder = {...candidate,revision:4,activate:true};
+  const changedFolder = {...candidate.save,folders:[{...layer,name:"other"}]};
+  assert.equal((await folderWrite({...activateFolder,save:changedFolder})).status,409);
+  assert.equal((await folderWrite(activateFolder,{Authorization:"Bearer " + process.env.OPERATOR_TOKEN})).status,403);
+  assert.equal((await currentHost()).revision,paused.revision);
+  const activations = await Promise.all([folderWrite(activateFolder),folderWrite(activateFolder)]);
+  assert.deepEqual(activations.map(r => r.status).sort(),[200,409]);
+  assert.equal((await currentHost()).revision,paused.revision + 1);
+  assert.equal((await currentHost()).status,"paused");
+  console.log("PASS folder activation, content binding, role and concurrency");
   console.log("PASS DOM host restore, grouped preview and admin-only endpoints");
   console.log("PASS DOM host management and service discovery");
   if (process.env.GITHUB_ACTIONS === "true" && process.env.TEST_PULL === "1") {
