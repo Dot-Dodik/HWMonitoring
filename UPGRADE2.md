@@ -471,3 +471,7 @@ Migrasi 42 menyimpan satu draf per aktor, site dan kumpulan ID host. Periksa has
 ### v15 · Aktivasi metadata folder
 
 [CI b70ff7c](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51899873581) lulus termasuk konflik dua editor dan penolakan siklus pohon draf. Migrasi 44 menambahkan riwayat aktivasi dan referensi pada host. Admin memeriksa simulasi, menyimpan draf, memilih Aktifkan draf tersimpan lalu mengonfirmasi daftar host. Transaksi memeriksa isi dan revisi draf serta semua revisi host, mencatat aktor, waktu, jalur, nilai efektif dan asalnya, lalu memperbarui referensi dan revisi host. Penerapan ambang dari folder serta pemulihan versi lewat UI tetap terbuka.
+
+### v15 · Pemulihan metadata folder
+
+[CI 2452e8a](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51900848022/job/160463704114) lulus untuk aktivasi, konflik dan peran. Pilih kembali kumpulan host yang sama, buka Pratinjau folder → Buka draf tersimpan → Riwayat aktivasi saya. Daftar menampilkan maksimal sepuluh aktivasi Admin tersebut di site ini. Penanda aktif berarti seluruh pilihan masih merujuk aktivasi itu. Pratinjau pemulihan menggunakan revisi host terkini. Pembanding otomatis tersedia jika versi aktif bersama ada di daftar. Simpan hasil pemeriksaan lalu konfirmasi aktivasi untuk mencatat versi baru. Pembatalan konfirmasi mempertahankan draf dan konfigurasi aktif. Lingkup pemulihan mencakup jalur, tag, atribut serta sumber pewarisan. Ambang layanan tetap mengikuti pengelolaan aturan layanan.

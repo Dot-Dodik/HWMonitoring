@@ -3833,6 +3833,7 @@
           <button type="button" id="treeRefresh">Muat pohon</button>
           <div id="treePanel"></div>
         </details>
+        <div id="folderHistory"></div>
         <span id="folderNotice" role="status"></span>
         <form id="folderForm">
           <label>Jalur folder <input id="folderPath" placeholder="Wilayah/Cabang" required maxlength="807"></label>
@@ -3907,6 +3908,7 @@
             revision:draftRevision,activate:true});
           if (form.isConnected) {
             form.hidden = true;
+            historyPanel.replaceChildren();
             load.hidden = true;
             notice.textContent = result.changed + " host diperbarui · aktivasi " + result.activation;
           }
@@ -3972,8 +3974,50 @@
       function serializePairs(values) {
         return Object.entries(values).map(([key,value]) => key + "=" + value).join(",");
       }
+      const historyPanel = $("folderHistory");
+      function fillFolder(draft) {
+        path.value = draft.folders.map(layer => layer.name).join("/");
+        path.dispatchEvent(new Event("input",{bubbles:true}));
+        const layers = [...draft.folders,draft.overrides];
+        Array.from(fields.children).forEach((row,index) => {
+          const [tags,attrs] = row.querySelectorAll("input");
+          tags.value = serializePairs(layers[index].tags);
+          attrs.value = serializePairs(layers[index].attributes);
+        });
+      }
+      function renderHistory(entries) {
+        historyPanel.replaceChildren();
+        if (!entries.length) return;
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "Riwayat aktivasi saya · " + entries.length + " terakhir";
+        details.append(summary);
+        const activeEntry = entries.find(entry => entry.active);
+        for (const entry of entries) {
+          const row = document.createElement("p");
+          row.textContent = "#" + entry.id + " · " + new Date(entry.activated_at).toLocaleString() +
+            " · " + entry.resolved.path + (entry.active ? " · aktif" : " ");
+          if (!entry.active) {
+            const restore = document.createElement("button");
+            restore.type = "button";
+            restore.textContent = "Pratinjau pemulihan";
+            restore.dataset.activation = entry.id;
+            restore.onclick = () => {
+              if (load.disabled || !form.isConnected) return;
+              fillFolder(entry.draft);
+              baseline = activeEntry?.resolved || null;
+              notice.textContent = "Simulasi aktivasi #" + entry.id + ". Tinjau hasil lalu simpan dan konfirmasi aktivasi.";
+              $("folderCheck").click();
+            };
+            row.append(restore);
+          }
+          details.append(row);
+        }
+        historyPanel.append(details);
+      }
       load.onclick = async () => {
         const ticket = ++generation;
+        historyPanel.replaceChildren();
         activate.hidden = true;
         load.disabled = true;
         save.disabled = true;
@@ -3981,20 +4025,14 @@
         try {
           const result = await api("folder-drafts", {site,targets});
           if (!form.isConnected || ticket !== generation) return;
+          renderHistory(result.history || []);
           if (!result.draft) {
             notice.textContent = "Belum ada draf untuk pilihan ini.";
             save.disabled = !checkedDraft;
             return;
           }
           const draft = result.draft;
-          path.value = draft.folders.map(layer => layer.name).join("/");
-          path.dispatchEvent(new Event("input",{bubbles:true}));
-          const layers = [...draft.folders,draft.overrides];
-          Array.from(fields.children).forEach((row,index) => {
-            const [tags,attrs] = row.querySelectorAll("input");
-            tags.value = serializePairs(layers[index].tags);
-            attrs.value = serializePairs(layers[index].attributes);
-          });
+          fillFolder(draft);
           draftRevision = result.revision;
           const stale = targets.some(t => !draft.targets.some(old =>
             old.id === t.id && old.revision === t.revision));
