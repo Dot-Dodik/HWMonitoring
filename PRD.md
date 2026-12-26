@@ -1,6 +1,8 @@
 # PRD HWMonitoring · RustMon
 
-**Dokumen kebutuhan produk · Revisi 1.1 · 16 Desember 2026**
+**Dokumen kebutuhan produk · Revisi 1.1 (baseline 16 Desember 2026) · Status kandidat 26 Desember 2026**
+
+Kandidat aktif: [PR #36](https://github.com/Dot-Dodik/HWMonitoring/pull/36), hanya `agent-mtls-v031`, paket 0.3.0; migrasi kandidat 46, berbeda dari baseline di bawah. [UPGRADE2.md](UPGRADE2.md) memuat matriks v11–v20 terbaru dan bukti per SHA. Atas arahan pemilik, v9 dan seluruh endurance 24 jam ditunda sampai instruksi baru. Ini penundaan, bukan penghapusan gerbang kapasitas. Penerimaan VM Ubuntu/OMV dan keputusan rilis tetap terpisah; tidak boleh ada akses ke produksi dalam pengembangan.
 
 | Identitas | Nilai |
 |---|---|

@@ -242,3 +242,5 @@ Gerbang v3.2–v20 yang masih terbuka mengikuti [UPGRADE2.md](UPGRADE2.md). Pene
 - Uji v9 dan seluruh endurance 24 jam ditunda atas instruksi pemilik, bukan ditandai lulus. VM Ubuntu/OMV, pemeriksaan operator, paritas Ultimate dan keputusan rilis masih terbuka. Paket tetap 0.3.0; PR #36 kandidat saja. Tidak ada tindakan terhadap produksi.
 
 - [Pengulangan job benchmark 85566e3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51940849881/job/160593299000) lulus; semua lima workflow hijau. Uji rollback image berbeda disiapkan berikutnya.
+
+- [CI ab3fd54](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51942477396/job/160595938519) lulus seluruh lima workflow termasuk rollback ke image baseline a302e34 menggunakan database pra-upgrade pada volume baru (9 detik), restore konfigurasi/TLS (10 detik) dan sumber migrasi tetap. Ini pemulihan Compose sintetis; pemulihan VM dan persetujuan operator tetap terbuka.
