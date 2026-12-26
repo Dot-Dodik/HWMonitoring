@@ -813,6 +813,30 @@ async function test() {
   $("bookSite").onchange();
   assert.equal($("groupMetric").value,"");
   assert.equal($("groupChoices").querySelectorAll("input:checked").length,0);
+  $("bookScope").value = "full_regex";
+  await $("bookScope").onchange();
+  assert.equal($("bookPattern").hidden,false);
+  assert.equal($("bookHost").closest("label").hidden,true);
+  filename = "";
+  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.equal(filename,"");
+  assert.match($("hostError").textContent,/pola/);
+  $("bookRegex").value = "^fixture[AB]$";
+  const regexFetch = w.fetch;
+  let regexQuery;
+  w.fetch = (input, ...args) => {
+    const endpoint = new URL(input,url);
+    if (endpoint.pathname === "/api/reports/xlsx") regexQuery = endpoint.searchParams;
+    return regexFetch(input,...args);
+  };
+  try {
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(filename,"hwmonitoring-full_regex.xlsx");
+    assert.equal(regexQuery.get("host_regex"),"^fixture[AB]$");
+    assert.equal(regexQuery.get("scope"),"full");
+    assert.equal(regexQuery.has("host"),false);
+  } finally { w.fetch = regexFetch; }
+  console.log("PASS regex workbook selector and single site request");
   $("bookScope").value = "alerts";
   await $("bookScope").onchange();
   assert.equal($("groupBox").hidden,true);

@@ -19,6 +19,7 @@ pub struct Selection {
     site: String,
     host: Option<String>,
     hosts: Option<String>,
+    host_regex: Option<String>,
     metric: Option<String>,
     services: Option<String>,
     from: Option<String>,
@@ -315,7 +316,26 @@ async fn report_connection() -> Result<Client> {
     Ok(db)
 }
 
-async fn snapshot(site: &str, host: &str, names: &[String]) -> Result<Snapshot> {
+enum ReportTarget<'a> {
+    Exact(&'a str),
+    Pattern(&'a str),
+}
+
+fn pattern_error(error: tokio_postgres::Error) -> Code {
+    if error.code() == Some(&tokio_postgres::error::SqlState::INVALID_REGULAR_EXPRESSION) {
+        Code::BAD_REQUEST
+    } else if error.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) {
+        Code::REQUEST_TIMEOUT
+    } else {
+        db_err(error)
+    }
+}
+
+async fn snapshot(
+    site: &str,
+    target: ReportTarget<'_>,
+    names: &[String],
+) -> Result<(Snapshot, String)> {
     let mut db = report_connection().await?;
     let tx = db
         .build_transaction()
@@ -327,6 +347,33 @@ async fn snapshot(site: &str, host: &str, names: &[String]) -> Result<Snapshot> 
     tx.batch_execute("SET LOCAL statement_timeout = '12s'")
         .await
         .map_err(db_err)?;
+    let host = match target {
+        ReportTarget::Exact(host) => host.to_owned(),
+        ReportTarget::Pattern(pattern) => {
+            // Validate even on an empty site. Match within the same snapshot
+            // as the workbook so concurrent host changes cannot widen it.
+            tx.query_one("SELECT '' COLLATE \"C\" ~ $1", &[&pattern])
+                .await
+                .map_err(pattern_error)?;
+            let rows = tx
+                .query(
+                    "SELECT host FROM monitored_hosts
+                     WHERE site=$1 AND status='enabled' AND host COLLATE \"C\" ~ $2
+                     ORDER BY host COLLATE \"C\" LIMIT 51",
+                    &[&site, &pattern],
+                )
+                .await
+                .map_err(pattern_error)?;
+            if rows.is_empty() {
+                return Err(Code::NOT_FOUND);
+            }
+            if rows.len() > 50 {
+                return Err(Code::PAYLOAD_TOO_LARGE);
+            }
+            let selected: Vec<&str> = rows.iter().map(|row| row.get(0)).collect();
+            selected.join(",")
+        }
+    };
     let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&site, &host];
     let hosts = tx
         .query(host_history::SUMMARY, args)
@@ -353,7 +400,7 @@ async fn snapshot(site: &str, host: &str, names: &[String]) -> Result<Snapshot> 
         Vec::new()
     } else {
         let targets = if selected.len() == 1 {
-            vec![host; names.len()]
+            vec![host.as_str(); names.len()]
         } else {
             selected
         };
@@ -363,19 +410,28 @@ async fn snapshot(site: &str, host: &str, names: &[String]) -> Result<Snapshot> 
         data
     };
     tx.commit().await.map_err(db_err)?;
-    Ok(Snapshot {
-        hosts,
-        services,
-        live,
-        alerts,
-        points,
-    })
+    Ok((
+        Snapshot {
+            hosts,
+            services,
+            live,
+            alerts,
+            points,
+        },
+        host,
+    ))
 }
 
-fn combined(data: Snapshot, site: String, host: String, names: Vec<String>) -> Vec<u8> {
+fn combined(
+    data: Snapshot,
+    site: String,
+    host: String,
+    names: Vec<String>,
+    pattern: Option<String>,
+) -> Vec<u8> {
     let end: String = data.hosts[0].get(2);
     let label = |name: &str| StyledText(name.into(), 1);
-    let summary = Worksheet {
+    let mut summary = Worksheet {
         name: "Ringkasan".into(),
         rows: vec![
             vec![label("Site"), Text(site.clone())],
@@ -389,6 +445,9 @@ fn combined(data: Snapshot, site: String, host: String, names: Vec<String>) -> V
             vec![label("Jumlah host"), Num(data.hosts.len() as f64)],
         ],
     };
+    if let Some(pattern) = pattern {
+        summary.rows.push(vec![label("Pola host"), Text(pattern)]);
+    }
     let sheets = vec![
         summary,
         listing(data.live, true),
@@ -465,6 +524,7 @@ pub async fn download(
         site,
         host,
         hosts,
+        host_regex,
         metric,
         services,
         from,
@@ -485,6 +545,16 @@ pub async fn download(
     if hosts.is_some() && !group_allowed {
         return Err(Code::BAD_REQUEST);
     }
+    if host_regex.as_deref().is_some_and(|pattern| {
+        !group_allowed
+            || hosts.is_some()
+            || metric.is_some()
+            || pattern.trim().is_empty()
+            || pattern.len() > 96
+            || pattern.chars().any(char::is_control)
+    }) {
+        return Err(Code::BAD_REQUEST);
+    }
     if metric.is_some() && hosts.is_none() {
         return Err(Code::BAD_REQUEST);
     }
@@ -499,8 +569,10 @@ pub async fn download(
         .map_err(|_| Code::TOO_MANY_REQUESTS)?;
     let (data, live) = match scope {
         Scope::Full => {
-            let (host, names, labels) = if let Some(group) = hosts {
-                let targets = host_set(&group, metric.is_some())?;
+            let (target, names, labels) = if let Some(pattern) = host_regex.as_deref() {
+                (ReportTarget::Pattern(pattern), Vec::new(), Vec::new())
+            } else if let Some(group) = hosts.as_deref() {
+                let targets = host_set(group, metric.is_some())?;
                 let mut names = Vec::new();
                 let mut labels = Vec::new();
                 if let Some(name) = metric {
@@ -512,20 +584,20 @@ pub async fn download(
                         names.push(name.clone());
                     }
                 }
-                (group, names, labels)
+                (ReportTarget::Exact(group), names, labels)
             } else {
-                let host = host.ok_or(Code::BAD_REQUEST)?;
+                let host = host.as_deref().ok_or(Code::BAD_REQUEST)?;
                 let names = services
                     .as_deref()
                     .map(selected_names)
                     .transpose()?
                     .unwrap_or_default();
-                (host, names.clone(), names)
+                (ReportTarget::Exact(host), names.clone(), names)
             };
-            let data = snapshot(&site, &host, &names).await?;
+            let (data, host) = snapshot(&site, target, &names).await?;
             let bytes = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                combined(data, site, host, labels)
+                combined(data, site, host, labels, host_regex)
             })
             .await
             .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;

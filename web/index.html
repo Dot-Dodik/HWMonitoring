@@ -3200,6 +3200,7 @@
               <option value="live_services">Status layanan terkini</option>
               <option value="full">Workbook gabungan · 1 host · 24 jam</option>
               <option value="group">Workbook gabungan · banyak host · 24 jam</option>
+              <option value="full_regex">Workbook gabungan · pola host · 24 jam</option>
               <option value="host_sla">SLA host · 24 jam</option>
               <option value="service_sla">SLA layanan · 24 jam</option>
               <option value="rrd_matrix">Matriks dan grafik · 24 jam</option>
@@ -3214,6 +3215,9 @@
               <button type="button" id="findMetrics" disabled>Cari layanan bersama</button>
               <label>Layanan bersama untuk grafik (opsional)<input id="groupMetric" list="commonMetrics" maxlength="256" placeholder="Pilih atau ketik nama persis"></label>
               <datalist id="commonMetrics"></datalist><small id="metricStatus" role="status"></small>
+            </fieldset>
+            <fieldset id="bookPattern" hidden><legend>Pola nama host</legend>
+              <label>Regex PostgreSQL<input id="bookRegex" maxlength="96" placeholder="^router-[0-9]+$"></label>
             </fieldset>
             <fieldset id="bookDates" hidden><legend>Rentang kejadian (UTC, opsional)</legend>
               <label>Mulai<input type="date" id="bookFrom"></label>
@@ -3239,6 +3243,7 @@
         picker.value = site || (data.sites.length === 1 ? data.sites[0].site : "");
         const groupBox = $("groupBox"), groupChoices = $("groupChoices");
         const dates = $("bookDates"), from = $("bookFrom"), through = $("bookThrough");
+        const patternBox = $("bookPattern"), pattern = $("bookRegex");
         const choices = $("matrixChoices"), box = $("matrixBox");
         let version = 0;
         const find = $("findMetrics"), common = $("commonMetrics"), status = $("metricStatus");
@@ -3325,7 +3330,8 @@
           const ticket = ++version;
           const full = scope.value === "full";
           groupBox.hidden = scope.value !== "group";
-          target.closest("label").hidden = !groupBox.hidden;
+          patternBox.hidden = scope.value !== "full_regex";
+          target.closest("label").hidden = !groupBox.hidden || !patternBox.hidden;
           if (groupBox.hidden) {
             groupSeq++;
             groupSite = null;
@@ -3382,6 +3388,8 @@
           dates.hidden = scope.value !== "alerts";
           $("bookHint").textContent = scope.value === "group" ?
             "Pilih 2–50 host dari satu site, termasuk lintas halaman. Untuk grafik pilih 2–8 host dengan layanan numerik aktif bernama dan bersatuan sama. Maksimal 500 layanan dan 10.000 kejadian." :
+            scope.value === "full_regex" ?
+            "Cocokkan maksimal 50 host aktif dalam satu site. Workbook berisi lima lembar tanpa grafik." :
             scope.value === "full" ?
             "Ringkasan, status, SLA host dan layanan, serta kejadian. Maksimal 500 layanan dan 10.000 kejadian. Biarkan pilihan grafik kosong untuk lima lembar." :
             scope.value === "rrd_matrix" ?
@@ -3400,8 +3408,16 @@
           const button = $("downloadScope");
           if (!picker.value || button.disabled) return;
           const kind = scope.value;
-          const query = new URLSearchParams({site:picker.value,scope:kind==="group"?"full":kind});
-          if (kind === "group") {
+          const grouped = kind === "group" || kind === "full_regex";
+          const query = new URLSearchParams({site:picker.value,scope:grouped?"full":kind});
+          if (kind === "full_regex") {
+            if (!pattern.value.trim()) {
+              $("hostError").textContent = "Isi pola nama host.";
+              pattern.focus();
+              return;
+            }
+            query.set("host_regex",pattern.value.trim());
+          } else if (kind === "group") {
             const names = selectedHosts();
             const metric = $("groupMetric").value.trim();
             if (names.length < 2 || names.length > (metric ? 8 : 50)) {
@@ -3428,7 +3444,7 @@
             }
             query.set("services",picked.map(i=>i.value).join("||"));
           }
-          const controls = [button,picker,target,scope,box,groupBox,dates];
+          const controls = [button,picker,target,scope,box,groupBox,dates,patternBox];
           controls.forEach(c=>c.disabled=true);
           $("hostError").textContent = "";
           try {
@@ -3441,6 +3457,9 @@
             setTimeout(()=>URL.revokeObjectURL(link.href),10000);
           } catch(err) {
             if (button.isConnected) $("hostError").textContent =
+              kind === "full_regex" && err.message === "API error 400" ? "Periksa sintaks dan panjang pola host." :
+              kind === "full_regex" && err.message === "API error 408" ? "Pola terlalu lama diproses. Persempit pola host." :
+              kind === "full_regex" && err.message === "API error 413" ? "Batas laporan terlampaui. Persempit pola host." :
               kind === "group" && err.message === "API error 400" ? "Periksa pilihan host dan satuan layanan bersama." :
               kind === "group" && err.message === "API error 404" ? "Host atau layanan numerik aktif tidak ditemukan di semua host pilihan." :
               err.message === "API error 413" ? "Batas laporan terlampaui. Pilih satu host atau cakupan lain." :

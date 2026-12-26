@@ -819,8 +819,11 @@ def period_comparison(port, admin, sql):
 def comparison_workbooks(port, admin, sql):
     from urllib.parse import urlencode
 
-    def fetch(scope, names=None, code=200, host="probe", hosts=None, metric=None):
-        query = dict(site="compare", scope=scope)
+    def fetch(scope, names=None, code=200, host="probe", hosts=None, metric=None,
+              host_regex=None, site="compare"):
+        query = dict(site=site, scope=scope)
+        if host_regex is not None:
+            query["host_regex"] = host_regex
         if hosts is not None:
             query["hosts"] = ",".join(hosts)
         if metric is not None:
@@ -978,6 +981,31 @@ def comparison_workbooks(port, admin, sql):
     fetch("alerts", host=None, hosts=group, code=400)
     fetch("full", metric="Loss A", code=400)
     print("PASS multi-host workbook isolation, ordered series, limits and unit mismatch")
+    sql("""INSERT INTO monitored_hosts(site,host,status) VALUES ('compare','peer-paused','paused');
+        INSERT INTO monitored_hosts(site,host)
+        SELECT 'regex-lab','router-'||n FROM generate_series(1,51) AS n;""")
+    pattern = "^(peer(-paused)?|probe)$"
+    with fetch("full", host=None, host_regex=pattern) as book:
+        summary = sheet_rows(1)
+        assert summary[1].findall(".//{*}t")[1].text == "peer,probe"
+        assert int(summary[8].findtext(".//{*}v")) == 2
+        assert [n.text for n in summary[9].findall(".//{*}t")] == ["Pola host", pattern]
+        assert {tuple(n.text for n in row.findall(".//{*}t")[:2]) for row in sheet_rows(3)[1:]} == {
+            ("compare", "peer"), ("compare", "probe")}
+        assert "xl/charts/chart1.xml" not in book.namelist()
+    with fetch("full", host=None, host_regex="^probe$") as book:
+        assert int(sheet_rows(1)[8].findtext(".//{*}v")) == 1
+    fetch("full", host=None, host_regex="^missing$", code=404)
+    fetch("full", host=None, host_regex="[", site="empty-regex-lab", code=400)
+    fetch("full", host=None, host_regex="x" * 97, code=400)
+    fetch("full", host=None, host_regex=" ", code=400)
+    fetch("full", host_regex=pattern, code=400)
+    fetch("full", host=None, hosts=group, host_regex=pattern, code=400)
+    fetch("full", host=None, host_regex=pattern, metric="Loss A", code=400)
+    fetch("full", names, host=None, host_regex=pattern, code=400)
+    fetch("alerts", host=None, host_regex=pattern, code=400)
+    fetch("full", host=None, host_regex="^router-", site="regex-lab", code=413)
+    print("PASS host regex workbook site isolation, active hosts, exact snapshot and overflow")
     fetch("full", names, 400, host=None)
     fetch("full", names, 404, host="missing")
     fetch("full", ["Loss A", "Delay"], 400)
