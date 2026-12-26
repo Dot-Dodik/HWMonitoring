@@ -453,3 +453,9 @@ Ganti IP_PRIVAT_LAB dengan IPv4 mesin lab. Build Rust dapat memakai lebih banyak
 4. v19–v20. Catat sumber daya dan SHA. Jalankan sh scripts/omv-lab.sh stop lalu start. Periksa host, pengaturan dan login sebelum mengirim sampel baru. Stop mempertahankan volume. Untuk melanjutkan gunakan start pada checkout yang sama.
 
 CI memeriksa tiga sampel sebelum ingest ulang, membandingkan CA setelah restart, lalu memulihkan dump pada volume baru di proyek terpisah. Seluruh tabel publik dibandingkan sebelum server salinan dinyalakan. Dashboard salinan harus menampilkan demo-omv. Skenario ini memakai database sintetis sebelum aktivasi pengguna. Pemeriksaan operator, persistensi seluruh data, restore VM Ubuntu/OMV, rollback image, kesetaraan Ultimate dan 24 jam kontinu memerlukan bukti tersendiri.
+
+### v10/v20 dan v13 · 26 Desember 2026
+
+[CI c9bc448](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51892309339/job/160436351264) lulus restart, perbandingan CA, restore ke volume baru dan pembacaan dashboard sebelum ingest ulang. Lingkup uji mencakup Compose di runner Linux dengan data sintetis sebelum aktivasi. Pemulihan VM dan rollback image masih terbuka.
+
+Di Setup, pilih host satu site, buka Pratinjau folder, periksa hasil dan pilih Jadikan hasil sebagai acuan. Ubah jalur, tag atau atribut dan periksa lagi. Bandingkan penambahan, penghapusan, perubahan nilai serta perpindahan sumber meski nilainya sama. Acuan hanya berlaku selama dialog terbuka. Draf persisten dan aktivasi konfigurasi folder masih terbuka.

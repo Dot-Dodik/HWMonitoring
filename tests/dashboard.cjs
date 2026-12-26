@@ -1119,6 +1119,20 @@ async function test() {
   assert.match($("folderResult").textContent,/zonewest\/region\/branch/);
   assert.match($("folderResult").textContent,/typeserver\/region/);
   assert.match($("folderResult").textContent,/ownerlabhost/);
+  $("folderBaseline").click();
+  const branchTags = $("folderLayers").querySelectorAll("fieldset")[1].querySelector("input");
+  branchTags.value = "type=server,newtag=demo";
+  branchTags.dispatchEvent(new w.Event("input",{bubbles:true}));
+  assert.equal($("folderBaseline").disabled,true);
+  $("folderCheck").click();
+  await wait(() => $("folderResult").querySelector(".folder-diff"));
+  const diff = $("folderResult").querySelector(".folder-diff");
+  assert.equal(diff.querySelectorAll("li").length,3);
+  assert.match(diff.textContent,/zone: west .*→ east/);
+  assert.match(diff.textContent,/type: server .*→ server/);
+  assert.match(diff.textContent,/newtag: — → demo/);
+  $("folderBaseline").click();
+  assert.equal($("folderResult").querySelector(".folder-diff"),null);
   $("modal").close();
   const folderRequest = (payload, headers=auth) => fetch(url + "/api/folder-preview", {
     method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify(payload)

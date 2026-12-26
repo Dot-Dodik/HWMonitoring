@@ -3833,10 +3833,39 @@
           <p>Tulis pasangan nama=nilai, pisahkan dengan koma. Nilai pada tingkat lebih dalam menggantikan nilai induk.</p>
           <div id="folderLayers"></div>
           <button class="green" id="folderCheck">Periksa hasil</button>
+          <button type="button" id="folderBaseline" disabled>Jadikan hasil sebagai acuan</button>
         </form><div id="folderResult" aria-live="polite"></div>`);
       const form = $("folderForm"), fields = $("folderLayers"), output = $("folderResult");
       const error = $("hostError"), path = $("folderPath");
       let generation = 0;
+      const baselineButton = $("folderBaseline");
+      let baseline = null;
+      let currentPreview = null;
+      baselineButton.onclick = () => {
+        if (!currentPreview) return;
+        baseline = currentPreview;
+        baselineButton.disabled = true;
+        output.querySelector(".folder-diff")?.remove();
+        baselineButton.textContent = "Acuan tersimpan selama dialog terbuka";
+      };
+      function compareFolders(before, after) {
+        const changes = [];
+        for (const kind of ["tags", "attributes"]) {
+          const oldValues = before.effective[kind], newValues = after.effective[kind];
+          const keys = new Set([...Object.keys(oldValues), ...Object.keys(newValues)]);
+          const describe = entry => entry ? esc(entry.value) + " (" + esc(entry.source) + ")" : "—";
+          for (const key of keys) {
+            const oldEntry = Object.hasOwn(oldValues, key) ? oldValues[key] : null;
+            const newEntry = Object.hasOwn(newValues, key) ? newValues[key] : null;
+            if (oldEntry?.value === newEntry?.value && oldEntry?.source === newEntry?.source) continue;
+            changes.push("<li>" + (kind === "tags" ? "Tag " : "Atribut ") + esc(key) + ": " +
+              describe(oldEntry) + " → " + describe(newEntry) + "</li>");
+          }
+        }
+        return '<section class="folder-diff"><h3>Perbandingan simulasi</h3><p>' +
+          esc(before.path) + " → " + esc(after.path) + "</p>" +
+          (changes.length ? "<ul>" + changes.join("") + "</ul>" : "<p>Nilai dan sumber sama.</p>") + "</section>";
+      }
       const previous = new Map();
       function renderPath() {
         for (const row of fields.children) previous.set(row.dataset.key,
@@ -3873,6 +3902,8 @@
       }
       form.oninput = e => {
         generation++;
+        currentPreview = null;
+        baselineButton.disabled = true;
         output.replaceChildren();
         error.textContent = "";
         if (e.target === path) renderPath();
@@ -3882,6 +3913,8 @@
         const ticket = ++generation;
         error.textContent = "";
         output.replaceChildren();
+        currentPreview = null;
+        baselineButton.disabled = true;
         renderPath();
         if (!fields.childElementCount) return;
         try {
@@ -3900,6 +3933,10 @@
             data.hosts.map(h => esc(h.host) + " (r" + Number(h.revision) + ")").join(", ") + "</p>" +
             (rows.length ? '<div class="scroll"><table><thead><tr><th>Jenis</th><th>Nama</th><th>Nilai</th><th>Sumber</th></tr></thead><tbody>' +
             rows.join("") + "</tbody></table></div>" : "<p>Tanpa tag dan atribut.</p>");
+          if (baseline) output.insertAdjacentHTML("beforeend", compareFolders(baseline, data));
+          currentPreview = data;
+          baselineButton.textContent = baseline ? "Ganti acuan dengan hasil ini" : "Jadikan hasil sebagai acuan";
+          baselineButton.disabled = false;
         } catch (ex) { if (ticket === generation) error.textContent = ex.message; }
       };
       path.focus();
