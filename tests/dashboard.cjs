@@ -667,6 +667,37 @@ async function test() {
   await $("scopeBook").onsubmit({preventDefault(){}});
   assert.equal(filename,"hwmonitoring-alerts.xlsx");
   assert.ok(csv.size > 0);
+  assert.equal($("bookDates").hidden,false);
+  const day = offset => new Date(Date.now() + offset * 86400000).toISOString().slice(0,10);
+  $("bookFrom").value = day(-1);
+  filename = "";
+  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.equal(filename,"");
+  assert.match($("hostError").textContent,/kedua tanggal/);
+  $("bookThrough").value = day(1);
+  const previousFetch = w.fetch;
+  let observedDates;
+  w.fetch = (input, ...args) => {
+    const endpoint = new URL(input,url);
+    if (endpoint.pathname === "/api/reports/xlsx")
+      observedDates = [endpoint.searchParams.get("from"),endpoint.searchParams.get("through")];
+    return previousFetch(input,...args);
+  };
+  try {
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(filename,"hwmonitoring-alerts.xlsx");
+    assert.deepEqual(observedDates,[day(-1),day(1)]);
+    $("bookScope").value = "host_sla";
+    await $("bookScope").onchange();
+    assert.equal($("bookDates").hidden,true);
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.deepEqual(observedDates,[null,null]);
+  } finally {
+    w.fetch = previousFetch;
+    $("bookFrom").value = "";
+    $("bookThrough").value = "";
+  }
+  console.log("PASS event export date selection, paired validation and scope isolation");
   $("bookScope").value = "host_sla";
   await $("bookScope").onchange();
   assert.match($("bookHint").textContent,/UNREACHABLE/);

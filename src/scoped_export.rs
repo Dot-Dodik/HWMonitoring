@@ -21,6 +21,8 @@ pub struct Selection {
     hosts: Option<String>,
     metric: Option<String>,
     services: Option<String>,
+    from: Option<String>,
+    through: Option<String>,
 }
 
 // The extra row detects overflow. Never silently truncate a workbook.
@@ -43,7 +45,10 @@ const ALERTS: &str = "SELECT c.site,c.host,c.service,e.state,
       ELSE 'Other' END
     FROM checks c JOIN events e ON c.id=e.check_id
     WHERE c.site=$1 AND ($2::text IS NULL OR c.host=ANY(string_to_array($2,',')))
-      AND e.ts>now()-interval '24 hours' AND e.ts<=now()
+      AND (CASE WHEN $3::text IS NULL THEN e.ts>now()-interval '24 hours'
+             ELSE e.ts>=($3::text::date::timestamp AT TIME ZONE 'UTC') END)
+      AND ($4::text IS NULL OR e.ts<(($4::text::date+1)::timestamp AT TIME ZONE 'UTC'))
+      AND e.ts<=now()
     ORDER BY e.ts DESC,e.id DESC LIMIT 10001";
 
 // Historical service durations use the same state validity as detail.sql.
@@ -300,13 +305,18 @@ fn validate_points(data: &[tokio_postgres::Row], count: usize) -> Result<()> {
 
 // Do not start a transaction on the shared client. All sheets use the
 // same MVCC snapshot and now(), with one connection per export permit.
-async fn snapshot(site: &str, host: &str, names: &[String]) -> Result<Snapshot> {
+async fn report_connection() -> Result<Client> {
     let url = std::env::var("DATABASE_URL").map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
     let config = ingestion::writable_config(&url);
-    let (mut db, connection) = config.connect(NoTls).await.map_err(db_err)?;
+    let (db, connection) = config.connect(NoTls).await.map_err(db_err)?;
     tokio::spawn(async move {
         let _ = connection.await;
     });
+    Ok(db)
+}
+
+async fn snapshot(site: &str, host: &str, names: &[String]) -> Result<Snapshot> {
+    let mut db = report_connection().await?;
     let tx = db
         .build_transaction()
         .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
@@ -331,7 +341,11 @@ async fn snapshot(site: &str, host: &str, names: &[String]) -> Result<Snapshot> 
         return Err(Code::PAYLOAD_TOO_LARGE);
     }
     let live = tx.query(LIVE, args).await.map_err(db_err)?;
-    let alerts = tx.query(ALERTS, args).await.map_err(db_err)?;
+    let dates: Option<&str> = None;
+    let alerts = tx
+        .query(ALERTS, &[&site, &host, &dates, &dates])
+        .await
+        .map_err(db_err)?;
     if live.len() > 10000 || alerts.len() > 10000 {
         return Err(Code::PAYLOAD_TOO_LARGE);
     }
@@ -421,6 +435,25 @@ fn listing(data: Rows, live: bool) -> Worksheet {
     }
 }
 
+async fn dated_alerts(site: &str, host: Option<&str>, from: &str, through: &str) -> Result<Rows> {
+    let mut db = report_connection().await?;
+    let tx = db
+        .build_transaction()
+        .read_only(true)
+        .start()
+        .await
+        .map_err(db_err)?;
+    tx.batch_execute("SET LOCAL statement_timeout = '12s'")
+        .await
+        .map_err(db_err)?;
+    let rows = tx
+        .query(ALERTS, &[&site, &host, &from, &through])
+        .await
+        .map_err(db_err)?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(rows)
+}
+
 pub async fn download(
     State(a): Shared,
     Extension(user): Extension<User>,
@@ -434,7 +467,20 @@ pub async fn download(
         hosts,
         metric,
         services,
+        from,
+        through,
     } = selection;
+    let dates = match (from, through) {
+        (None, None) => None,
+        (Some(from), Some(through)) if matches!(scope, Scope::Alerts) => {
+            let span = (iso_date(&through)? - iso_date(&from)?).whole_days();
+            if !(0..31).contains(&span) {
+                return Err(Code::BAD_REQUEST);
+            }
+            Some((from, through))
+        }
+        _ => return Err(Code::BAD_REQUEST),
+    };
     let group_allowed = matches!(scope, Scope::Full) && host.is_none() && services.is_none();
     if hosts.is_some() && !group_allowed {
         return Err(Code::BAD_REQUEST);
@@ -451,7 +497,7 @@ pub async fn download(
     let permit = export::EXPORTS
         .try_acquire()
         .map_err(|_| Code::TOO_MANY_REQUESTS)?;
-    let (sql, live) = match scope {
+    let (data, live) = match scope {
         Scope::Full => {
             let (host, names, labels) = if let Some(group) = hosts {
                 let targets = host_set(&group, metric.is_some())?;
@@ -518,10 +564,22 @@ pub async fn download(
             .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
             return Ok(export::attachment(bytes));
         }
-        Scope::LiveServices => (LIVE, true),
-        Scope::Alerts => (ALERTS, false),
+        Scope::LiveServices => (
+            a.db.query(LIVE, &[&site, &host]).await.map_err(db_err)?,
+            true,
+        ),
+        Scope::Alerts => {
+            let rows = if let Some((from, through)) = &dates {
+                dated_alerts(&site, host.as_deref(), from, through).await?
+            } else {
+                let absent: Option<&str> = None;
+                a.db.query(ALERTS, &[&site, &host, &absent, &absent])
+                    .await
+                    .map_err(db_err)?
+            };
+            (rows, false)
+        }
     };
-    let data = a.db.query(sql, &[&site, &host]).await.map_err(db_err)?;
     if data.len() > 10000 {
         return Err(Code::PAYLOAD_TOO_LARGE);
     }
@@ -530,7 +588,22 @@ pub async fn download(
     }
     let bytes = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        xlsx::build_xlsx_bytes(&[listing(data, live)], None)
+        let mut sheet = listing(data, live);
+        let mut sheets = Vec::with_capacity(2);
+        if let Some((from, through)) = dates {
+            sheet.name = "Kejadian".into();
+            sheets.push(sheet);
+            sheets.push(Worksheet {
+                name: "Periode".into(),
+                rows: vec![
+                    vec![Text("Mulai (UTC, inklusif)".into()), Text(from)],
+                    vec![Text("Sampai (UTC, inklusif)".into()), Text(through)],
+                ],
+            });
+        } else {
+            sheets.push(sheet);
+        }
+        xlsx::build_xlsx_bytes(&sheets, None)
     })
     .await
     .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;

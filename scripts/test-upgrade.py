@@ -710,7 +710,7 @@ def hourly_check(sql):
 
 
 def scoped_workbooks(port, admin, sql):
-    def download(query, status=200):
+    def download(query, status=200, dates=None):
         with closing(HTTPConnection(LOCAL, port, timeout=12)) as conn:
             conn.request("GET", "/api/reports/xlsx?" + query,
                          headers={"Authorization": "Bearer " + admin})
@@ -723,6 +723,9 @@ def scoped_workbooks(port, admin, sql):
         with zipfile.ZipFile(io.BytesIO(data)) as book:
             assert book.testzip() is None
             sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+            if dates is not None:
+                period = ElementTree.fromstring(book.read("xl/worksheets/sheet2.xml"))
+                assert [n.text for n in period.findall(".//{*}t")][1::2] == dates
             assert not sheet.findall(".//{*}f")
             return [[o.text for o in row.findall(".//{*}t")]
                     for row in sheet.findall(".//{*}row")][1:]
@@ -746,6 +749,23 @@ def scoped_workbooks(port, admin, sql):
     events = download(history)
     assert len(events) == 24 and all(r[1] == "node-1" for r in events)
     assert events[0][-1] == "Other" and "private fixture" not in str(events)
+    sql(f"""INSERT INTO events(check_id,ts,state,note) VALUES
+        ({check},'2020-02-28 23:59:59+00','OK','outside fixture'),
+        ({check},'2020-02-29 00:00:00+00','OK','start fixture'),
+        ({check},'2020-02-29 23:59:59+00','CRIT','last fixture'),
+        ({check},'2020-03-01 00:00:00+00','WARN','outside fixture')""")
+    day = "2020-02-29"
+    dates = download(history + f"&from={day}&through={day}", dates=[day, day])
+    assert [(row[3], row[4]) for row in dates] == [
+        ("CRIT", "2020-02-29 23:59:59"), ("OK", "2020-02-29 00:00:00")]
+    for suffix in ("&from=2020-02-29", "&from=2021-02-29&through=2021-03-01",
+                   "&from=2020-03-01&through=2020-02-29", "&from=2020-01-01&through=2020-02-01",
+                   "&through=2020-02-29"):
+        download(history + suffix, 400)
+    download(live + f"&from={day}&through={day}", 400)
+    download(history + "&from=2020-03-02&through=2020-03-02", 404)
+    assert len(download(history + "&from=2020-02-01&through=2020-03-02")) == 4
+    print("PASS UTC incident XLSX date boundaries, validation, legacy fallback and period sheet")
     sql(f"""INSERT INTO events(check_id,state,note)
         SELECT {check},'WARN','overflow fixture' FROM generate_series(1,10001)""")
     download(history, 413)

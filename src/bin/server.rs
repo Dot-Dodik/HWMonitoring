@@ -553,32 +553,33 @@ fn service_schedule(raw: &str, source: &str) -> Result<Value> {
     Ok(schedule)
 }
 
+fn iso_date(raw: &str) -> Result<time::Date> {
+    let mut parts = raw.split('-');
+    let (Some(year), Some(month), Some(day), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(Code::BAD_REQUEST);
+    };
+    let valid = |part: &str, len| part.len() == len && part.bytes().all(|b| b.is_ascii_digit());
+    if !valid(year, 4) || !valid(month, 2) || !valid(day, 2) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let year: i32 = year.parse().map_err(|_| Code::BAD_REQUEST)?;
+    let month: u8 = month.parse().map_err(|_| Code::BAD_REQUEST)?;
+    let day: u8 = day.parse().map_err(|_| Code::BAD_REQUEST)?;
+    let month = time::Month::try_from(month).map_err(|_| Code::BAD_REQUEST)?;
+    if year == 0 {
+        return Err(Code::BAD_REQUEST);
+    }
+    time::Date::from_calendar_date(year, month, day).map_err(|_| Code::BAD_REQUEST)
+}
+
 fn service_excluded_dates(raw: &str, source: &str) -> Result<Value> {
     let mut dates = std::collections::BTreeSet::new();
     if raw != "none" {
         for date in raw.split('+') {
-            let parts: Vec<_> = date.split('-').collect();
-            let [year, month, day] = parts.as_slice() else {
-                return Err(Code::BAD_REQUEST);
-            };
-            if year.len() != 4
-                || month.len() != 2
-                || day.len() != 2
-                || parts
-                    .iter()
-                    .any(|part| !part.bytes().all(|b| b.is_ascii_digit()))
-            {
-                return Err(Code::BAD_REQUEST);
-            }
-            let year: i32 = year.parse().map_err(|_| Code::BAD_REQUEST)?;
-            let month: u8 = month.parse().map_err(|_| Code::BAD_REQUEST)?;
-            let day: u8 = day.parse().map_err(|_| Code::BAD_REQUEST)?;
-            let month = time::Month::try_from(month).map_err(|_| Code::BAD_REQUEST)?;
-            if year == 0
-                || time::Date::from_calendar_date(year, month, day).is_err()
-                || !dates.insert(date)
-                || dates.len() > 12
-            {
+            iso_date(date)?;
+            if !dates.insert(date) || dates.len() > 12 {
                 return Err(Code::BAD_REQUEST);
             }
         }
