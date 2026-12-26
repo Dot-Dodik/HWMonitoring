@@ -547,3 +547,19 @@ Laporan → Excel → Workbook gabungan banyak host. Pemilih mengambil halaman h
 [CI 4e45c73](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51938899862/job/160584687335) lulus lima workflow. Uji fleet 1.000 host membuktikan pilihan lintas halaman dan workbook gabungan dengan metrik bersama.
 
 Profil singkat concurrent pada scripts/benchmark.py kini mencatat latensi p95/p99/maksimum ingest, dashboard, pencarian, workbook, daftar host serta filter host pada 1.000, 5.000 dan 10.000 host (hingga 200.000 layanan). Setiap gelombang memeriksa nama dan urutan halaman (termasuk baris penanda ke-51), filter host tunggal, dan verifikasi jumlah sampel per layanan. Rekam SHA-256 binary, CPU logis runner, RAM, ruang disk di filesystem DB, ukuran DB, RSS/HWM server Rust dan jumlah RSS backend PostgreSQL yang terbaca pada awal/akhir tahap. Penjumlahan RSS PostgreSQL dapat menghitung halaman bersama berkali-kali. Catat jumlah proses yang teramati dan berhasil disampel. Hasil p95 dibandingkan secara eksplisit dengan sasaran daftar host 1.500 ms, filter 1.000 ms dan visibilitas 30.000 ms; flag hasil bukan jaminan pada mesin fisik pengguna. Render UI, latensi pada OMV, gangguan fisik, serta endurance 24 jam tetap belum terbukti. V9 dan seluruh uji endurance 24 jam ditunda sesuai instruksi; profil ini hanya gelombang singkat.
+
+
+### v20 · Pemulihan konfigurasi dan volume TLS di Compose · 26 Desember 2026
+
+[CI 4b828b9](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51939970254/job/160588061142) lulus semua lima workflow. Profil concurrent pada runner 4 CPU logis dan RAM 16.078.396 KiB mencatat:
+
+| Host | Layanan | Daftar host p95 | Filter host p95 | Visibilitas p95 | Ingest p95 |
+|---:|---:|---:|---:|---:|---:|
+| 1.000 | 10.000 | 6,724 ms | 2,232 ms | 41,937 ms | 6,452 ms |
+| 5.000 | 50.000 | 14,188 ms | 7,769 ms | 179,443 ms | 6,550 ms |
+| 10.000 | 100.000 | 23,947 ms | 9,695 ms | 358,528 ms | 6,666 ms |
+| 10.000 | 200.000 | 15,012 ms | 5,261 ms | 684,242 ms | 10,242 ms |
+
+Seluruh flag sasaran p95 terpenuhi. Pada gelombang terakhir, RSS server 13.388 KiB (HWM sama), jumlah RSS 13 backend PostgreSQL 1.263.356 KiB (mungkin menghitung halaman bersama berulang), DB 216.169.495 byte. CI juga lulus pemeriksaan 32 tabel dan 11 sequence, penghapusan sesi/token pada salinan, antrean, XLSX dan sampel tanpa re-ingest. Hasil tidak membuktikan kapasitas fisik OMV, render UI atau endurance; v9 dan uji 24 jam tetap ditunda.
+
+Uji tests/omv-recovery.sh kini mencadangkan konfigurasi Compose, .env privat, database dan dua volume Caddy setelah penghentian gateway/server. Backup hanya sementara pada runner GitHub-hosted, tanpa upload artefak. Verifikasi checksum, pulihkan basis data ke volume baru dan cocokkan seluruh tabel publik sebelum server dimulai. Gunakan konfigurasi salinan untuk mengembalikan volume TLS serta memeriksa identitas image, CA asli, HTTPS loopback dan dashboard sebelum ingest ulang. Catat waktu pemulihan Compose. Ini bukan prosedur pemulihan produksi; skenario sebelum aktivasi pengguna tidak membuktikan pemulihan sesi live, pergantian ke image versi berbeda maupun pemulihan seluruh VM Ubuntu/OMV. Hasil uji perubahan ini menunggu CI SHA berikutnya.
