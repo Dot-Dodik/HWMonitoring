@@ -693,14 +693,15 @@ async fn folder_storage(
         None => return Err(Code::BAD_REQUEST),
     };
     let sql = if request.activate {
-        include_str!("../folder-activate.sql")
+        "SELECT apply_folder_draft($1,$2,$3,$4,$5,$6)"
     } else {
         include_str!("../folder-storage.sql")
     };
     let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
         &[&user.actor, &site, &ids, &versions, &body, &revision];
     let row = a.db.query_opt(sql, params).await.map_err(db_err)?;
-    Ok(Json(row.ok_or(Code::CONFLICT)?.get(0)))
+    let result: Option<Value> = row.ok_or(Code::CONFLICT)?.get(0);
+    Ok(Json(result.ok_or(Code::CONFLICT)?))
 }
 
 #[derive(Deserialize)]
@@ -1093,6 +1094,12 @@ async fn main() {
             tx.batch_execute(layouts::SHARING_MIGRATION)
                 .await
                 .expect("layout readers");
+        }
+        let revision = "INSERT INTO rustmon_migrations VALUES (47) ON CONFLICT DO NOTHING";
+        if tx.execute(revision, &[]).await.expect("folder conflicts") == 1 {
+            tx.batch_execute(include_str!("../folder-activate.sql"))
+                .await
+                .expect("folder activation guard");
         }
         tx.commit().await.expect("commit migration");
     }

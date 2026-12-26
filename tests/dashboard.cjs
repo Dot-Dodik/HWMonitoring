@@ -1309,8 +1309,8 @@ async function test() {
   assert.equal((await currentHost()).status,"paused");
   $("modal").close();
   console.log("PASS folder version preview, cancellation, confirmed restore and retained history");
-  // A dedicated site proves aggregation of active paths only, shared parent
-  // conflicts, paused hosts, unassigned hosts, pagination and site boundaries.
+  // A dedicated site exercises rejection of conflicting active definitions,
+  // consistent parent inheritance, paused hosts, pagination and site boundaries.
   const activeSite = "folder-active-lab";
   const headers = {...auth,"Content-Type":"application/json"};
   const createActiveHost = async (name, targetSite=activeSite) => {
@@ -1323,22 +1323,32 @@ async function test() {
   const childHost = await createActiveHost("child");
   await createActiveHost("unassigned");
   await createActiveHost("root","folder-other-lab");
-  const bindActive = async (host, folders) => {
+  const prepareActive = async (host, folders, revision=0) => {
     const targets = [{id:host.id,revision:host.revision}];
     const save = {site:activeSite,targets,folders,overrides:{name:"",tags:{},attributes:{}}};
-    const body = {site:activeSite,targets,save,revision:0};
+    const body = {site:activeSite,targets,save,revision};
     const response = await folderWrite(body);
     assert.equal(response.status,200);
     const saved = await response.json();
-    assert.equal((await folderWrite({...body,revision:saved.revision,activate:true})).status,200);
+    return {...body,revision:saved.revision,activate:true};
   };
   const parent = zone => ({name:"east",tags:{zone},attributes:{}});
-  await bindActive(rootHost,[parent("north")]);
-  await bindActive(childHost,[parent("south"),{name:"branch",tags:{},attributes:{}}]);
+  const branch = {name:"branch",tags:{},attributes:{}};
+  assert.equal((await folderWrite(await prepareActive(rootHost,[parent("north")]))).status,200);
+  const conflicting = await prepareActive(childHost,[parent("south"),branch]);
+  assert.equal((await folderWrite(conflicting)).status,409);
+  const childAfterRejection = await folderWrite({
+    site:activeSite,targets:[{id:childHost.id,revision:childHost.revision}]
+  });
+  assert.equal(childAfterRejection.status,200);
+  const unchangedDraft = await childAfterRejection.json();
+  assert.equal(unchangedDraft.revision,conflicting.revision);
+  assert.deepEqual(unchangedDraft.history,[]);
+  assert.equal((await folderWrite(await prepareActive(childHost,[parent("north"),branch],conflicting.revision))).status,200);
   const liveTree = (selectedSite,after="",headers=auth) => fetch(url + "/api/folder-active?" +
     new URLSearchParams({site:selectedSite,after}),{headers});
   assert.deepEqual(await (await liveTree(activeSite)).json(),{
-    rows:[{path:"/east",hosts:2,direct:1,conflicting:true},
+    rows:[{path:"/east",hosts:2,direct:1,conflicting:false},
           {path:"/east/branch",hosts:1,direct:1,conflicting:false}],unassigned:1});
   assert.deepEqual(await (await liveTree(activeSite,"/east")).json(),{
     rows:[{path:"/east/branch",hosts:1,direct:1,conflicting:false}],unassigned:1});
@@ -1349,7 +1359,18 @@ async function test() {
   const restoredTree = await (await liveTree(site)).json();
   assert(restoredTree.rows.some(row=>row.path==="/region"));
   assert(!restoredTree.rows.some(row=>row.path==="/other"));
-  console.log("PASS active folder tree, subtree totals, conflict detection, cursor, site isolation and restore");
+  const [raceFirst, raceSecond] = await Promise.all([
+    createActiveHost("race-first"),createActiveHost("race-second")
+  ]);
+  const competing = await Promise.all([
+    prepareActive(raceFirst,[{...parent("north"),name:"race"}]),
+    prepareActive(raceSecond,[{...parent("south"),name:"race"}])
+  ]);
+  const results = await Promise.all(competing.map(folderWrite));
+  assert.deepEqual(results.map(response=>response.status).sort(),[200,409]);
+  assert.deepEqual((await (await liveTree(activeSite,"/east/branch")).json()).rows,
+    [{path:"/race",hosts:1,direct:1,conflicting:false}]);
+  console.log("PASS active folder tree, subtree totals, conflict rejection, concurrent approvals, cursor, site isolation and restore");
   console.log("PASS DOM host restore, grouped preview and admin-only endpoints");
   console.log("PASS DOM host management and service discovery");
   if (process.env.GITHUB_ACTIONS === "true" && process.env.TEST_PULL === "1") {
