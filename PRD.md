@@ -516,6 +516,8 @@ Untuk failover PostgreSQL fisik di lab, `scripts/test-db-failover.sh` harus memb
 5. Jalankan `scripts/test-endurance-scale.py` sebagai uji terpisah pada lab dengan ruang disk memadai. Fixture 21,6 juta observasi dari SQL langsung mengukur skalabilitas audit akhir; gelombang HTTP tambahan mengukur ingest, daftar, filter, dashboard dan XLSX saat histori besar. Hasil satu gelombang bukan endurance kontinu.
 6. Ulangi dengan profil layanan representatif, kueri interaktif, gangguan konektivitas, replay dan ekspor serentak. Laporkan selisih antara tiga metrik dan jumlah layanan nyata. Jangan menganggap tiga metrik setara dengan seluruh layanan satu host.
 
+Uji Chrome v19 memakai 10.000 host/200.000 layanan sintetis dengan delapan penulis loopback pada site terpisah (hingga 1.000 host tambahan). Verifikasi bahwa setiap interaksi daftar/filter memiliki permintaan API yang beririsan dengan ingest yang diakui; ukur latensi API/render/interaksi, serta audit jumlah host, layanan, histori nilai dan nilai aktif terhadap laporan yang diakui. Uji singkat tidak menggantikan endurance.
+
 ## 16. Roadmap dan gerbang rilis
 
 Angka di kolom pertama menandai urutan pekerjaan. Versi paket ditentukan oleh [Cargo.toml](Cargo.toml). Perubahan cabang kandidat tidak mengubah halaman default main atau GitHub Releases.

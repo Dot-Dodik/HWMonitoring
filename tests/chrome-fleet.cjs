@@ -1,5 +1,7 @@
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { spawn, execFileSync } = require("node:child_process");
+const { performance } = require("node:perf_hooks");
+const http = require("node:http");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -59,8 +61,8 @@ async function measureFleet(secret, prefix) {
   const host = i => prefix + String(i).padStart(5, "0");
   const firstName = () => el("matrixRows").rows[0]?.cells[1]?.textContent.trim();
   const timings = {
-    page: { api: [], render: [], end_to_end: [] },
-    filter: { api: [], render: [], end_to_end: [] },
+    page: { api: [], render: [], end_to_end: [], api_windows: [] },
+    filter: { api: [], render: [], end_to_end: [], api_windows: [] },
   };
 
   await wait(() => el("signin")?.onsubmit && el("hostQ")?.oninput, "page was not ready");
@@ -109,6 +111,10 @@ async function measureFleet(secret, prefix) {
     timings[kind].api.push(resource.responseEnd - resource.startTime);
     timings[kind].render.push(rendered - resource.responseEnd);
     timings[kind].end_to_end.push(rendered - started);
+    timings[kind].api_windows.push([
+      performance.timeOrigin + resource.startTime,
+      performance.timeOrigin + resource.responseEnd,
+    ]);
   };
 
   for (let page = 1; page <= 6; page++) {
@@ -129,12 +135,135 @@ async function measureFleet(secret, prefix) {
   return timings;
 }
 
+// A distinct synthetic site keeps the browsed fleet's state counts stable.
+// The hardcoded loopback endpoint and CI guards in main prohibit external targets.
+const ingestSite = "chrome-load";
+function queryLabDb(sql) {
+  return execFileSync("docker", [
+    "compose", "exec", "-T", "db", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+    "-U", "rustmon", "-d", "rustmon", "-F", "\t", "-c", sql,
+  ], { encoding: "utf8", timeout: 20000, maxBuffer: 2 * 1024 * 1024 }).trim();
+}
+
+function startLoad(token) {
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 8 });
+  const observations = new Map();
+  const intervals = [];
+  let running = true;
+  let failure = null;
+  const epoch = () => performance.timeOrigin + performance.now();
+  const cutoff = performance.now() + 45000;
+  function report(host, cpu) {
+    const body = JSON.stringify({ site: ingestSite, host, cpu, memory: 33, disk: 44 });
+    return new Promise((resolve, reject) => {
+      const began = epoch();
+      const req = http.request({
+        hostname: "127.0.0.1", port: 8080, path: "/api/ingest", method: "POST", agent,
+        headers: {
+          "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body),
+          "Authorization": "Bearer " + token,
+        },
+      }, res => {
+        res.resume();
+        res.once("error", () => reject(Error("synthetic ingest response failed")));
+        res.once("end", () => {
+          if (res.statusCode !== 204) reject(Error("synthetic ingest HTTP " + res.statusCode));
+          else resolve([began, epoch()]);
+        });
+      });
+      req.setTimeout(10000, () => req.destroy(Error("synthetic ingest timeout")));
+      req.once("error", () => reject(Error("synthetic ingest request failed")));
+      req.end(body);
+    });
+  }
+  const workers = Array.from({ length: 8 }, (_, worker) => (async () => {
+    // Per-worker host partitions prevent overlapping writes to the same host.
+    for (let i = 0; running && i < 2000 && performance.now() < cutoff; i++) {
+      const host = "chrome-writer-" + String(worker * 125 + i % 125).padStart(4, "0");
+      const cpu = 1 + i % 90;
+      intervals.push(await report(host, cpu));
+      const previous = observations.get(host);
+      const cpuValues = previous?.cpuValues ?? [];
+      cpuValues.push(cpu);
+      observations.set(host, { reports: cpuValues.length, cpu, cpuValues });
+    }
+  })().catch(error => {
+    failure ??= error;
+    running = false;
+  }));
+  return {
+    async stop() {
+      running = false;
+      try {
+        await Promise.all(workers);
+        if (failure) throw failure;
+        assert.ok(intervals.length > 0, "no acknowledged reports");
+        return { intervals, observations };
+      } finally {
+        agent.destroy();
+      }
+    },
+  };
+}
+
+function auditLoad(load, timings) {
+  const { intervals, observations } = load;
+  let overlapping = 0;
+  for (const kind of ["page", "filter"]) {
+    const windows = timings[kind].api_windows;
+    assert.equal(windows.length, 12);
+    for (const [start, end] of windows) {
+      assert.ok(Number.isFinite(start) && Number.isFinite(end) && end > start);
+      assert.ok(intervals.some(([a, b]) => a < end && b > start),
+                kind + " API request had no acknowledged ingest overlap");
+      overlapping++;
+    }
+  }
+  assert.equal(Number(queryLabDb("SELECT count(*) FROM monitored_hosts WHERE site='chrome-load'")),
+               observations.size, "wrong stored host count");
+  const rows = queryLabDb(
+    "SELECT c.host,c.service,count(s.check_id),c.value,string_agg(s.value::text,',' ORDER BY s.value) FROM checks c " +
+    "LEFT JOIN samples s ON s.check_id=c.id WHERE c.site='chrome-load' " +
+    "GROUP BY c.id ORDER BY c.host,c.service"
+  ).split("\n");
+  assert.equal(rows.length, observations.size * 3);
+  const seen = new Set();
+  let verifiedSamples = 0;
+  for (const row of rows) {
+    const [host, service, count, value, historical] = row.split("\t");
+    const expected = observations.get(host);
+    assert.ok(expected, "unexpected stored host");
+    const measurements = { CPU: expected.cpu, Memory: 33, "Filesystem /": 44 };
+    assert.ok(Object.hasOwn(measurements, service), "unexpected stored service");
+    assert.ok(!seen.has(host + "/" + service), "duplicate stored service");
+    seen.add(host + "/" + service);
+    assert.equal(Number(count), expected.reports, "lost or duplicated samples");
+    assert.equal(Number(value), measurements[service], "wrong latest value");
+    const values = service === "CPU" ? [...expected.cpuValues].sort((a,b) => a-b) :
+      Array(expected.reports).fill(measurements[service]);
+    assert.deepEqual(historical.split(",").map(Number), values, "wrong historical values");
+    verifiedSamples += Number(count);
+  }
+  assert.equal(verifiedSamples, intervals.length * 3);
+  console.log("Chrome mixed ingest " + JSON.stringify({
+    inventory_hosts: 10000, inventory_services: 200000, writers: 8,
+    additional_load_hosts: observations.size, acknowledged_reports: intervals.length,
+    verified_samples: verifiedSamples, overlapping_browser_api_requests: overlapping,
+    mode: "short-browser-concurrency", endurance_24h: false,
+  }));
+  console.log("PASS concurrent ingest overlap, per-host counts, history and latest values");
+}
+
 async function main() {
   assert.equal(process.env.GITHUB_ACTIONS, "true", "GitHub-hosted Compose fixture only");
   assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted", "disposable hosted runner required");
   assert.equal(process.env.TEST_PULL, "1", "disposable Compose profile required");
   const token = process.env.VIEWER_TOKEN;
   assert.ok(token, "synthetic viewer token required");
+  const agentToken = process.env.AGENT_TOKEN;
+  assert.ok(agentToken, "synthetic ingest token required");
+  assert.equal(queryLabDb("SELECT count(*) FROM monitored_hosts WHERE site='chrome-load'"), "0");
+  assert.equal(queryLabDb("SELECT count(*) FROM checks WHERE site='chrome-load'"), "0");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hwmon-fleet-chrome-"));
   const chrome = spawn("google-chrome", [
     "--headless", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run",
@@ -164,12 +293,18 @@ async function main() {
       if (i >= 200) throw Error("Compose page did not open");
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    const outcome = await send("Runtime.evaluate", {
-      expression: "(" + measureFleet.toString() + ")(" + JSON.stringify(token) + "," +
-        JSON.stringify(prefix) + ")",
-      awaitPromise: true,
-      returnByValue: true,
-    }, sessionId);
+    const load = startLoad(agentToken);
+    let outcome, result;
+    try {
+      outcome = await send("Runtime.evaluate", {
+        expression: "(" + measureFleet.toString() + ")(" + JSON.stringify(token) + "," +
+          JSON.stringify(prefix) + ")",
+        awaitPromise: true,
+        returnByValue: true,
+      }, sessionId);
+    } finally {
+      result = await load.stop();
+    }
     if (outcome.exceptionDetails) {
       const errors = [
         "page was not ready", "viewer sign-in failed", "first fleet page missing",
@@ -180,6 +315,7 @@ async function main() {
       const reason = errors.find(value => reported === "Error: " + value);
       throw Error("Chrome fleet probe failed" + (reason ? ": " + reason : ""));
     }
+    auditLoad(result, outcome.result.value);
     for (const kind of ["page", "filter"]) {
       const budgets = { api: kind === "page" ? 1500 : 1000, render: 1000 };
       for (const stage of ["api", "render", "end_to_end"]) {

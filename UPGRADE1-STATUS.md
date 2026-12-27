@@ -285,3 +285,7 @@ Statistik metrik XLSX satu host menerima rentang tanggal UTC inklusif maksimum 3
 ## Integritas restore Compose v20 · 28 Desember 2026
 
 [CI 11804be](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52142763820/job/161235328195) lulus uji 10.000 host / 200.000 layanan Chrome dengan semua ambang API/render. Perluasan restore Compose menguji penolakan backup rusak, digest sampel identik, ID image container yang berjalan, nilai API tanpa resend serta waktu monotonic DB/TLS/HTTP. Sintaks dan fixture lokal lulus, Compose aktual menunggu CI. Bukan bukti pemulihan VM atau endurance.
+
+## Ingest bersamaan dengan Chrome v19 · 28 Desember 2026
+
+[CI 4912370](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52144411746/job/161240543894) lulus lima workflow, termasuk restore Compose dengan checksum, digest, image dan nilai API tepat. Perluasan Chrome menjalankan delapan penulis pada site sintetis terpisah; semua 24 permintaan daftar/filter wajib overlap dengan ingest 204, lalu inventaris dan nilai sampel diaudit per host/layanan, termasuk histori dan nilai aktif. Sintaks dan fixture audit lokal lulus; integrasi menunggu CI. Belum endurance, bukan bukti VM atau produksi.
