@@ -3364,7 +3364,7 @@
           const hostRequired = !box.hidden || scope.value === "rrd";
           $("bookHostLabel").textContent = hostRequired ? "Host (wajib)" : "Host (opsional)";
           target.placeholder = hostRequired ? "Pilih satu host" : "Semua host di site";
-          $("matrixLegend").textContent = (full ? "Grafik opsional · " : "") + "Pilih 2–8 layanan dengan satuan sama";
+          $("matrixLegend").textContent = full ? "Grafik opsional · Pilih 2–8 layanan dengan satuan sama" : "Pilih 1–8 layanan dengan satuan sama";
           target.required = hostRequired;
           choices.replaceChildren();
           if (!groupBox.hidden && groupSite !== picker.value) {
@@ -3471,8 +3471,9 @@
           }
           const picked = Array.from(choices.querySelectorAll("input:checked"));
           if (kind === "rrd_matrix" || (kind === "full" && picked.length)) {
-            if (picked.length < 2 || picked.length > 8 || new Set(picked.map(i=>i.dataset.unit)).size !== 1) {
-              $("hostError").textContent = "Pilih 2–8 layanan dengan satuan sama.";
+            const minimum = kind === "rrd_matrix" ? 1 : 2;
+            if (picked.length < minimum || picked.length > 8 || new Set(picked.map(i=>i.dataset.unit)).size !== 1) {
+              $("hostError").textContent = "Pilih " + minimum + "–8 layanan dengan satuan sama.";
               return;
             }
             query.set("services",picked.map(i=>i.value).join("||"));

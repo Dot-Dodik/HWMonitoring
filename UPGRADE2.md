@@ -646,7 +646,7 @@ Acuan baca saja [portal AddOn pada 80693af](https://github.com/Dot-Dodik/AddOn-c
 | Cakupan AddOn | HWMonitoring pada kandidat | Selisih yang terbuka |
 | --- | --- | --- |
 | `full` | Workbook gabungan untuk satu, beberapa atau pola host. Ketiga pilihan tetap memakai cakupan `full`. | Isi dan grafik perlu dibandingkan pada dataset yang sama. |
-| `live_services` | Status layanan aktif pada host enabled dengan penanda CURRENT, STALE atau VANISHED. | Query kandidat hanya mengosongkan nilai numerik untuk unit status. AddOn mendokumentasikan pengosongan nilai saat offline. Bandingkan sampel terakhir pada host offline. |
+| `live_services` | Status layanan aktif pada host enabled dengan penanda CURRENT, STALE atau VANISHED. | Query kandidat mengosongkan nilai numerik untuk unit status. Bukti kode AddOn yang sudah dibaca menunjukkan sel kosong pada matriks bila titik tidak tersedia. Perbandingan perilaku nilai terakhir pada laporan live tetap terbuka. |
 | `host_sla` dan `service_sla` | Dua cakupan 24 jam. | Preset dan rentang lain belum tersedia di cakupan ini. |
 | `alerts` | Rolling 24 jam atau rentang tanggal UTC inklusif sampai 31 hari. | Preset menit dan jam serta rentang lebih panjang belum tersedia. |
 | `rrd_matrix` | Sampel PostgreSQL dibagi ke 288 interval lima menit selama 24 jam. | Samakan interval dan data contoh sebelum membandingkan hasil dengan RRD dan Excel. |
@@ -686,4 +686,8 @@ Laporan → Excel → Riwayat kejadian menerima sembilan rentang bergulir dari 5
 
 Laporan → Excel → Matriks dan grafik menerima 14 preset `range` dari 5 menit sampai 1.460 hari untuk 2–8 layanan satu host dengan satuan yang sama. Resolusi memakai preset ekspor historis yang sama. Default dan matriks di workbook gabungan tetap 288 interval lima menit untuk 24 jam. Rentang lebih dari 24 jam memakai bucket UTC yang lengkap, dengan akhir pada batas interval terakhir. Sampel mentah dan bucket arsip yang terliput dihitung sesuai jumlah observasi. Sel kosong tetap menjadi gap grafik. Batas referensi seri mengikuti jumlah baris aktual.
 
-Fixture memeriksa semua preset, formula referensi seri, sel kosong, rerata berbobot, penolakan preset tak dikenal dan isolasi satuan. Hasil ini untuk workbook kandidat di lab sintetis. Evaluasi Excel operator serta pembandingan numerik dan visual dengan RRD AddOn masih terbuka.
+[CI 94eb805](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52032394810/job/160881741820) lulus uji semua preset, formula referensi seri, sel kosong, rerata berbobot, penolakan preset tak dikenal dan isolasi satuan. Hasil ini untuk workbook kandidat di lab sintetis. Evaluasi Excel operator serta pembandingan numerik dan visual dengan RRD AddOn masih terbuka.
+
+### v18 · Grafik Excel satu layanan · 27 Desember 2026
+
+Matriks dan Grafik menerima satu sampai delapan layanan aktif pada satu host. Workbook untuk satu layanan menghasilkan satu seri grafik, tetap mempertahankan gap pada interval kosong, serta mengikuti preset terpilih. Workbook gabungan dengan opsi perbandingan tetap memerlukan dua layanan. Pada [sumber AddOn 80693af](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/80693af45dff45dcd2374df6d56f0301ddc1bc19/crates/cmk-exporter/src/main.rs), grafik dibentuk ketika daftar seri tidak kosong dan sel matriks tanpa titik ditulis kosong. Perbandingan ini hanya memeriksa pemilihan seri dan representasi data kosong pada sumber.

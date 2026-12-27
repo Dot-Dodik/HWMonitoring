@@ -936,6 +936,14 @@ def comparison_workbooks(port, admin, sql):
                        if c.find("{*}v") is not None]
             assert len(numbers) == 1 and numbers[0][0] == "B"
             assert abs(numbers[0][1] - 50 / 3) < 1e-8
+    with fetch("rrd_matrix", ["Loss A"], range_="5m") as book:
+        sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        assert len(sheet.findall(".//{*}row")) == 6
+        chart = ElementTree.fromstring(book.read("xl/charts/chart1.xml"))
+        assert len(chart.findall(".//{*}ser")) == 1
+        assert chart.find(".//{*}dispBlanksAs").get("val") == "gap"
+    fetch("rrd_matrix", code=400)
+    fetch("full", ["Loss A"], code=400)
     fetch("rrd_matrix", names, range_="8d", code=400)
     fetch("full", names, range_="7d", code=400)
     print("PASS fourteen matrix presets, weighted archive, chart bounds, gaps and scope validation")

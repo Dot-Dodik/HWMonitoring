@@ -727,9 +727,14 @@ async function test() {
   assert.equal($("bookHost").required,true);
   const metrics = Array.from($("matrixChoices").querySelectorAll('input[data-unit="%"]'));
   assert.ok(metrics.length >= 2);
+  filename = "";
+  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.match($("hostError").textContent,/1–8 layanan/);
+  assert.equal(filename,"");
   metrics[0].checked = true;
   await $("scopeBook").onsubmit({preventDefault(){}});
-  assert.match($("hostError").textContent,/satuan sama/);
+  assert.equal($("hostError").textContent,"");
+  assert.equal(filename,"hwmonitoring-rrd_matrix.xlsx");
   metrics[1].checked = true;
   await $("scopeBook").onsubmit({preventDefault(){}});
   assert.equal(filename,"hwmonitoring-rrd_matrix.xlsx");

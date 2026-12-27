@@ -199,8 +199,7 @@ fn sla_sheet(data: Rows, hosts: bool) -> Worksheet {
     }
 }
 
-// Align all targets to the same 288 five-minute intervals. Missing values
-// stay blank, including targets that have no observations in this window.
+// Every selected series uses the same time grid, including its missing intervals.
 #[derive(Clone, Copy)]
 struct MatrixWindow {
     seconds: i32,
@@ -374,7 +373,7 @@ pub async fn metrics(
     Ok(Json(rows.iter().map(|row| row.get(0)).collect()))
 }
 
-fn selected_names(raw: &str) -> Result<Vec<String>> {
+fn selected_names(raw: &str, minimum: usize) -> Result<Vec<String>> {
     let mut names = Vec::new();
     for name in raw.split("||") {
         if name.is_empty() || name.len() > 256 || names.len() >= 8 {
@@ -385,7 +384,7 @@ fn selected_names(raw: &str) -> Result<Vec<String>> {
         }
         names.push(name.to_owned());
     }
-    if names.len() < 2 {
+    if names.len() < minimum {
         return Err(Code::BAD_REQUEST);
     }
     Ok(names)
@@ -864,7 +863,7 @@ pub async fn download(
                 let host = host.as_deref().ok_or(Code::BAD_REQUEST)?;
                 let names = services
                     .as_deref()
-                    .map(selected_names)
+                    .map(|services| selected_names(services, 2))
                     .transpose()?
                     .unwrap_or_default();
                 (ReportTarget::Exact(host), names)
@@ -910,7 +909,7 @@ pub async fn download(
         }
         Scope::RrdMatrix => {
             let host = host.ok_or(Code::BAD_REQUEST)?;
-            let names = selected_names(services.as_deref().unwrap_or_default())?;
+            let names = selected_names(services.as_deref().unwrap_or_default(), 1)?;
             let targets = vec![host.as_str(); names.len()];
             let (seconds, _) = range.unwrap_or_default().window();
             let (seconds, step) = export::Period::from_seconds(seconds).window()?;
