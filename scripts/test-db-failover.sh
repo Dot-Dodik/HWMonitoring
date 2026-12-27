@@ -6,7 +6,7 @@ dir=$(mktemp -d)
 stage=allocate
 diagnostics() {
   echo "FAIL disposable database failover: stage=$stage" >&2
-  for log in a.log b.log server-initial.log server-promote.log; do
+  for log in a.log b.log server-initial.log server-promote.log server-recover.log; do
     if [ -f "$dir/$log" ]; then
       echo "===== $log (last 60 lines, fixture credentials redacted) =====" >&2
       tail -n 60 "$dir/$log" | sed \
@@ -122,13 +122,17 @@ done
 test "$replayed" = t
 test "$(sql "$standby" "$count")" = "$before"
 test "$(fingerprint "$standby" "")" = "$digest"
+# Both loss scenarios must terminate the old API process before restarting it.
+wait_api_exit() {
+  for i in $(seq 1 50); do kill -0 "$api" 2>/dev/null || break; sleep .1; done
+  if kill -0 "$api" 2>/dev/null; then return 1; fi
+  wait "$api" || test "$?" -eq 1 || return 1
+  api=
+}
 # Fence primary before promotion. Simulate the container restart policy.
 stage=fence
 pg_ctl -D "$dir/a" -m fast -w -t 30 stop
-for i in $(seq 1 50); do kill -0 "$api" 2>/dev/null || break; sleep .1; done
-if kill -0 "$api" 2>/dev/null; then exit 1; fi
-wait "$api" || test "$?" -eq 1
-api=
+wait_api_exit
 stage=read-only-rejection
 start_api promote
 sleep 1
@@ -148,3 +152,97 @@ test "$(sql "$standby" "$count")" -gt "$before"
 test "$(fingerprint "$standby" "where ts <= '$cutoff'::timestamptz")" = "$digest"
 echo 'PASS exact sample digest before replay, after promotion and after new writes'
 echo 'PASS standby replay, fencing, read-only rejection, promotion and agent writes'
+# A deterministic acknowledged report lets us verify the read path after an
+# unclean shutdown without masking lost data by resending the report.
+probe() {
+  env -i PATH="$PATH" LAB_PORT="$api_port" LAB_ADMIN="$admin" LAB_AGENT="$token" \
+    python3 - "$1" "$2" <<'PYPROBE'
+import json
+import os
+import sys
+from contextlib import closing
+from http.client import HTTPConnection
+
+mode, generation = sys.argv[1], int(sys.argv[2])
+assert mode in ("write", "read") and generation in (1, 2)
+port = int(os.environ["LAB_PORT"])
+cpu, memory, disk = 16 + generation, 27 + generation, 38 + generation
+if mode == "write":
+    payload = json.dumps(dict(site="test", host="crash-probe",
+                              cpu=cpu, memory=memory, disk=disk))
+    with closing(HTTPConnection("127.0.0.1", port, timeout=10)) as conn:
+        conn.request("POST", "/api/ingest", payload, {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + os.environ["LAB_AGENT"],
+        })
+        response = conn.getresponse()
+        assert response.status == 204, response.status
+        response.read()
+with closing(HTTPConnection("127.0.0.1", port, timeout=10)) as conn:
+    conn.request("GET", "/api/dashboard?site=test&q=crash-probe", headers={
+        "Authorization": "Bearer " + os.environ["LAB_ADMIN"],
+    })
+    response = conn.getresponse()
+    assert response.status == 200, response.status
+    result = json.load(response)
+    assert result["matches"] == 3 and len(result["rows"]) == 3
+    assert all(row["host"] == "crash-probe" for row in result["rows"])
+    values = {row["service"]: row["value"] for row in result["rows"]}
+    assert values == {"CPU": cpu, "Memory": memory, "Filesystem /": disk}, values
+PYPROBE
+}
+monotonic_ns() { python3 -c 'import time; print(time.monotonic_ns())'; }
+stage=crash-probe-write
+# Fixture durability settings must not be disabled.
+test "$(sql "$standby" 'SHOW fsync')" = on
+test "$(sql "$standby" 'SHOW full_page_writes')" = on
+test "$(sql "$standby" 'SHOW synchronous_commit')" = on
+before_probe=$(sql "$standby" "$count")
+probe write 1
+crash_count=$(sql "$standby" "$count")
+test "$crash_count" -eq "$((before_probe + 3))"
+crash_digest=$(fingerprint "$standby" "")
+crash_cutoff=$(sql "$standby" 'select max(ts) from samples')
+test -n "$crash_cutoff"
+started=$(sql "$standby" 'select pg_postmaster_start_time()')
+test -n "$started"
+stage=immediate-stop
+crash_start=$(monotonic_ns)
+# Immediate shutdown has no clean shutdown checkpoint. It is not power loss.
+pg_ctl -D "$dir/b" -m immediate -w -t 30 stop
+LC_ALL=C pg_controldata -D "$dir/b" | grep -Eq '^Database cluster state:[[:space:]]+in production$'
+wait_api_exit
+stage=crash-restart
+start_db b "$standby"
+test "$(sql "$standby" 'select pg_is_in_recovery()')" = f
+restarted=$(sql "$standby" 'select pg_postmaster_start_time()')
+test -n "$restarted"
+test "$restarted" != "$started"
+test "$(sql "$standby" "$count")" = "$crash_count"
+test "$(fingerprint "$standby" "")" = "$crash_digest"
+db_ready=$(monotonic_ns)
+stage=crash-read
+start_api recover
+ready
+probe read 1
+test "$(sql "$standby" "$count")" = "$crash_count"
+test "$(fingerprint "$standby" "")" = "$crash_digest"
+read_ready=$(monotonic_ns)
+stage=crash-new-write
+probe write 2
+test "$(sql "$standby" "$count")" -eq "$((crash_count + 3))"
+test "$(fingerprint "$standby" "where ts <= '$crash_cutoff'::timestamptz")" = "$crash_digest"
+write_ready=$(monotonic_ns)
+python3 - "$crash_start" "$db_ready" "$read_ready" "$write_ready" "$crash_count" <<'PYTIMING'
+import json
+import sys
+start, db, read, write, samples = map(int, sys.argv[1:])
+assert start <= db <= read <= write and samples > 0
+print(json.dumps(dict(profile="immediate-db-stop",
+    db_verified_seconds=round((db-start)/1e9, 3),
+    http_read_verified_seconds=round((read-start)/1e9, 3),
+    http_write_verified_seconds=round((write-start)/1e9, 3),
+    pre_crash_samples=samples, recovered_samples=samples,
+    post_recovery_samples=samples+3, physical_power_loss=False)))
+PYTIMING
+echo 'PASS unclean PostgreSQL restart, exact sample digest, HTTP read without resend and new write'
