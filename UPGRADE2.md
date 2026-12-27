@@ -697,3 +697,5 @@ Matriks dan Grafik menerima satu sampai delapan layanan aktif pada satu host. Wo
 Workbook gabungan menerima 14 preset grafik ketika layanan pembanding dipilih. Ini berlaku untuk satu host, daftar host yang dipilih, atau pola host. Ringkasan memisahkan jendela SLA dan kejadian 24 jam dari rentang grafik, resolusi, dan awal bucket UTC yang dipakai. Tanpa pilihan rentang, kontrak grafik lama tetap memakai 24 jam. API menolak preset pada workbook gabungan tanpa grafik.
 
 Fixture memeriksa workbook untuk ketiga cara pemilihan host, batas referensi native chart, jendela SLA yang tetap 24 jam, dan parameter yang dikirim form. Bukti ini untuk workbook kandidat pada lab sintetis. Kesetaraan dengan RRD AddOn dan penerimaan operator Excel masih terbuka.
+
+[CI a12bd1d](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52034802316/job/160889563305) gagal pada pemeriksaan format Rust. Koreksi ini menerapkan dua perubahan baris yang diminta `rustfmt`. [Benchmark pada commit yang sama](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52034802316/job/160889563036) lulus ketiga skenario workbook gabungan.

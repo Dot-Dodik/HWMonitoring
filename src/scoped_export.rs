@@ -826,7 +826,10 @@ pub async fn download(
         range,
     } = selection;
     if range.is_some()
-        && !matches!(scope, Scope::Rrd | Scope::RrdMatrix | Scope::Alerts | Scope::Full)
+        && !matches!(
+            scope,
+            Scope::Rrd | Scope::RrdMatrix | Scope::Alerts | Scope::Full
+        )
     {
         return Err(Code::BAD_REQUEST);
     }
@@ -956,7 +959,10 @@ pub async fn download(
                 .await
                 .map_err(db_err)?;
             let data = tx
-                .query(MATRIX, &[&site, &targets, &names, &window.seconds, &window.step])
+                .query(
+                    MATRIX,
+                    &[&site, &targets, &names, &window.seconds, &window.step],
+                )
                 .await
                 .map_err(db_err)?;
             tx.commit().await.map_err(db_err)?;
