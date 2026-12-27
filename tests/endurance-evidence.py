@@ -212,7 +212,8 @@ class Evidence(unittest.TestCase):
                             batch=100, binary_identity="proc-exe-v1", running_server_sha256=digest,
                             visibility_probe="cpu-v1", telemetry="p99-rss-v1",
                             lab_telemetry="postgres-rss-v1", runner_logical_cpus=4,
-                            cpu_telemetry="proc-cpu-v1", cpu_ticks_per_second=100)
+                            cpu_telemetry="proc-cpu-v1", cpu_ticks_per_second=100,
+                            final_inventory="raw-series-v1")
         for i, row in enumerate(self.rows[1:-1], 1):
             elapsed = (i-1)*4 + .5
             row.update(mode="smoke", run_id="a"*32, verified_samples=300*i,
@@ -224,7 +225,10 @@ class Evidence(unittest.TestCase):
                        runner_ram_kib=8192, runner_available_kib=4096)
         self.rows[-1].update(mode="smoke", hosts=100, rounds=3, run_id="a"*32,
                              accepted=300, verified_samples=900, seconds=12, utc=stamp(12.1),
-                             running_server_sha256=digest)
+                             running_server_sha256=digest, audit_seconds=0.01,
+                             final_inventory=dict(checks=300, hosts=100, active_checks=300,
+                                                  samples=900, min_samples_per_check=3,
+                                                  max_samples_per_check=3))
         for i, row in enumerate(self.rows):
             row.update(runner_cpu_total_ticks=1000+100*i, runner_cpu_busy_ticks=200+25*i,
                        server_cpu_ticks=10+i, server_start_ticks=42)
@@ -240,6 +244,7 @@ class Evidence(unittest.TestCase):
                           result["verified_samples"]), (100, 3, 300, 900))
         self.assertTrue(result["binary_checked"])
         self.assertTrue(result["cpu_telemetry_recorded"])
+        self.assertTrue(result["final_inventory_checked"])
         self.assertEqual(result["probe_to_dashboard_p95_ms"], 4)
         with self.assertRaises(ValueError):
             verify(self.path, binary)
@@ -260,6 +265,55 @@ class Evidence(unittest.TestCase):
         del self.rows[0]["cpu_telemetry"]
         with self.assertRaises(ValueError):
             smoke_check()
+
+    def test_final_inventory_evidence(self):
+        self.assertFalse(self.check()["final_inventory_checked"])
+        self.rows[0]["final_inventory"] = "raw-series-v1"
+        expected = dict(checks=30000, hosts=10000, active_checks=30000, samples=21600000,
+                        min_samples_per_check=720, max_samples_per_check=720)
+        self.rows[-1].update(final_inventory=dict(expected), audit_seconds=109, utc=stamp(86510))
+        result = self.check()
+        self.assertTrue(result["final_inventory_checked"])
+        self.assertEqual(result["final_inventory"]["samples"], 21600000)
+        self.assertEqual(result["audit_seconds"], 109)
+        for key, invalid in [("checks", 30001), ("hosts", True), ("active_checks", 29999),
+                             ("samples", 21599999), ("min_samples_per_check", 719),
+                             ("max_samples_per_check", 721)]:
+            with self.subTest(key=key):
+                self.rows[-1]["final_inventory"][key] = invalid
+                with self.assertRaises(ValueError):
+                    self.check()
+                self.rows[-1]["final_inventory"][key] = expected[key]
+        for bad in [-1, 126, True, float("nan"), 0]:
+            self.rows[-1]["audit_seconds"] = bad
+            with self.assertRaises(ValueError):
+                self.check()
+        self.rows[-1]["audit_seconds"] = 109
+        self.rows[1]["final_inventory"] = expected
+        with self.assertRaises(ValueError):
+            self.check()
+        del self.rows[1]["final_inventory"]
+        del self.rows[-1]["final_inventory"]
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_final_inventory_sampler(self):
+        import sys
+        sys.path.insert(0, str(Path("scripts").resolve()))
+        try:
+            from endurance import final_inventory
+        finally:
+            sys.path.pop(0)
+        def sql(query):
+            self.assertIn("SET statement_timeout = '120s'", query)
+            self.assertIn("FULL JOIN per_check", query)
+            return "300|100|300|900|3|3"
+
+        self.assertEqual(final_inventory(sql, 100, 3)["samples"], 900)
+        for invalid in ["300|100|300|899|2|3", "300|100|299|900|3|3",
+                        "300|100|300|900|2|4", "bad", ""]:
+            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                final_inventory(lambda _: invalid, 100, 3)
 
     def test_cpu_telemetry(self):
         self.add_probes()

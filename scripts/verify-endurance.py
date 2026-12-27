@@ -61,6 +61,26 @@ def summarize_cpu(rows, seconds, lab):
     return result
 
 
+def verify_final_inventory(rows, hosts, rounds):
+    first, last = rows[0], rows[-1]
+    enabled = any("final_inventory" in row or "audit_seconds" in row for row in rows)
+    if not enabled:
+        return dict(final_inventory_checked=False, final_inventory=None, audit_seconds=None)
+    require(first.get("final_inventory") == "raw-series-v1"
+            and "audit_seconds" not in first
+            and all("final_inventory" not in row and "audit_seconds" not in row for row in rows[1:-1]),
+            "final inventory identity")
+    inventory, audit_seconds = last.get("final_inventory"), last.get("audit_seconds")
+    expected = dict(checks=hosts*3, hosts=hosts, active_checks=hosts*3, samples=hosts*3*rounds,
+                    min_samples_per_check=rounds, max_samples_per_check=rounds)
+    require(isinstance(inventory, dict) and set(inventory) == set(expected)
+            and all(type(inventory[key]) is int and inventory[key] == value
+                    for key, value in expected.items()), "final retained samples per series")
+    require(type(audit_seconds) in (int, float) and math.isfinite(audit_seconds)
+            and 0 <= audit_seconds <= 125, "final inventory audit duration")
+    return dict(final_inventory_checked=True, final_inventory=inventory, audit_seconds=audit_seconds)
+
+
 def verify(path, server=None, *, smoke=False):
     mode, hosts, interval, rounds = ("smoke", 100, 4, 3) if smoke else ("24h", 10000, 120, 720)
     require(not smoke or server is not None, "smoke requires server binary")
@@ -170,19 +190,22 @@ def verify(path, server=None, *, smoke=False):
                     f"probe consistency {i}")
             visible.append(total)
             search.append(read)
+    inventory = verify_final_inventory(rows, hosts, rounds)
+    audit_seconds = inventory["audit_seconds"] or 0
     duration = (datetime.fromisoformat(last["utc"]) - origin).total_seconds()
     require(last["event"] == "passed" and last["hosts"] == hosts
             and last["rounds"] == rounds and type(last["accepted"]) is int
             and last["accepted"] == hosts * rounds
             and duration >= wall and last["seconds"] >= elapsed
-            and interval*rounds <= last["seconds"] <= interval*rounds + min(15, interval) and abs(duration-last["seconds"]) < 10,
+            and interval*rounds <= last["seconds"] <= interval*rounds + min(15, interval) and abs(duration-last["seconds"]-audit_seconds) < 10,
             "completion")
     cpu = summarize_cpu(rows, last["seconds"], lab)
     if smoke:
-        require(runtime_identity and telemetry and lab and cpu["cpu_telemetry_recorded"],
+        require(runtime_identity and telemetry and lab and cpu["cpu_telemetry_recorded"]
+                and inventory["final_inventory_checked"],
                 "smoke requires current telemetry and runtime binary identity")
     rank95 = math.ceil(rounds * .95) - 1
-    return dict(**cpu, mode=mode, endurance_24h=not smoke, hosts=hosts, rounds=rounds,
+    return dict(**cpu, **inventory, mode=mode, endurance_24h=not smoke, hosts=hosts, rounds=rounds,
                 start=first["utc"], end=last["utc"], seconds=last["seconds"],
                 run_id=run_id, verified_samples=last.get("verified_samples"),
                 server_sha256=digest, binary_checked=server is not None,

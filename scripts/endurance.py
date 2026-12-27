@@ -100,6 +100,28 @@ def check_cpu_progress(previous, current, final=False):
         raise RuntimeError("CPU counters or server process identity changed")
 
 
+def final_inventory(sql, hosts, rounds):
+    """Audit all raw sample series in the disposable DB without loading rows in Python."""
+    observed = sql("""SET statement_timeout = '120s';
+        WITH per_check AS (
+            SELECT check_id, count(*) AS n FROM samples GROUP BY check_id
+        )
+        SELECT count(*), count(DISTINCT c.host),
+            count(*) FILTER (WHERE c.site='synthetic' AND c.decision='active'),
+            coalesce(sum(p.n),0), coalesce(min(coalesce(p.n,0)),0),
+            coalesce(max(coalesce(p.n,0)),0)
+        FROM checks c FULL JOIN per_check p ON p.check_id=c.id""")
+    expected = (hosts*3, hosts, hosts*3, hosts*3*rounds, rounds, rounds)
+    try:
+        values = tuple(int(value) for value in observed.split("|"))
+    except ValueError as error:
+        raise RuntimeError("invalid final inventory result") from error
+    if values != expected:
+        raise RuntimeError(f"final inventory differs: {values}, expected {expected}")
+    return dict(zip(("checks", "hosts", "active_checks", "samples",
+                     "min_samples_per_check", "max_samples_per_check"), values))
+
+
 def test(port, token, admin, sql, server, short):
     hosts, interval, rounds = (100, 4, 3) if short else (10_000, 120, 720)
     batch = 100
@@ -172,7 +194,7 @@ def test(port, token, admin, sql, server, short):
          metrics_per_host=3, batch=batch, visibility_probe="cpu-v1",
          telemetry="p99-rss-v1", lab_telemetry="postgres-rss-v1",
          runner_logical_cpus=cpu_count, cpu_telemetry="proc-cpu-v1",
-         cpu_ticks_per_second=hz, **initial_cpu)
+         cpu_ticks_per_second=hz, final_inventory="raw-series-v1", **initial_cpu)
     with ThreadPoolExecutor(12) as workers:
         for cycle in range(rounds):
             # Use database time so client clock skew cannot hide missing samples.
@@ -225,11 +247,17 @@ def test(port, token, admin, sql, server, short):
     elapsed = time.monotonic() - start
     if elapsed < interval * rounds or accepted != hosts * rounds or sql("SELECT 1") != "1":
         raise RuntimeError("incomplete run")
+    audit_start = time.monotonic()
+    inventory = final_inventory(sql, hosts, rounds)
+    audit_seconds = time.monotonic() - audit_start
+    if audit_seconds > 125:
+        raise RuntimeError("final inventory audit exceeded time budget")
     final_digest = running_digest(SERVER, running, signature)
     if final_digest != digest:
         raise RuntimeError("server executable digest changed")
     return dict(mode=mode, run_id=run_id, verified_samples=accepted*3, seconds=elapsed,
-                accepted=accepted, hosts=hosts, rounds=rounds, running_server_sha256=final_digest, **final_cpu)
+                accepted=accepted, hosts=hosts, rounds=rounds, running_server_sha256=final_digest,
+                final_inventory=inventory, audit_seconds=audit_seconds, **final_cpu)
 
 
 if __name__ == "__main__":
