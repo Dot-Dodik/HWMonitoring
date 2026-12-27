@@ -647,7 +647,11 @@ fn listing(data: Rows, live: bool) -> Worksheet {
 // Compaction moves observations between tiers transactionally. Full archive
 // buckets can be added to raw observations without counting points twice.
 const METRIC_STATISTICS: &str = "WITH bounds AS (
-    SELECT now()-make_interval(secs => $3::int) AS since,now() AS until
+    SELECT CASE WHEN $4::text IS NULL THEN now()-make_interval(secs => $3::int)
+                ELSE ($4::text::date::timestamp AT TIME ZONE 'UTC') END AS since,
+           CASE WHEN $5::text IS NULL THEN now()
+                ELSE least(now(),(($5::text::date+1)::timestamp AT TIME ZONE 'UTC')) END AS until,
+           ($4::text IS NOT NULL) AS calendar
 ), targets AS MATERIALIZED (
     SELECT c.id,c.service,c.unit FROM checks c JOIN monitored_hosts h USING(site,host)
     WHERE c.site=$1 AND c.host=$2 AND h.status='enabled'
@@ -666,22 +670,33 @@ CROSS JOIN LATERAL (
     FROM (
         SELECT 1::bigint AS n,s.value::numeric AS total,s.value AS low,s.value AS high,false AS archived
         FROM samples s
-        WHERE s.check_id=t.id AND s.unit=t.unit AND s.ts>=b.since AND s.ts<=b.until
+        WHERE s.check_id=t.id AND s.unit=t.unit AND s.ts>=b.since
+          AND s.ts<=b.until AND (NOT b.calendar OR s.ts<b.until)
         UNION ALL
         SELECT r.observations,r.total,r.low,r.high,true
         FROM sample_rollups r
-        WHERE $3::int>86400 AND r.check_id=t.id AND r.unit=t.unit AND r.bucket>=b.since
+        WHERE ($3::int>86400 OR b.calendar) AND r.check_id=t.id AND r.unit=t.unit
+          AND r.bucket>=b.since
           AND r.bucket<=b.until-make_interval(secs=>r.resolution)
     ) p
 ) stats
 LEFT JOIN LATERAL (
     SELECT s.value,s.ts FROM samples s
-    WHERE s.check_id=t.id AND s.unit=t.unit AND s.ts>=b.since AND s.ts<=b.until
+    WHERE s.check_id=t.id AND s.unit=t.unit AND s.ts>=b.since
+          AND s.ts<=b.until AND (NOT b.calendar OR s.ts<b.until)
     ORDER BY s.ts DESC,s.value DESC LIMIT 1
 ) latest ON true
+WHERE b.since<=b.until
 ORDER BY t.service,t.id";
 
-async fn metric_statistics(site: &str, host: &str, seconds: i32) -> Result<Rows> {
+async fn metric_statistics(
+    site: &str,
+    host: &str,
+    seconds: i32,
+    dates: Option<&(String, String)>,
+) -> Result<Rows> {
+    let from = dates.map(|(from, _)| from.as_str());
+    let through = dates.map(|(_, through)| through.as_str());
     let mut db = report_connection().await?;
     let tx = db
         .build_transaction()
@@ -693,7 +708,7 @@ async fn metric_statistics(site: &str, host: &str, seconds: i32) -> Result<Rows>
         .await
         .map_err(db_err)?;
     let rows = tx
-        .query(METRIC_STATISTICS, &[&site, &host, &seconds])
+        .query(METRIC_STATISTICS, &[&site, &host, &seconds, &from, &through])
         .await
         .map_err(db_err)?;
     tx.commit().await.map_err(db_err)?;
@@ -712,6 +727,7 @@ fn statistics_workbook(
     host: String,
     label: &str,
     archive: bool,
+    dates: Option<(String, String)>,
 ) -> Vec<u8> {
     let headings = [
         "Site",
@@ -738,20 +754,33 @@ fn statistics_workbook(
     }
     let mut sheets = Vec::with_capacity(2);
     if archive {
+        let end_label = if dates.is_some() {
+            "Akhir (UTC, eksklusif)"
+        } else {
+            "Akhir (UTC)"
+        };
+        let mut coverage = vec![
+            vec![Text("Mulai (UTC)".into()), Text(data[0].get(9))],
+            vec![Text(end_label.into()), Text(data[0].get(10))],
+            vec![
+                Text("Sampel arsip".into()),
+                Text("Hanya bucket yang sepenuhnya berada dalam rentang.".into()),
+            ],
+            vec![
+                Text("Last mentah".into()),
+                Text("Kosong jika tidak ada sampel mentah dalam rentang.".into()),
+            ],
+        ];
+        if let Some((from, through)) = dates {
+            coverage.push(vec![Text("Tanggal mulai (UTC)".into()), Text(from)]);
+            coverage.push(vec![
+                Text("Tanggal akhir (UTC, inklusif)".into()),
+                Text(through),
+            ]);
+        }
         sheets.push(Worksheet {
             name: "Cakupan statistik".into(),
-            rows: vec![
-                vec![Text("Mulai (UTC)".into()), Text(data[0].get(9))],
-                vec![Text("Akhir (UTC)".into()), Text(data[0].get(10))],
-                vec![
-                    Text("Sampel arsip".into()),
-                    Text("Hanya bucket yang sepenuhnya berada dalam rentang.".into()),
-                ],
-                vec![
-                    Text("Last mentah".into()),
-                    Text("Kosong jika tidak ada sampel mentah dalam rentang.".into()),
-                ],
-            ],
+            rows: coverage,
         });
     }
     let mut rows = vec![header];
@@ -841,7 +870,7 @@ pub async fn download(
     }
     let dates = match (from, through) {
         (None, None) => None,
-        (Some(from), Some(through)) if matches!(scope, Scope::Alerts) => {
+        (Some(from), Some(through)) if matches!(scope, Scope::Alerts | Scope::Rrd) => {
             let span = (iso_date(&through)? - iso_date(&from)?).whole_days();
             if !(0..31).contains(&span) {
                 return Err(Code::BAD_REQUEST);
@@ -850,10 +879,13 @@ pub async fn download(
         }
         _ => return Err(Code::BAD_REQUEST),
     };
+    if dates.is_some() && range.is_some() {
+        return Err(Code::BAD_REQUEST);
+    }
     let alert_range = range
         .filter(|_| matches!(scope, Scope::Alerts))
         .map(ReportRange::window);
-    if alert_range.is_some_and(|(seconds, _)| dates.is_some() || seconds > 2_592_000) {
+    if alert_range.is_some_and(|(seconds, _)| seconds > 2_592_000) {
         return Err(Code::BAD_REQUEST);
     }
     let group_allowed = matches!(scope, Scope::Full) && host.is_none() && services.is_none();
@@ -958,10 +990,12 @@ pub async fn download(
         Scope::Rrd => {
             let host = host.ok_or(Code::BAD_REQUEST)?;
             let (seconds, label) = range.unwrap_or_default().window();
-            let data = metric_statistics(&site, &host, seconds).await?;
+            let label = dates.as_ref().map_or(label, |_| "tanggal UTC");
+            let archive = dates.is_some() || seconds > 86_400;
+            let data = metric_statistics(&site, &host, seconds, dates.as_ref()).await?;
             let bytes = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                statistics_workbook(data, site, host, label, seconds > 86_400)
+                statistics_workbook(data, site, host, label, archive, dates)
             })
             .await
             .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
@@ -1052,3 +1086,4 @@ pub async fn download(
     .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
     Ok(export::attachment(bytes))
 }
+

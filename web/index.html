@@ -3221,7 +3221,7 @@
               <label>Regex PostgreSQL<input id="bookRegex" maxlength="96" placeholder="^router-[0-9]+$"></label>
               <label>Layanan untuk grafik (opsional)<input id="bookRegexMetric" maxlength="256" placeholder="Nama layanan persis"></label>
             </fieldset>
-            <fieldset id="bookDates" hidden><legend>Rentang kejadian (UTC, opsional)</legend>
+            <fieldset id="bookDates" hidden><legend>Rentang tanggal (UTC, opsional)</legend>
               <label>Mulai<input type="date" id="bookFrom"></label>
               <label>Sampai<input type="date" id="bookThrough"></label>
             </fieldset>
@@ -3264,6 +3264,12 @@
         const groupBox = $("groupBox"), groupChoices = $("groupChoices");
         const dates = $("bookDates"), from = $("bookFrom"), through = $("bookThrough");
         const metricRangeBox = $("metricRangeBox"), metricRange = $("metricRange");
+        let dateScope = null;
+        const dateRangeChanged = () => {
+          metricRange.disabled = metricRangeBox.hidden ||
+            (!dates.hidden && Boolean(from.value || through.value));
+        };
+        from.oninput = through.oninput = dateRangeChanged;
         const patternBox = $("bookPattern"), pattern = $("bookRegex"), patternMetric = $("bookRegexMetric");
         const choices = $("matrixChoices"), box = $("matrixBox");
         let version = 0;
@@ -3409,12 +3415,16 @@
         };
         scope.onchange = () => {
           $("hostError").textContent = "";
-          dates.hidden = scope.value !== "alerts";
+          dates.hidden = !["alerts", "rrd"].includes(scope.value);
+          if (dateScope !== scope.value) {
+            from.value = through.value = "";
+            dateScope = scope.value;
+          }
           const combined = ["full", "group", "full_regex"].includes(scope.value);
           const sla = ["host_sla", "service_sla"].includes(scope.value);
           metricRangeBox.hidden = !combined && !sla && !["rrd", "rrd_matrix", "alerts"].includes(scope.value);
           $("metricRangeLabel").textContent = combined ? "Rentang grafik opsional" : "Rentang laporan";
-          metricRange.disabled = metricRangeBox.hidden;
+          dateRangeChanged();
           for (const option of metricRange.querySelectorAll("option")) {
             option.hidden = option.disabled = (scope.value === "alerts" && option.hasAttribute("data-metric-only")) ||
               (sla && option.value.endsWith("d"));
@@ -3428,7 +3438,7 @@
             "Ringkasan, status, SLA host dan layanan, serta kejadian. Maksimal 500 layanan dan 10.000 kejadian. Biarkan pilihan grafik kosong untuk lima lembar." :
             scope.value === "rrd_matrix" ?
             "Resolusi mengikuti rentang. Preset di atas 24 jam berhenti pada bucket UTC terakhir yang lengkap. Sel kosong menandakan tidak ada sampel." :
-            scope.value === "rrd" ? "Min, Avg, Peak dan Last dari rentang terpilih. Rentang di atas 24 jam menyertakan bucket arsip utuh. Last hanya memakai sampel mentah. Maksimal 500 layanan numerik pada satu host." :
+            scope.value === "rrd" ? "Min, Avg, Peak dan Last. Pilih preset atau isi kedua tanggal UTC (maksimal 31 hari). Rentang tanggal dan preset di atas 24 jam menyertakan bucket arsip utuh. Last hanya memakai sampel mentah. Maksimal 500 layanan numerik pada satu host." :
             scope.value === "host_sla" ? "Rentang 5 menit–24 jam. Maksimal 500 host. Hanya observasi host eksplisit, berlaku hingga 180 detik. DOWN dan UNREACHABLE mengurangi ketersediaan. Tanpa cakupan, persentase kosong." :
             scope.value === "service_sla" ? "Rentang 5 menit–24 jam. Maksimal 500 layanan aktif. Ketersediaan kosong bila cakupan nol." :
             scope.value === "alerts" ?
@@ -3464,10 +3474,15 @@
             query.set("hosts",names.join(","));
             if (metric) query.set("metric",metric);
           } else if (target.value.trim()) query.set("host",target.value.trim());
-          if (kind === "alerts" && (from.value || through.value)) {
+          if (["alerts", "rrd"].includes(kind) && (from.value || through.value)) {
             if (!from.value || !through.value || from.value > through.value) {
               $("hostError").textContent = "Isi kedua tanggal UTC dengan urutan yang benar.";
               if (!from.value) from.focus(); else through.focus();
+              return;
+            }
+            if (through.valueAsNumber - from.valueAsNumber >= 31 * 86400000) {
+              $("hostError").textContent = "Rentang tanggal UTC maksimal 31 hari.";
+              through.focus();
               return;
             }
             query.set("from",from.value);
@@ -3484,7 +3499,7 @@
           }
           const controls = [button,picker,target,scope,box,groupBox,dates,patternBox];
           const combinedChart = (kind === "full" || grouped) && (query.has("metric") || query.has("services"));
-          if (combinedChart || kind === "rrd" || kind === "rrd_matrix" || kind === "host_sla" || kind === "service_sla" || (kind === "alerts" && !query.has("from"))) {
+          if (combinedChart || kind === "rrd_matrix" || kind === "host_sla" || kind === "service_sla" || (["rrd", "alerts"].includes(kind) && !query.has("from"))) {
             query.set("range",metricRange.value);
             controls.push(metricRange);
           }
@@ -3508,7 +3523,10 @@
               kind === "group" && err.message === "API error 404" ? "Host atau layanan numerik aktif tidak ditemukan di semua host pilihan." :
               err.message === "API error 413" ? "Batas laporan terlampaui. Pilih satu host atau cakupan lain." :
               err.message === "API error 404" ? "Tidak ada data untuk pilihan ini." : err.message;
-          } finally { controls.forEach(c=>c.disabled=false); }
+          } finally {
+            controls.forEach(c=>c.disabled=false);
+            dateRangeChanged();
+          }
         };
         $("reportPrev").onclick=()=>reports(page-1,site);
         $("reportNext").onclick=()=>reports(page+1,site);
@@ -4369,4 +4387,5 @@
     };
   </script>
 </html>
+
 

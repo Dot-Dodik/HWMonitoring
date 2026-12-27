@@ -931,12 +931,32 @@ async function test() {
     await $("scopeBook").onsubmit({preventDefault(){}});
     assert.equal(statsQuery.get("scope"),"rrd");
     assert.equal(statsQuery.get("range"),"1460d");
+    assert.equal($("bookDates").hidden,false);
+    $("bookFrom").value = day(-1);
+    $("bookFrom").oninput();
+    assert.equal($("metricRange").disabled,true);
+    filename = "";
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(filename,"");
+    assert.match($("hostError").textContent,/kedua tanggal/);
+    $("bookThrough").value = day(31);
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.match($("hostError").textContent,/maksimal 31 hari/);
+    $("bookThrough").value = day(0);
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(filename,"hwmonitoring-rrd.xlsx");
+    assert.equal(statsQuery.get("from"),day(-1));
+    assert.equal(statsQuery.get("through"),day(0));
+    assert.equal(statsQuery.has("range"),false);
+    assert.equal($("metricRange").disabled,true);
   } finally { w.fetch = statsFetch; }
 
   $("bookScope").value = "alerts";
   await $("bookScope").onchange();
   assert.equal($("metricRangeBox").hidden,false);
   assert.equal($("metricRange").disabled,false);
+  assert.equal($("bookFrom").value,"");
+  assert.equal($("bookThrough").value,"");
   assert.equal($("metricRange").value,"24h");
   assert.equal($("metricRange").querySelector('[value="1460d"]').disabled,true);
   $("metricRange").value = "15m";
@@ -1834,3 +1854,4 @@ async function localAdminFixture() {
   }
   console.log("PASS hwadmin first-use, confirmation, no reactivation, All Hosts, login and logout");
 }
+

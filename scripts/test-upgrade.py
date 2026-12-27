@@ -845,8 +845,12 @@ def comparison_workbooks(port, admin, sql):
     from urllib.parse import urlencode
 
     def fetch(scope, names=None, code=200, host="probe", hosts=None, metric=None,
-              host_regex=None, site="compare", range_=None):
+              host_regex=None, site="compare", range_=None, from_=None, through=None):
         query = dict(site=site, scope=scope)
+        if from_ is not None:
+            query["from"] = from_
+        if through is not None:
+            query["through"] = through
         if range_ is not None:
             query["range"] = range_
         if host_regex is not None:
@@ -1230,6 +1234,91 @@ def comparison_workbooks(port, admin, sql):
             edge_values = [float(v.text) for v in edge.findall(".//{*}v")]
             assert edge_values == ([0, 0] if cohorts == 1 else [2, 40, 50, 60, 2])
     print("PASS seven long metric presets, weighted raw plus archive, unit isolation and partial buckets")
+
+    # Calendar dates use UTC midnight boundaries, independently of the session timezone.
+    # Archive fixtures use yesterday; the raw fixture uses today to avoid retention rollover.
+    yesterday = sql("SELECT ((now() AT TIME ZONE 'UTC')::date-1)::text")
+    today = sql("SELECT (now() AT TIME ZONE 'UTC')::date::text")
+    tomorrow = sql("SELECT ((now() AT TIME ZONE 'UTC')::date+1)::text")
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host)
+        VALUES ('statistics','calendar'),('statistics','calendar-raw'),('statistics','calendar-mixed');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        VALUES ('statistics','calendar','CPU',10,'OK','%'),
+               ('statistics','calendar','Empty',0,'OK','ms'),
+               ('statistics','calendar-raw','CPU',40,'OK','%'),
+               ('statistics','calendar-mixed','CPU',15,'OK','%');
+        WITH day AS (
+          SELECT (date_trunc('day',now() AT TIME ZONE 'UTC')-interval '1 day')
+                 AT TIME ZONE 'UTC' AS start
+        )
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT c.id,unit_name,'OK',300,start+offset_seconds*interval '1 second',n,total,low,high
+        FROM checks c CROSS JOIN day CROSS JOIN (VALUES
+          ('%',0,2,40,10,30),('%',86100,3,90,20,40),
+          ('%',-1,2,1998,999,999),('%',86399,2,1998,999,999),
+          ('%',86400,2,1998,999,999),('ms',300,2,1998,999,999)
+        ) AS r(unit_name,offset_seconds,n,total,low,high)
+        WHERE c.site='statistics' AND c.host='calendar' AND c.service='CPU';
+        WITH day AS (
+          SELECT date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS start
+        )
+        INSERT INTO samples(check_id,ts,value,unit)
+        SELECT c.id,ts,v,series_unit FROM checks c CROSS JOIN day CROSS JOIN LATERAL
+          (VALUES (start,20,'%'),(now(),40,'%'),
+                  (start-interval '1 second',999,'%'),
+                  (start+interval '24 hours',999,'%'),(now(),999,'ms')) r(ts,v,series_unit)
+        WHERE c.site='statistics' AND c.host='calendar-raw' AND c.service='CPU';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT id,'%', 'OK',300,(date_trunc('day',now() AT TIME ZONE 'UTC')-interval '1 day')
+          AT TIME ZONE 'UTC',2,60,20,40 FROM checks
+        WHERE site='statistics' AND host='calendar-mixed' AND service='CPU';
+        INSERT INTO samples(check_id,ts,value,unit)
+        SELECT id,now(),15,'%' FROM checks
+        WHERE site='statistics' AND host='calendar-mixed' AND service='CPU';
+        COMMIT;""")
+    with fetch("rrd", host="calendar", site="statistics",
+               from_=yesterday, through=yesterday) as workbook:
+        manifest = ElementTree.fromstring(workbook.read("xl/workbook.xml"))
+        assert [sheet.get("name") for sheet in manifest.findall(".//{*}sheet")] == [
+            "Statistik metrik tanggal UTC", "Cakupan statistik"]
+        sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+        header, cpu, empty = sheet.findall(".//{*}row")
+        assert [float(v.text) for v in cpu.findall(".//{*}v")] == [5, 10, 26, 40, 5]
+        assert len(cpu.findall(".//{*}t")) == 4  # no Last raw value or timestamp
+        assert [float(v.text) for v in empty.findall(".//{*}v")] == [0, 0]
+        coverage = ElementTree.fromstring(workbook.read("xl/worksheets/sheet2.xml"))
+        details = {r.findall(".//{*}t")[0].text: r.findall(".//{*}t")[1].text
+                   for r in coverage.findall(".//{*}row")}
+        assert details["Mulai (UTC)"] == yesterday + " 00:00:00.000"
+        assert details["Akhir (UTC, eksklusif)"] == today + " 00:00:00.000"
+        assert details["Tanggal mulai (UTC)"] == details["Tanggal akhir (UTC, inklusif)"] == yesterday
+    with fetch("rrd", host="calendar-raw", site="statistics",
+               from_=today, through=today) as workbook:
+        sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+        cpu = sheet.findall(".//{*}row")[1]
+        assert [float(v.text) for v in cpu.findall(".//{*}v")] == [2, 20, 30, 40, 40, 0]
+    with fetch("rrd", host="calendar-mixed", site="statistics",
+               from_=yesterday, through=today) as workbook:
+        sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+        cpu = sheet.findall(".//{*}row")[1]
+        assert [float(v.text) for v in cpu.findall(".//{*}v")] == [3, 15, 25, 40, 15, 2]
+    for args in [
+        dict(from_=today), dict(through=today), dict(from_=today, through=yesterday),
+        dict(from_="2024-02-30", through="2024-03-01"),
+        dict(from_="2024-01-01", through="2024-02-01"),
+        dict(from_=today, through=today, range_="24h"),
+    ]:
+        fetch("rrd", host="calendar", site="statistics", code=400, **args)
+    fetch("rrd", host="calendar", site="statistics", from_=tomorrow, through=tomorrow, code=404)
+    fetch("live_services", host="calendar", site="statistics",
+          from_=today, through=today, code=400)
+    fetch("rrd", host=None, site="statistics", from_=today, through=today, code=400)
+    fetch("rrd", host="paused", site="statistics", from_=today, through=today, code=404)
+    with fetch("rrd", host="calendar", site="statistics",
+               from_="2024-02-01", through="2024-03-02") as workbook:
+        assert workbook.testzip() is None  # valid 31-day window including leap day
+    print("PASS UTC metric date windows, exact bounds, archive weights, future and validation")
 
 
 def host_history_check(port, admin, sql):
@@ -1874,3 +1963,4 @@ if __name__ == "__main__":
         print(f"PASS upgrade baseline {name}")
     with tempfile.TemporaryDirectory() as folder:
         run(Path(folder), dashboard_baseline, restore_candidate=True)
+

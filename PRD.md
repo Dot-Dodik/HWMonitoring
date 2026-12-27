@@ -392,6 +392,8 @@ Grafik dan XLSX langsung berbagi pemilih durasi. Kirim satu parameter days atau 
 
 Lembar Data memakai UTC, rata-rata tertimbang, minimum, maksimum, jumlah pengukuran dan CRIT. Grafik memuat tiga seri. Laporan satu hari menambahkan 24 baris SLA. Jangan mengisi interval tanpa data sebagai nol. Maksimal dua ekspor bersamaan per replika dan pembatas terpisah untuk pembacaan seri.
 
+Statistik metrik XLSX (`scope=rrd`) untuk satu host aktif menerima preset `range` atau pasangan `from` dan `through` YYYY-MM-DD (UTC inklusif, maksimum 31 tanggal), bukan keduanya. Rentang tanggal membaca sampel sejak tengah malam awal sampai sebelum tengah malam setelah tanggal akhir, dibatasi waktu kueri saat ini; tanggal mulai di masa depan tidak memiliki hasil. Gabungkan sampel mentah dan bucket arsip yang sepenuhnya berada dalam jendela dengan rerata berbobot jumlah observasi. Jangan mengisi Last dari nilai arsip. Tampilkan batas waktu aktual, tanggal yang diminta dan jumlah arsip pada workbook. Pertahankan 500 layanan, timeout kueri 12 detik, izin Viewer serta batas ekspor. Default 24 jam dan format preset lama tidak berubah. Rentang tanggal pada cakupan lain selain statistik dan kejadian belum didukung.
+
 Jadwal hanya mendukung 1, 30, 365 atau 1.825 hari. Worker mengklaim pekerjaan dua menit dan menaikkan generasi. Hasil lama tidak boleh menimpa generasi baru. CSV halaman hanya meliputi halaman tersebut. Kesetaraan tujuh cakupan laporan dan perbandingan loss/latency multi-target belum diklaim.
 
 ## 12. Matriks API
@@ -552,5 +554,6 @@ Lanjutkan dari versi 0.3.0 setelah PR #35. [Roadmap mTLS](AGENT-MTLS-ROADMAP.md)
 ### Bukti kandidat autentikasi · 25 Desember 2026
 
 PR #36 membuktikan callback Google OIDC dengan penyedia TLS tiruan di loopback, empat kombinasi toggle, registrasi TOTP, autentikasi ulang Admin, kontrol daftar izin dan pencabutan sesi di lab. Uji salinan PostgreSQL membuktikan bahwa kode pemulihan terpakai tetap ditolak dan kode tersisa memulihkan akses Admin saat kunci penyimpanan TOTP absen. Toggle default OFF dan versi paket tetap 0.3.0. Gerbang kapasitas kontinu, pemulihan mesin Ubuntu/OMV, dan uji penerimaan Ultimate mengikuti dokumen upgrade. [Roadmap](AGENT-MTLS-ROADMAP.md) · [Bukti CI](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51709437804/job/159849817257)
+
 
 
