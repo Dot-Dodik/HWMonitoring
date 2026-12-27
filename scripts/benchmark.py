@@ -509,9 +509,12 @@ def mixed_load(port, agent, admin, sql, server):
     from xml.etree import ElementTree
     from zipfile import ZipFile
 
-    def request(path, body=None):
+    def request(path, body=None, stamp=None):
         key = agent if body is not None else admin
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        if stamp is not None:
+            assert body is not None
+            headers["x-hw-sample-ms"] = str(stamp)
         with closing(HTTPConnection(LOCAL, port, timeout=60)) as conn:
             conn.request("POST" if body else "GET", "/api/" + path, body, headers)
             response = conn.getresponse()
@@ -523,16 +526,79 @@ def mixed_load(port, agent, admin, sql, server):
     def name(i):
         return f"lab-{i:05d}"
 
-    def send(i, cpu):
-        payload = json.dumps(dict(site="load", host=name(i), cpu=cpu, memory=33, disk=40,
+    def values(i, cpu):
+        # The triplet is unique for every host in a stage (0..9999).
+        return cpu + i % 10, 33 + i // 10 % 10, i // 100
+
+    def send(i, cpu, stamp=None):
+        cpu_value, memory, disk = values(i, cpu)
+        payload = json.dumps(dict(site="load", host=name(i), cpu=cpu_value, memory=memory, disk=disk,
                                   services={f"queue{k}": k for k in range(27 if skew and i >= 5000 else 7)}))
         begin = time.perf_counter()
-        request("ingest", payload)
+        request("ingest", payload, stamp)
         return begin, 1000 * (time.perf_counter() - begin)
 
-    def writer(offset, first, stop, value, gate):
+    def writer(offset, first, stop, value, stamp, gate):
         gate.wait()
-        return [send(i, value)[1] for i in range(first + offset, stop, 8)]
+        return [send(i, value, stamp)[1] for i in range(first + offset, stop, 8)]
+
+    def history_rows(exclude=None):
+        # Full canonical sample rows, including timestamps, units and state.
+        # JSON rows are short and each series has only a few observations here.
+        condition = "" if exclude is None else f" AND s.sample_ms IS DISTINCT FROM {exclude}"
+        return f"""SELECT c.id,count(s.check_id) AS points,
+                   sha256(convert_to(coalesce(string_agg(to_jsonb(s)::text, chr(10)
+                      ORDER BY to_jsonb(s)::text COLLATE "C")
+                      FILTER (WHERE s.check_id IS NOT NULL),''),'UTF8')) AS digest
+                   FROM checks c LEFT JOIN samples s ON c.id=s.check_id{condition}
+                   GROUP BY c.id"""
+
+    def audit_wave(count, cpu, skew, stamp, service_count):
+        # Independent SQL oracle derives the expected full service set and values
+        # from the host index, not from what the HTTP or DB happened to return.
+        assert int(sql(f"SELECT count(*) FROM samples WHERE sample_ms={stamp}")) == service_count
+        current_query = f"""WITH expected AS (
+            SELECT 'lab-'||lpad(i::text,5,'0') AS host,
+                   CASE j WHEN 0 THEN 'CPU' WHEN 1 THEN 'Memory'
+                          WHEN 2 THEN 'Filesystem /' ELSE 'queue'||(j-3)::text END AS service,
+                   CASE j WHEN 0 THEN {cpu}+i%10 WHEN 1 THEN 33+(i/10)%10
+                          WHEN 2 THEN i/100 ELSE j-3 END AS value
+            FROM generate_series(0,{count-1}) i
+            CROSS JOIN LATERAL generate_series(0,
+                 CASE WHEN {str(skew).lower()} AND i>=5000 THEN 29 ELSE 9 END) j
+        ), current_checks AS (
+            SELECT id,host,service,value,decision FROM checks WHERE site='load'
+        )
+        SELECT count(*) FROM expected e FULL JOIN current_checks c USING(host,service)
+        LEFT JOIN samples s ON s.check_id=c.id AND s.sample_ms={stamp}
+        WHERE e.host IS NULL OR c.id IS NULL OR c.decision<>'active'
+           OR s.check_id IS NULL OR c.value IS DISTINCT FROM e.value::float8
+           OR s.value IS DISTINCT FROM e.value::float8"""
+        history_query = f"""WITH wave_after AS ({history_rows(stamp)})
+            SELECT count(*) FROM wave_baseline b FULL JOIN wave_after a USING(id)
+            WHERE b.id IS NULL OR a.id IS NULL OR a.points<>b.points OR a.digest<>b.digest"""
+
+        def verify():
+            mismatch = sql(current_query)
+            assert mismatch == "0", f"current/stamped sample mismatch: {mismatch}"
+            mismatch = sql("SET timezone='UTC'; " + history_query)
+            assert mismatch == "0", f"prior history mismatch: {mismatch}"
+
+        verify()
+        if count == 1000:
+            # Negative checks in rollback-only transactions. A changed number,
+            # with the same count, must be rejected by both independent gates.
+            for condition, query in (
+                (f"sample_ms={stamp}", current_query),
+                (f"sample_ms IS DISTINCT FROM {stamp}", history_query),
+            ):
+                mismatch = sql(f"""BEGIN; SET LOCAL timezone='UTC';
+                    UPDATE samples SET value=value+1 WHERE ctid=(
+                        SELECT ctid FROM samples WHERE {condition} LIMIT 1);
+                    {query}; ROLLBACK;""")
+                assert int(mismatch) == 1, f"same-count corruption not detected: {mismatch}"
+            verify()
+            print("PASS same-count wave and historical value corruption rejected; transactions rolled back", flush=True)
 
     def view(count, first, gate):
         gate.wait()
@@ -605,6 +671,7 @@ def mixed_load(port, agent, admin, sql, server):
 
     binary_sha256 = hashlib.sha256(SERVER.read_bytes()).hexdigest()
     previous = 0
+    previous_stamp = 0
     with ThreadPoolExecutor(10) as pool:
         for count, cpu, skew in ((1000, 31, False), (5000, 32, False),
                                  (10000, 33, False), (10000, 34, True)):
@@ -613,27 +680,29 @@ def mixed_load(port, agent, admin, sql, server):
             list(pool.map(lambda i: send(i, 20), range(5000 if skew else previous, count)))
             sql("UPDATE checks SET decision='active' WHERE decision='new'; ANALYZE checks")
             before = int(sql("SELECT count(*) FROM samples"))
-            sql("""CREATE TABLE wave_baseline AS SELECT c.id,count(s.check_id) AS points
-                FROM checks c LEFT JOIN samples s ON c.id=s.check_id GROUP BY c.id""")
+            sql("SET timezone='UTC'; CREATE TABLE wave_baseline AS " + history_rows())
             assert int(sql("SELECT count(*) FROM wave_baseline")) == service_count
             width = count // 20
             ingest, visible, search, dashboard, books = [], [], [], [], []
             host_list, host_filter = [], []
             resource_before = resources()
+            stamp = int(time.time() * 1000)
+            assert stamp > previous_stamp
+            assert sql(f"SELECT count(*) FROM samples WHERE sample_ms={stamp}") == "0"
             for first in range(0, count, width):
                 gate = Barrier(11, timeout=30)
-                tasks = [pool.submit(writer, n, first+1, first+width, cpu, gate) for n in range(8)]
+                tasks = [pool.submit(writer, n, first+1, first+width, cpu, stamp, gate) for n in range(8)]
                 overview = pool.submit(view, count, first, gate)
                 report = pool.submit(workbook, gate)
                 gate.wait()
-                started, latency = send(first, cpu)
+                started, latency = send(first, cpu, stamp)
                 ingest.append(latency)
                 begin = time.perf_counter()
                 result = json.loads(request("dashboard?site=load&q=" + name(first) + "%20CPU"))
                 end = time.perf_counter()
                 row, = result["rows"]
                 assert result["matches"] == 1 and row["host"] == name(first)
-                assert row["service"] == "CPU" and row["value"] == cpu
+                assert row["service"] == "CPU" and row["value"] == values(first, cpu)[0]
                 visible.append(1000 * (end - started))
                 search.append(1000 * (end - begin))
                 dashboard_ms, host_ms, filter_ms = overview.result()
@@ -645,27 +714,33 @@ def mixed_load(port, agent, admin, sql, server):
                     ingest.extend(task.result())
             assert len(ingest) == count and server.poll() is None
             assert int(sql("SELECT count(*) FROM samples")) - before == service_count
-            # Every active service in the measured wave must gain exactly one sample.
-            mismatch = sql("""SELECT count(*) FROM (
-                SELECT b.id FROM wave_baseline b LEFT JOIN samples s ON b.id=s.check_id
-                GROUP BY b.id,b.points HAVING count(s.check_id) <> b.points+1
-                ) bad""")
-            assert mismatch == "0", mismatch
+            audit_started = time.perf_counter()
+            audit_wave(count, cpu, skew, stamp, service_count)
+            audit_seconds = round(time.perf_counter() - audit_started, 3)
             sql("DROP TABLE wave_baseline")
             resource_after = resources()
             assert len(host_list) == len(host_filter) == len(books) == 20
             host_stats, filter_stats, visible_stats = stats(host_list), stats(host_filter), stats(visible)
+            dashboard_stats, search_stats = stats(dashboard), stats(search)
+            targets = dict(host_list_p95=host_stats["p95_ms"] <= 1500,
+                           host_filter_p95=filter_stats["p95_ms"] <= 1000,
+                           visibility_p95=visible_stats["p95_ms"] <= 30000,
+                           dashboard_p95=dashboard_stats["p95_ms"] <= 1500,
+                           exact_search_p95=search_stats["p95_ms"] <= 1000)
             print(json.dumps(dict(profile="concurrent", hosts=count, services=service_count,
                                   services_per_host=[10, 30] if skew else [10],
                                   binary_sha256=binary_sha256, runner_logical_cpus=os.cpu_count(),
                                   ingest=stats(ingest), probe_to_dashboard=visible_stats,
-                                  exact_search=stats(search), dashboard=stats(dashboard),
+                                  exact_search=search_stats, dashboard=dashboard_stats,
                                   xlsx=stats(books), host_list=host_stats, host_filter=filter_stats,
                                   resources_before=resource_before, resources_after=resource_after,
-                                  targets=dict(host_list_p95=host_stats["p95_ms"] <= 1500,
-                                               host_filter_p95=filter_stats["p95_ms"] <= 1000,
-                                               visibility_p95=visible_stats["p95_ms"] <= 30000))), flush=True)
+                                  targets=targets, wave_sample_ms=stamp,
+                                  verified_wave_samples=service_count,
+                                  prior_history_digest_matches=True,
+                                  audit_seconds=audit_seconds)), flush=True)
+            assert all(targets.values()), f"concurrent latency budget failed: {targets}"
             previous = count
+            previous_stamp = stamp
 
 
 def stamped_push(port, agent, host, stamp, cpu, replay=False, expected=204):

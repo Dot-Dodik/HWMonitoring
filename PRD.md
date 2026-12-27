@@ -565,3 +565,7 @@ PR #36 membuktikan callback Google OIDC dengan penyedia TLS tiruan di loopback, 
 ### Bukti rollback operasional v20 (lab, 28 Desember 2026)
 
 Rollback image memakai dump pra-upgrade dan volume terpisah. Penerimaan minimal fixture: image baseline terpin benar-benar berjalan; data baseline dibaca tanpa resend dengan digest histori sama; laporan baru diterima HTTP 204 dan menghasilkan tiga sampel serta nilai dashboard yang benar; seluruh tabel sumber migrasi tetap sama. Laporan setelah titik backup harus tetap ada di sumber tetapi tidak muncul pada salinan rollback. Ukur waktu monotonic sampai verifikasi DB, baca dan tulis; jangan mengartikan selisih ini sebagai RTO/RPO fisik. Uji ini tidak menggantikan pemulihan VM Ubuntu/OMV atau keputusan rilis. Uji integrasi keputusan lulus berdasarkan Actions, bukan fixture stub lokal.
+
+### Audit gelombang pendek v19 (28 Desember 2026)
+
+Profil HTTP campuran 1.000/5.000/10.000 host hingga 200.000 layanan mesti memverifikasi setiap identitas layanan, jumlah sampel baru, nilai aktif dan nilai sampel yang memiliki timestamp gelombang. Digest kanonis sampel lama per layanan dibandingkan sebelum dan sesudah tahap. Fixture rollback-only wajib mendeteksi perubahan nilai baru/historis dengan jumlah baris tetap. p95 daftar host dan dashboard ≤1.500 ms, filter host dan pencarian persis ≤1.000 ms, pengiriman hingga terlihat ≤30.000 ms menjadi gerbang lulus lab; p95 XLSX dilaporkan tanpa ambang baru. Bukti ini khusus runner sintetis dan bukan pengganti endurance 24 jam atau keputusan penerimaan fisik.

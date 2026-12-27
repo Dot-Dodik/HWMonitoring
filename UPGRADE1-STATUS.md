@@ -293,3 +293,7 @@ Statistik metrik XLSX satu host menerima rentang tanggal UTC inklusif maksimum 3
 ## Pembuktian tulis setelah rollback v20 · 28 Desember 2026
 
 [CI 0eb4fad](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52150402892/job/161259750646) lulus kelima workflow; 24/24 permintaan API browser overlap, 13.837 ingest 204 dan 41.511 sampel terverifikasi pada fixture pendek. Perluasan rollback menilai nilai dashboard eksak, digest histori awal sebelum/sesudah migrasi dan setelah restore, tiga sampel baru pada salinan baseline, ketiadaan data pasca-backup di salinan, dan sumber migrasi tetap utuh. Waktu DB/read/write dicatat monotonic. Fixture lokal lulus; Compose menunggu CI. Bukan bukti RPO/RTO mesin, VM Ubuntu/OMV atau endurance 24 jam.
+
+## Audit isi setiap layanan pada profil campuran v19 · 28 Desember 2026
+
+[CI e8ba136](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52155608383) lulus lima workflow. Rollback Compose lulus pembacaan dan penulisan dengan digest baseline utuh; Chrome 24/24 overlap, 23.705 laporan/71.115 sampel. Profil campuran 1.000/5.000/10.000/10.000 host sekarang memakai timestamp berbeda tiap tahap, triplet metrik unik per host, pemeriksaan SQL identitas dan nilai tiap layanan, serta digest histori lama tanpa perubahan. Dua transaksi rollback-only menguji perubahan nilai dengan jumlah tetap. Lima sasaran p95 menjadi gerbang CI, XLSX tetap dilaporkan. Sintaks dan stub lokal lulus, integrasi menunggu Actions. Bukan endurance, VM fisik atau bukti paritas.
