@@ -197,6 +197,77 @@ class Evidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
+    def test_cpu_telemetry(self):
+        self.add_probes()
+        self.rows[0].update(telemetry="p99-rss-v1", lab_telemetry="postgres-rss-v1",
+                            runner_logical_cpus=4)
+        for row in self.rows[1:-1]:
+            row.update(p99_ms=1.5, server_rss_kib=80,
+                       postgres_backend_rss_kib_sum=1500, postgres_backends_sampled=3,
+                       postgres_backends_observed=3, runner_ram_kib=8192, runner_available_kib=4096)
+        self.assertFalse(self.check()["cpu_telemetry_recorded"])
+        self.rows[0].update(cpu_telemetry="proc-cpu-v1", cpu_ticks_per_second=100)
+        for i, row in enumerate(self.rows):
+            # Artificial cumulative counters, not an actual endurance run.
+            row.update(runner_cpu_total_ticks=1000+48000*i, runner_cpu_busy_ticks=200+12000*i,
+                       server_cpu_ticks=100+2400*i, server_start_ticks=123)
+        result = self.check()
+        self.assertTrue(result["cpu_telemetry_recorded"])
+        self.assertEqual(result["runner_cpu_busy_pct"], 25)
+        self.assertEqual(result["runner_cpu_max_interval_busy_pct"], 25)
+        self.assertAlmostEqual(result["server_cpu_seconds"], 17304)
+        self.assertEqual(result["server_cpu_average_cores"], .2)
+        for index, key, bad in [(0, "cpu_ticks_per_second", True),
+                                (0, "cpu_telemetry", "unknown"),
+                                (10, "runner_cpu_total_ticks", 0),
+                                (10, "runner_cpu_busy_ticks", 999999999),
+                                (10, "runner_cpu_busy_ticks", 0),
+                                (10, "server_cpu_ticks", 0),
+                                (10, "server_start_ticks", 456),
+                                (-1, "server_cpu_ticks", False)]:
+            with self.subTest(key=key, bad=bad):
+                old = self.rows[index][key]
+                self.rows[index][key] = bad
+                with self.assertRaises(ValueError):
+                    self.check()
+                self.rows[index][key] = old
+        self.rows[-1].update({key: self.rows[-2][key] for key in
+                              ("runner_cpu_total_ticks", "runner_cpu_busy_ticks", "server_cpu_ticks")})
+        self.assertTrue(self.check()["cpu_telemetry_recorded"])
+        del self.rows[-1]["runner_cpu_total_ticks"]
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_cpu_sampler(self):
+        import sys
+        sys.path.insert(0, str(Path("scripts").resolve()))
+        try:
+            from endurance import cpu_counters, check_cpu_progress
+        finally:
+            sys.path.pop(0)
+        proc = self.path.parent / "proc"
+        proc.mkdir()
+        (proc / "123").mkdir()
+        # guest and guest_nice must not be counted a second time.
+        (proc / "stat").write_text("cpu 100 20 30 200 10 3 4 5 60 7\n")
+        tail = ["S"] + ["0"] * 19
+        tail[11], tail[12], tail[19] = "11", "7", "42"
+        (proc / "123" / "stat").write_text("123 (name (with) space)) " + " ".join(tail))
+        self.assertEqual(cpu_counters(123, proc),
+                         dict(runner_cpu_total_ticks=372, runner_cpu_busy_ticks=162,
+                              server_cpu_ticks=18, server_start_ticks=42))
+        before = cpu_counters(123, proc)
+        after = dict(before, runner_cpu_total_ticks=472, runner_cpu_busy_ticks=200)
+        check_cpu_progress(before, after)
+        check_cpu_progress(after, after, final=True)
+        for changed in [dict(after, server_start_ticks=43), dict(after, server_cpu_ticks=0),
+                        dict(after, runner_cpu_busy_ticks=300), before]:
+            with self.assertRaises(RuntimeError):
+                check_cpu_progress(before, changed)
+        (proc / "stat").write_text("cpu 1 2 3 4\n")
+        with self.assertRaises(RuntimeError):
+            cpu_counters(123, proc)
+
     def test_lab_resource_sampler(self):
         import sys
         sys.path.insert(0, str(Path("scripts").resolve()))

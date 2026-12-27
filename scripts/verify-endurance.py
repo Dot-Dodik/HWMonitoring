@@ -21,6 +21,46 @@ def unique_fields(pairs):
     return fields
 
 
+def summarize_cpu(rows, seconds, lab):
+    fields = ("runner_cpu_total_ticks", "runner_cpu_busy_ticks",
+              "server_cpu_ticks", "server_start_ticks")
+    first = rows[0]
+    enabled = any("cpu_telemetry" in row or "cpu_ticks_per_second" in row
+                  or any(field in row for field in fields) for row in rows)
+    result = dict(cpu_telemetry_recorded=enabled, runner_cpu_busy_pct=None,
+                  runner_cpu_max_interval_busy_pct=None, server_cpu_seconds=None,
+                  server_cpu_average_cores=None)
+    if not enabled:
+        return result
+    hz = first.get("cpu_ticks_per_second")
+    require(lab and first.get("cpu_telemetry") == "proc-cpu-v1"
+            and type(hz) is int and hz > 0, "CPU telemetry identity")
+    previous, intervals, initial = None, [], None
+    for i, row in enumerate(rows):
+        values = [row.get(field) for field in fields]
+        require(all(type(value) is int for value in values), f"CPU counter types {i}")
+        total, busy, server, started = values
+        require(total > 0 and 0 <= busy <= total and server >= 0 and started > 0,
+                f"CPU counters {i}")
+        if previous is None:
+            initial = values
+        else:
+            dt, db, ds = (values[k] - previous[k] for k in range(3))
+            # Final snapshot can be close enough to the last round to share a tick.
+            require(started == initial[3] and (dt > 0 or i == len(rows)-1 and dt == 0)
+                    and 0 <= db <= dt and ds >= 0, f"CPU counter continuity {i}")
+            if dt:
+                intervals.append(100 * db / dt)
+        previous = values
+    elapsed_ticks = total - initial[0]
+    seconds_cpu = (server - initial[2]) / hz
+    result.update(runner_cpu_busy_pct=round(100 * (busy-initial[1]) / elapsed_ticks, 3),
+                  runner_cpu_max_interval_busy_pct=round(max(intervals), 3),
+                  server_cpu_seconds=round(seconds_cpu, 3),
+                  server_cpu_average_cores=round(seconds_cpu / seconds, 3))
+    return result
+
+
 def verify(path, server=None):
     rows = []
     for line_number, line in enumerate(path.read_text().splitlines(), 1):
@@ -129,7 +169,8 @@ def verify(path, server=None):
             and duration >= wall and last["seconds"] >= elapsed
             and 86400 <= last["seconds"] <= 86415 and abs(duration-last["seconds"]) < 10,
             "completion")
-    return dict(start=first["utc"], end=last["utc"], seconds=last["seconds"],
+    return dict(**summarize_cpu(rows, last["seconds"], lab),
+                start=first["utc"], end=last["utc"], seconds=last["seconds"],
                 run_id=run_id, verified_samples=last.get("verified_samples"),
                 server_sha256=digest, binary_checked=server is not None,
                 runtime_identity_recorded=runtime_identity,

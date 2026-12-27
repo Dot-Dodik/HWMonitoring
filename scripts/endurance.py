@@ -72,6 +72,34 @@ def lab_resources(sql, data_dir, proc=Path("/proc")):
                 free_bytes=shutil.disk_usage(data_dir).free)
 
 
+def cpu_counters(pid, proc=Path("/proc")):
+    # Linux aggregate CPU counters. Guest ticks are already in user/nice.
+    fields = (proc / "stat").read_text().splitlines()[0].split()
+    if fields[0] != "cpu" or len(fields) < 9:
+        raise RuntimeError("missing aggregate CPU counters")
+    ticks = [int(value) for value in fields[1:9]]
+    total = sum(ticks)
+    busy = total - ticks[3] - ticks[4]  # exclude idle and iowait
+    # comm may contain whitespace and parentheses. Split after its last ')'.
+    tail = (proc / str(pid) / "stat").read_text().rpartition(")")[2].split()
+    if len(tail) < 20:
+        raise RuntimeError("missing process CPU counters")
+    user, system, started = (int(tail[i]) for i in (11, 12, 19))
+    if min(ticks + [user, system]) < 0 or total <= 0 or started <= 0:
+        raise RuntimeError("invalid CPU counters")
+    return dict(runner_cpu_total_ticks=total, runner_cpu_busy_ticks=busy,
+                server_cpu_ticks=user + system, server_start_ticks=started)
+
+
+def check_cpu_progress(previous, current, final=False):
+    total, busy, server = (current[field] - previous[field] for field in
+                           ("runner_cpu_total_ticks", "runner_cpu_busy_ticks", "server_cpu_ticks"))
+    if (current["server_start_ticks"] != previous["server_start_ticks"]
+            or not (total > 0 or final and total == 0)
+            or not 0 <= busy <= total or server < 0):
+        raise RuntimeError("CPU counters or server process identity changed")
+
+
 def test(port, token, admin, sql, server, short):
     hosts, interval, rounds = (100, 4, 3) if short else (10_000, 120, 720)
     batch = 100
@@ -87,6 +115,10 @@ def test(port, token, admin, sql, server, short):
     cpu_count = os.cpu_count()
     if not cpu_count:
         raise RuntimeError("missing runner CPU count")
+    hz = os.sysconf("SC_CLK_TCK")
+    if hz <= 0:
+        raise RuntimeError("missing CPU tick frequency")
+    initial_cpu = previous_cpu = cpu_counters(server.pid)
     start = time.monotonic()
 
     # Use full-width host suffixes so substring searches match one host.
@@ -139,7 +171,8 @@ def test(port, token, admin, sql, server, short):
          server_sha256=digest, binary_identity="proc-exe-v1", running_server_sha256=digest,
          metrics_per_host=3, batch=batch, visibility_probe="cpu-v1",
          telemetry="p99-rss-v1", lab_telemetry="postgres-rss-v1",
-         runner_logical_cpus=cpu_count)
+         runner_logical_cpus=cpu_count, cpu_telemetry="proc-cpu-v1",
+         cpu_ticks_per_second=hz, **initial_cpu)
     with ThreadPoolExecutor(12) as workers:
         for cycle in range(rounds):
             # Use database time so client clock skew cannot hide missing samples.
@@ -180,10 +213,15 @@ def test(port, token, admin, sql, server, short):
             peak = int(next(line.split()[1] for line in status if line.startswith("VmHWM:")))
             rss = int(next(line.split()[1] for line in status if line.startswith("VmRSS:")))
             check_binary_identity(SERVER, running, signature)
-            emit("round", server_rss_kib=rss, p99_ms=round(times[hosts*99//100-1], 2), run_id=run_id, probe=probes[0], verified_samples=accepted*3, server_peak_kib=peak, **resources, mode=mode, number=cycle+1, accepted=accepted,
+            cpu = cpu_counters(server.pid)
+            check_cpu_progress(previous_cpu, cpu)
+            previous_cpu = cpu
+            emit("round", **cpu, server_rss_kib=rss, p99_ms=round(times[hosts*99//100-1], 2), run_id=run_id, probe=probes[0], verified_samples=accepted*3, server_peak_kib=peak, **resources, mode=mode, number=cycle+1, accepted=accepted,
                  elapsed=round(time.monotonic()-start, 3), p95_ms=round(times[hosts*95//100-1], 2),
                  max_ms=round(times[-1], 2), database_bytes=int(sql("SELECT pg_database_size(current_database())")))
     wait(start + interval * rounds)
+    final_cpu = cpu_counters(server.pid)
+    check_cpu_progress(previous_cpu, final_cpu, final=True)
     elapsed = time.monotonic() - start
     if elapsed < interval * rounds or accepted != hosts * rounds or sql("SELECT 1") != "1":
         raise RuntimeError("incomplete run")
@@ -191,7 +229,7 @@ def test(port, token, admin, sql, server, short):
     if final_digest != digest:
         raise RuntimeError("server executable digest changed")
     return dict(mode=mode, run_id=run_id, verified_samples=accepted*3, seconds=elapsed,
-                accepted=accepted, hosts=hosts, rounds=rounds, running_server_sha256=final_digest)
+                accepted=accepted, hosts=hosts, rounds=rounds, running_server_sha256=final_digest, **final_cpu)
 
 
 if __name__ == "__main__":
