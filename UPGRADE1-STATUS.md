@@ -273,3 +273,7 @@ Statistik metrik XLSX satu host menerima rentang tanggal UTC inklusif maksimum 3
 ## Rentang tanggal matriks v18 · 27 Desember 2026
 
 [CI b95c1a7](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52127538412) lulus lima workflow. Perluasan matriks menerima 1–31 tanggal UTC selesai, resolusi harian, rata-rata berbobot dan celah kosong; tanggal berjalan/masa depan ditolak. Cakupan grafik mencatat tanggal dan resolusi. Preset serta workbook gabungan tetap. Fixture API/DOM ditambahkan; sintaks lokal lulus, integrasi menunggu CI. Endurance v9, VM Ubuntu/OMV dan paritas masih terbuka.
+
+## SLA kalender v18 · 28 Desember 2026
+
+[CI 6e10cea](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52135217237) lulus lima workflow. SLA host/layanan menerima 1–31 tanggal UTC selesai, memakai histori mentah, durasi terpotong di batas periode, maintenance tanpa penghitungan ganda, dan persentase kosong saat cakupan nol. Metadata tanggal dan durasi disertakan. Fixture API/DOM ditambahkan; integrasi menunggu CI. Endurance v9 dan pemulihan VM tetap terbuka.

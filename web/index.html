@@ -3415,7 +3415,7 @@
         };
         scope.onchange = () => {
           $("hostError").textContent = "";
-          dates.hidden = !["alerts", "rrd", "rrd_matrix"].includes(scope.value);
+          dates.hidden = !["alerts", "rrd", "rrd_matrix", "host_sla", "service_sla"].includes(scope.value);
           if (dateScope !== scope.value) {
             from.value = through.value = "";
             dateScope = scope.value;
@@ -3439,8 +3439,8 @@
             scope.value === "rrd_matrix" ?
             "Pilih preset atau maksimal 31 tanggal UTC yang sudah selesai (resolusi harian). Preset di atas 24 jam berhenti pada bucket UTC terakhir yang lengkap. Sel kosong menandakan tidak ada sampel." :
             scope.value === "rrd" ? "Min, Avg, Peak dan Last. Pilih preset atau isi kedua tanggal UTC (maksimal 31 hari). Rentang tanggal dan preset di atas 24 jam menyertakan bucket arsip utuh. Last hanya memakai sampel mentah. Maksimal 500 layanan numerik pada satu host." :
-            scope.value === "host_sla" ? "Rentang 5 menit–24 jam. Maksimal 500 host. Hanya observasi host eksplisit, berlaku hingga 180 detik. DOWN dan UNREACHABLE mengurangi ketersediaan. Tanpa cakupan, persentase kosong." :
-            scope.value === "service_sla" ? "Rentang 5 menit–24 jam. Maksimal 500 layanan aktif. Ketersediaan kosong bila cakupan nol." :
+            scope.value === "host_sla" ? "Preset 5 menit–24 jam atau 1–31 tanggal UTC selesai. Maksimal 500 host. Hanya observasi host eksplisit, berlaku hingga 180 detik. DOWN dan UNREACHABLE mengurangi ketersediaan. Tanpa cakupan, persentase kosong." :
+            scope.value === "service_sla" ? "Preset 5 menit–24 jam atau 1–31 tanggal UTC selesai. Maksimal 500 layanan aktif; hanya histori mentah. Ketersediaan kosong bila cakupan nol." :
             scope.value === "alerts" ?
             "Pilih preset hingga 30 hari atau isi kedua tanggal UTC untuk maksimal 31 hari. Tanggal UTC menggantikan preset. Discovery dan ACK termasuk. Catatan bebas tidak disertakan." :
             "Layanan aktif pada host enabled. Status terakhir dipisahkan dari penanda STALE dan VANISHED.";
@@ -3474,7 +3474,7 @@
             query.set("hosts",names.join(","));
             if (metric) query.set("metric",metric);
           } else if (target.value.trim()) query.set("host",target.value.trim());
-          if (["alerts", "rrd", "rrd_matrix"].includes(kind) && (from.value || through.value)) {
+          if (["alerts", "rrd", "rrd_matrix", "host_sla", "service_sla"].includes(kind) && (from.value || through.value)) {
             if (!from.value || !through.value || from.value > through.value) {
               $("hostError").textContent = "Isi kedua tanggal UTC dengan urutan yang benar.";
               if (!from.value) from.focus(); else through.focus();
@@ -3485,8 +3485,8 @@
               through.focus();
               return;
             }
-            if (kind === "rrd_matrix" && through.value >= new Date().toISOString().slice(0,10)) {
-              $("hostError").textContent = "Grafik tanggal hanya untuk hari UTC yang sudah selesai.";
+            if (["rrd_matrix", "host_sla", "service_sla"].includes(kind) && through.value >= new Date().toISOString().slice(0,10)) {
+              $("hostError").textContent = kind === "rrd_matrix" ? "Grafik tanggal hanya untuk hari UTC yang sudah selesai." : "SLA tanggal hanya untuk hari UTC yang sudah selesai.";
               through.focus();
               return;
             }
@@ -3504,7 +3504,7 @@
           }
           const controls = [button,picker,target,scope,box,groupBox,dates,patternBox];
           const combinedChart = (kind === "full" || grouped) && (query.has("metric") || query.has("services"));
-          if (combinedChart || kind === "host_sla" || kind === "service_sla" || (["rrd", "rrd_matrix", "alerts"].includes(kind) && !query.has("from"))) {
+          if (combinedChart || (["rrd", "rrd_matrix", "alerts", "host_sla", "service_sla"].includes(kind) && !query.has("from"))) {
             query.set("range",metricRange.value);
             controls.push(metricRange);
           }

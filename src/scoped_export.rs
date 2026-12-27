@@ -110,31 +110,33 @@ const ALERTS: &str = "SELECT c.site,c.host,c.service,e.state,
 
 // Historical service durations use the same state validity as detail.sql.
 // Bound the target list before reading samples. Overflow is never a partial report.
-const SLA: &str = "WITH targets AS MATERIALIZED (
+const SLA: &str = "WITH bounds AS (
+    SELECT coalesce((($4::text::date+1)::timestamp AT TIME ZONE 'UTC'),now()) AS ends
+), targets AS MATERIALIZED (
     SELECT c.id,c.site,c.host,c.service FROM checks c JOIN monitored_hosts h USING(site,host)
     WHERE c.site=$1 AND ($2::text IS NULL OR c.host=ANY(string_to_array($2,',')))
       AND h.status='enabled' AND c.decision='active' LIMIT 501
 )
-SELECT t.site,t.host,t.service,to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),
+SELECT t.site,t.host,t.service,to_char(b.ends AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),
     up::float8,down::float8,unknown_time::float8,
     ($3::int-up-down-unknown_time)::float8,((up+down)*100/$3::int)::float8,
     (up*100/nullif(up+down,0))::float8,maintenance::float8,muted_down::float8,
     (up+down-muted_up-muted_down)::float8,
     ((up-muted_up)*100/nullif(up+down-muted_up-muted_down,0))::float8
-FROM targets t CROSS JOIN LATERAL (
+FROM targets t CROSS JOIN bounds b CROSS JOIN LATERAL (
     WITH intervals AS MATERIALIZED (
         SELECT lower(win) AS started,upper(win) AS stopped FROM (
-            SELECT range_agg(tstzrange(greatest(starts,now()-make_interval(secs=>$3::int)),
-                       least(ends,now()),'[)')) AS windows
-            FROM service_maintenance WHERE check_id=t.id AND starts<now()
-              AND ends>now()-make_interval(secs=>$3::int) AND ends>starts
+            SELECT range_agg(tstzrange(greatest(starts,b.ends-make_interval(secs=>$3::int)),
+                       least(ends,b.ends),'[)')) AS windows
+            FROM service_maintenance WHERE check_id=t.id AND starts<b.ends
+              AND ends>b.ends-make_interval(secs=>$3::int) AND ends>starts
               AND (SELECT count(*) FROM targets)<=500
         ) m CROSS JOIN LATERAL unnest(m.windows) AS merged(win)
     ), spans AS (
-        SELECT state,greatest(ts,now()-make_interval(secs=>$3::int)) AS started,
-               least(lead(ts,1,now()) OVER (ORDER BY ts),ts+interval '180 seconds') AS stopped
+        SELECT state,greatest(ts,b.ends-make_interval(secs=>$3::int)) AS started,
+               least(lead(ts,1,b.ends) OVER (ORDER BY ts),ts+interval '180 seconds') AS stopped
         FROM samples WHERE check_id=t.id AND state IS NOT NULL
-          AND ts BETWEEN now()-make_interval(secs=>$3::int+180) AND now()
+          AND ts BETWEEN b.ends-make_interval(secs=>$3::int+180) AND b.ends
           AND (SELECT count(*) FROM targets)<=500
     ), amounts AS (
         SELECT state,extract(epoch FROM s.stopped-s.started) AS duration,
@@ -199,6 +201,29 @@ fn sla_sheet(data: Rows, hosts: bool, duration: &str) -> Worksheet {
     }
 }
 
+// Inclusive UTC calendar dates; callers check that the end date is complete.
+fn calendar_seconds(from: &str, through: &str) -> Result<i32> {
+    let span = (iso_date(through)? - iso_date(from)?).whole_days();
+    if !(0..31).contains(&span) {
+        return Err(Code::BAD_REQUEST);
+    }
+    Ok((span as i32 + 1) * 86_400)
+}
+
+async fn require_completed_date(tx: &tokio_postgres::Transaction<'_>, through: &str) -> Result<()> {
+    let row = tx
+        .query_one(
+            "SELECT $1::text::date < (now() AT TIME ZONE 'UTC')::date",
+            &[&through],
+        )
+        .await
+        .map_err(db_err)?;
+    if !row.get::<_, bool>(0) {
+        return Err(Code::BAD_REQUEST);
+    }
+    Ok(())
+}
+
 // Every selected series uses the same time grid, including its missing intervals.
 #[derive(Clone, Copy)]
 struct MatrixWindow {
@@ -219,12 +244,8 @@ impl MatrixWindow {
     }
 
     fn for_dates(dates: &(String, String)) -> Result<Self> {
-        let span = (iso_date(&dates.1)? - iso_date(&dates.0)?).whole_days();
-        if !(0..31).contains(&span) {
-            return Err(Code::BAD_REQUEST);
-        }
         Ok(Self {
-            seconds: (span as i32 + 1) * 86_400,
+            seconds: calendar_seconds(&dates.0, &dates.1)?,
             step: 86_400,
         })
     }
@@ -521,7 +542,9 @@ async fn snapshot(
         return Err(Code::BAD_REQUEST);
     }
     let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&site, &host];
-    let sla_args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&site, &host, &86_400_i32];
+    let dates: Option<&str> = None;
+    let sla_args: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
+        &[&site, &host, &86_400_i32, &dates];
     let hosts = tx
         .query(host_history::SUMMARY, sla_args)
         .await
@@ -534,7 +557,6 @@ async fn snapshot(
         return Err(Code::PAYLOAD_TOO_LARGE);
     }
     let live = tx.query(LIVE, args).await.map_err(db_err)?;
-    let dates: Option<&str> = None;
     let alerts = tx
         .query(ALERTS, &[&site, &host, &dates, &dates, &86_400_i32])
         .await
@@ -915,12 +937,12 @@ pub async fn download(
     let dates = match (from, through) {
         (None, None) => None,
         (Some(from), Some(through))
-            if matches!(scope, Scope::Alerts | Scope::Rrd | Scope::RrdMatrix) =>
+            if matches!(
+                scope,
+                Scope::Alerts | Scope::Rrd | Scope::RrdMatrix | Scope::HostSla | Scope::ServiceSla
+            ) =>
         {
-            let span = (iso_date(&through)? - iso_date(&from)?).whole_days();
-            if !(0..31).contains(&span) {
-                return Err(Code::BAD_REQUEST);
-            }
+            calendar_seconds(&from, &through)?;
             Some((from, through))
         }
         _ => return Err(Code::BAD_REQUEST),
@@ -1000,10 +1022,15 @@ pub async fn download(
         Scope::ServiceSla | Scope::HostSla => {
             let hosts = matches!(scope, Scope::HostSla);
             let query = if hosts { host_history::SUMMARY } else { SLA };
-            let (seconds, duration) = range.unwrap_or_default().window();
-            if seconds > 86_400 {
-                return Err(Code::BAD_REQUEST);
-            }
+            let (seconds, duration) = if let Some((from, through)) = dates.as_ref() {
+                (calendar_seconds(from, through)?, "tanggal UTC")
+            } else {
+                let window = range.unwrap_or_default().window();
+                if window.0 > 86_400 {
+                    return Err(Code::BAD_REQUEST);
+                }
+                window
+            };
             let mut db = report_connection().await?;
             let tx = db
                 .build_transaction()
@@ -1014,8 +1041,12 @@ pub async fn download(
             tx.batch_execute("SET LOCAL statement_timeout = '12s'")
                 .await
                 .map_err(db_err)?;
+            if let Some((_, through)) = dates.as_ref() {
+                require_completed_date(&tx, through).await?;
+            }
+            let through = dates.as_ref().map(|(_, through)| through.as_str());
             let data = tx
-                .query(query, &[&site, &host, &seconds])
+                .query(query, &[&site, &host, &seconds, &through])
                 .await
                 .map_err(db_err)?;
             tx.commit().await.map_err(db_err)?;
@@ -1027,7 +1058,22 @@ pub async fn download(
             }
             let bytes = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                xlsx::build_xlsx_bytes(&[sla_sheet(data, hosts, duration)], None)
+                let mut sheets = vec![sla_sheet(data, hosts, duration)];
+                if let Some((from, through)) = dates {
+                    sheets.push(Worksheet {
+                        name: "Periode SLA".into(),
+                        rows: vec![
+                            vec![Text("Mulai (UTC, inklusif)".into()), Text(from)],
+                            vec![Text("Sampai (UTC, inklusif)".into()), Text(through)],
+                            vec![Text("Durasi (dtk)".into()), Num(f64::from(seconds))],
+                            vec![
+                                Text("Cakupan data".into()),
+                                Text("Observasi mentah saja, tanpa inferensi arsip.".into()),
+                            ],
+                        ],
+                    });
+                }
+                xlsx::build_xlsx_bytes(&sheets, None)
             })
             .await
             .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
@@ -1067,16 +1113,7 @@ pub async fn download(
                 .await
                 .map_err(db_err)?;
             if let Some((_, through)) = dates.as_ref() {
-                let row = tx
-                    .query_one(
-                        "SELECT $1::text::date < (now() AT TIME ZONE 'UTC')::date",
-                        &[through],
-                    )
-                    .await
-                    .map_err(db_err)?;
-                if !row.get::<_, bool>(0) {
-                    return Err(Code::BAD_REQUEST);
-                }
+                require_completed_date(&tx, through).await?;
             }
             let from = dates.as_ref().map(|(from, _)| from.as_str());
             let data = tx

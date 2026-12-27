@@ -1396,6 +1396,77 @@ def comparison_workbooks(port, admin, sql):
           from_="2024-02-29", through="2024-03-01", code=400)
     print("PASS UTC calendar matrix, completed days, weighted archive, exact gaps and chart refs")
 
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host) VALUES ('sla-calendar','probe'),('sla-calendar','empty');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        VALUES ('sla-calendar','probe','CPU',0,'OK','%');
+        INSERT INTO host_observations(host_id,revision,state,actor,observed_at)
+        SELECT h.id,h.revision,state,'fixture',stamp::timestamptz
+        FROM monitored_hosts h CROSS JOIN (VALUES
+          ('2024-02-28 23:59:00+00','UP'),('2024-02-29 00:01:00+00','DOWN'),
+          ('2024-02-29 00:05:00+00','UNKNOWN'),('2024-02-29 00:10:00+00','UNREACHABLE'),
+          ('2024-03-01 23:59:30+00','UP'),('2024-03-02 00:00:00+00','DOWN')
+        ) d(stamp,state) WHERE h.site='sla-calendar' AND h.host='probe';
+        INSERT INTO samples(check_id,ts,value,state,unit)
+        SELECT id,stamp::timestamptz,1,s.state,unit
+        FROM checks CROSS JOIN (VALUES
+          ('2024-02-28 23:59:00+00','OK'),('2024-02-29 00:01:00+00','CRIT'),
+          ('2024-02-29 00:05:00+00','UNKNOWN'),('2024-03-01 23:59:30+00','WARN'),
+          ('2024-03-02 00:00:00+00','CRIT')
+        ) s(stamp,state) WHERE site='sla-calendar';
+        INSERT INTO service_maintenance(check_id,revision,starts,ends)
+        SELECT id,rev,a::timestamptz,b::timestamptz FROM checks CROSS JOIN (VALUES
+          (1,'2024-02-28 23:58:00+00','2024-02-29 00:00:30+00'),
+          (2,'2024-02-29 00:01:30+00','2024-02-29 00:03:00+00'),
+          (3,'2024-02-29 00:02:00+00','2024-02-29 00:04:00+00'),
+          (4,'2024-03-01 23:59:45+00','2024-03-02 00:03:00+00')
+        ) m(rev,a,b) WHERE site='sla-calendar';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT id,'%', 'OK',86400,'2024-02-29 00:00:00+00',100,100,1,1
+        FROM checks WHERE site='sla-calendar';
+        COMMIT;""")
+
+    def sla_cells(book, key):
+        manifest = ElementTree.fromstring(book.read("xl/workbook.xml"))
+        assert [s.get("name") for s in manifest.findall(".//{*}sheet")] == [key, "Periode SLA"]
+        coverage = ElementTree.fromstring(book.read("xl/worksheets/sheet2.xml"))
+        assert [float(v.text) for v in coverage.findall(".//{*}v")] == [172800]
+        rows = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml")).findall(".//{*}row")
+        result = {}
+        for row in rows[1:]:
+            labels = [n.text for n in row.findall(".//{*}t")]
+            assert labels[-1] == "2024-03-02 00:00:00"
+            result[labels[1]] = {c.attrib["r"][0]: float(c.findtext("{*}v"))
+                                 for c in row.findall("{*}c") if c.find("{*}v") is not None}
+        return result
+
+    with fetch("host_sla", host=None, site="sla-calendar", from_="2024-02-29", through="2024-03-01") as book:
+        result = sla_cells(book, "SLA host tanggal UTC")
+        assert result["empty"]["G"] == 172800 and "I" not in result["empty"]
+        values = result["probe"]
+        assert [values[k] for k in "DEFG"] == [90,180,180,172350], values
+        assert abs(values["H"] - 450 * 100 / 172800) < 1e-6
+        assert abs(values["I"] - 20) < 1e-6
+    with fetch("service_sla", host=None, site="sla-calendar", from_="2024-02-29", through="2024-03-01") as book:
+        values = sla_cells(book, "SLA layanan tanggal UTC")["probe"]
+        assert [values[k] for k in "EFGH"] == [90,180,180,172350], values
+        assert [values[k] for k in "KLMN"] == [195,150,75,60], values
+        assert abs(values["I"] - 270 * 100 / 172800) < 1e-6
+        assert abs(values["J"] - 90 * 100 / 270) < 1e-6
+    for scope in ("host_sla", "service_sla"):
+        for args in [
+            dict(from_=today, through=today), dict(from_=yesterday, through=tomorrow),
+            dict(from_=yesterday), dict(from_="2024-02-30", through="2024-03-01"),
+            dict(from_="2024-01-01", through="2024-02-01"),
+            dict(from_="2024-03-01", through="2024-02-29"),
+            dict(from_="2024-02-29", through="2024-03-01", range_="24h"),
+        ]:
+            fetch(scope, host=None, site="sla-calendar", code=400, **args)
+        with fetch(scope, host="probe", site="sla-calendar", from_="2024-02-01", through="2024-03-02") as book:
+            assert book.testzip() is None
+        fetch(scope, host="absent", site="sla-calendar", from_="2024-02-29", through="2024-03-01", code=404)
+    print("PASS UTC calendar SLA, clipped observations, maintenance union, raw gaps and validation")
+
 
 def host_history_check(port, admin, sql):
     sql("""INSERT INTO monitored_hosts(site,host,last_seen) VALUES

@@ -689,7 +689,9 @@ async function test() {
     assert.deepEqual(observedDates,[day(-1),day(1)]);
     $("bookScope").value = "host_sla";
     await $("bookScope").onchange();
-    assert.equal($("bookDates").hidden,true);
+    assert.equal($("bookDates").hidden,false);
+    assert.equal($("bookFrom").value,"");
+    assert.equal($("bookThrough").value,"");
     await $("scopeBook").onsubmit({preventDefault(){}});
     assert.deepEqual(observedDates,[null,null]);
   } finally {
@@ -705,15 +707,32 @@ async function test() {
   assert.equal($("metricRange").querySelector('option[value="7d"]').disabled,true);
   $("metricRange").value = "5m";
   const slaFetch = w.fetch;
-  let slaPreset;
+  let slaPreset, slaParams;
   w.fetch = (input, ...args) => {
     const endpoint = new URL(input,url);
-    if (endpoint.pathname === "/api/reports/xlsx") slaPreset = endpoint.searchParams.get("range");
+    if (endpoint.pathname === "/api/reports/xlsx") {
+      slaParams = endpoint.searchParams;
+      slaPreset = slaParams.get("range");
+    }
     return slaFetch(input,...args);
   };
   try {
     await $("scopeBook").onsubmit({preventDefault(){}});
     assert.equal(slaPreset,"5m");
+    $("bookFrom").value = day(-1);
+    $("bookThrough").value = day(0);
+    $("bookFrom").oninput();
+    assert.equal($("metricRange").disabled,true);
+    filename = "";
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(filename,"");
+    assert.match($("hostError").textContent,/hari UTC yang sudah selesai/);
+    $("bookThrough").value = day(-1);
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(filename,"hwmonitoring-host_sla.xlsx");
+    assert.equal(slaParams.get("from"),day(-1));
+    assert.equal(slaParams.get("through"),day(-1));
+    assert.equal(slaParams.has("range"),false);
   } finally {
     w.fetch = slaFetch;
     $("metricRange").value = "24h";
@@ -735,6 +754,13 @@ async function test() {
   console.log("PASS host SLA download and role boundaries for observation writes");
   $("bookScope").value = "service_sla";
   await $("bookScope").onchange();
+  assert.equal($("bookDates").hidden,false);
+  assert.equal($("bookFrom").value,"");
+  assert.equal($("bookThrough").value,"");
+  assert.equal($("metricRange").disabled,false);
+  $("bookFrom").value = day(-1);
+  $("bookThrough").value = day(-1);
+  $("bookFrom").oninput();
   await $("scopeBook").onsubmit({preventDefault(){}});
   assert.equal(filename,"hwmonitoring-service_sla.xlsx");
   $("bookScope").value = "rrd_matrix";
