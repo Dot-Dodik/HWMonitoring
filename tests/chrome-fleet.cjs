@@ -605,13 +605,13 @@ async function main() {
     ];
     for (const probe of probes) {
       const load = startLoad(agentToken, probe.site, probe.limit);
-      let outcome, result;
+      let outcome, result, loadError;
       try {
         outcome = await send("Runtime.evaluate", {
           expression: probe.expression, awaitPromise: true, returnByValue: true,
         }, sessionId);
       } finally {
-        result = await load.stop();
+        try { result = await load.stop(); } catch (error) { loadError = error; }
       }
       if (outcome.exceptionDetails) {
         const errors = [
@@ -627,6 +627,12 @@ async function main() {
         const reported = outcome.exceptionDetails.exception?.description?.split("\n")[0];
         const reason = errors.find(value => reported === "Error: " + value);
         throw Error("Chrome " + probe.view + " probe failed" + (reason ? ": " + reason : ""));
+      }
+      if (loadError) {
+        // Preserve the probe failure above instead of masking it with cleanup.
+        console.log("Chrome completed probe before load audit " + JSON.stringify({ view: probe.view,
+          page_api_ms: outcome.result.value?.page?.api, filter_api_ms: outcome.result.value?.filter?.api }));
+        throw loadError;
       }
       auditLoad(result, outcome.result.value, probe.counts, probe.view);
       for (const kind of ["page", "filter"]) {

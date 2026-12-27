@@ -311,3 +311,5 @@ Koreksi [CI 0413ee3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/5217
 ## Kinerja NOC v19 · 28 Desember 2026
 
 [CI 16c6f54](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52179787319) lulus lima workflow, termasuk gerbang benchmark pencarian persis (830,131 ms) dan dashboard (506,752 ms) pada 200.000 layanan, serta Chrome All Hosts 24/24 dan Services 14/14 overlap. Tambahan NOC: empat paginasi, sembilan filter dengan oracle urutan, fokus, ringkasan, Viewer dan hasil kosong; site penulis ketiga dengan audit penuh dan ambang p95 tetap. Sintaks dan oracle lokal lulus; integrasi menunggu CI. v9 kontinu, pemulihan VM dan paritas masih terbuka.
+
+[CI 9d40249](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52184865191) gagal batas keselamatan penulis pada NOC; host dan Services 24/24 dan 14/14 overlap lulus, benchmark serta workflow lainnya lulus. Optimasi SQL agregasi kecocokan host, fokus 50 kartu, hardware subset; perbaiki diagnostik cleanup. Model lokal lulus, CI ulang menunggu. Ambang tidak dilonggarkan.

@@ -583,3 +583,5 @@ Gerbang kinerja harus tetap menolak pelampauan p95; CI 0413ee3 menemukan pencari
 ### Penerimaan browser NOC skala v19 (28 Desember 2026)
 
 Pada fixture 10.000 host/200.000 layanan, kartu NOC Viewer harus konsisten dengan prioritas host, fokus layanan sesuai pencarian/status, hitungan per host dan ringkasan site yang independen dari filter. Sertakan paginasi, pencarian nama layanan, host persis ringan/padat dan ACK tanpa hasil. Semua pengamatan API harus overlap dengan ingest 204 pada site sintetis independen, dan histori setiap penulis diaudit. Ambang p95 daftar/filter API 1.500/1.000 ms, render 1.000 ms; waktu interaksi dilaporkan. Tidak menggantikan validasi hardware nyata, jaringan mesin fisik, penerimaan operator atau endurance v9.
+
+CI 9d40249 gagal karena penulis mencapai batas keselamatan saat NOC. Optimasi pemilihan fokus harus menghitung kecocokan semua host dan memilih layanan dengan urutan prioritas/ACK/nama hanya untuk kartu pada halaman; status hardware dihitung dari subset layanan yang sah termasuk histori ketika stale. Pertahankan hasil dalam satu snapshot dan seluruh ambang, serta laporkan kegagalan probe sebelum kegagalan cleanup.
