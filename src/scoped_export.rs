@@ -708,7 +708,10 @@ async fn metric_statistics(
         .await
         .map_err(db_err)?;
     let rows = tx
-        .query(METRIC_STATISTICS, &[&site, &host, &seconds, &from, &through])
+        .query(
+            METRIC_STATISTICS,
+            &[&site, &host, &seconds, &from, &through],
+        )
         .await
         .map_err(db_err)?;
     tx.commit().await.map_err(db_err)?;
@@ -1086,4 +1089,3 @@ pub async fn download(
     .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
     Ok(export::attachment(bytes))
 }
-
