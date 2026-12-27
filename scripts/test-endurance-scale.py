@@ -1,14 +1,22 @@
-"""Large direct-SQL fixture for audit scalability, NOT a 24-hour ingest test."""
+"""Large direct-SQL history fixture and short HTTP load, NOT 24-hour endurance."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import hashlib
+from http.client import HTTPConnection
+from io import BytesIO
+from math import ceil
 import json
 import os
 from pathlib import Path
 import shutil
 import tempfile
+from threading import Barrier
 import time
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
-from benchmark import SERVER, run
-from endurance import final_inventory
+from benchmark import LOCAL, SERVER, run
+from endurance import final_inventory, lab_resources
 
 HOSTS = 10_000
 SERVICES = HOSTS * 3
@@ -22,14 +30,129 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def exercise(_port, _token, _admin, sql, _server):
+def name(i):
+    return f"node-{i:05d}"
+
+
+def stats(values):
+    ordered = sorted(values)
+    return dict(n=len(ordered), p95_ms=round(ordered[ceil(len(ordered)*.95)-1], 3),
+                max_ms=round(ordered[-1], 3))
+
+
+def mixed_http(port, token, admin, sql, server, data_dir):
+    """One real report per host over the large, synthetic history fixture."""
+    def request(path, body=None):
+        headers = {"Authorization": "Bearer " + (token if body is not None else admin),
+                   "Content-Type": "application/json"}
+        started = time.perf_counter()
+        with closing(HTTPConnection(LOCAL, port, timeout=60)) as conn:
+            conn.request("POST" if body is not None else "GET", "/api/" + path, body, headers)
+            res = conn.getresponse()
+            raw = res.read()
+            require(res.status == (204 if body is not None else 200),
+                    f"{path}: HTTP {res.status}")
+        return raw, 1000*(time.perf_counter()-started)
+
+    def send(i):
+        payload = json.dumps(dict(site="synthetic", host=name(i), cpu=31, memory=33, disk=40))
+        return request("ingest", payload)[1]
+
+    def writer(first, stop, gate):
+        gate.wait()
+        return [send(i) for i in range(first, stop, 8)]
+
+    def view(first, gate):
+        gate.wait()
+        raw, dashboard_ms = request("dashboard?site=synthetic")
+        result = json.loads(raw)
+        require((result["hosts"], result["matches"], len(result["rows"])) == (HOSTS, SERVICES, 50),
+                "incorrect large-history dashboard counts")
+        page = first // 50
+        raw, host_ms = request(f"hosts?site=synthetic&status=enabled&page={page}")
+        hosts = json.loads(raw)
+        require([h["host"] for h in hosts] == [name(i) for i in range(page*50, min(HOSTS, page*50+51))]
+                and all(h["site"] == "synthetic" for h in hosts), "incorrect large-history host page")
+        raw, filter_ms = request("hosts?site=synthetic&q=" + name(first))
+        matches = json.loads(raw)
+        require(len(matches) == 1 and matches[0]["host"] == name(first)
+                and matches[0]["site"] == "synthetic", "incorrect exact host filter")
+        return dashboard_ms, host_ms, filter_ms
+
+    def workbook(first, gate):
+        gate.wait()
+        selected = {name(i) for i in range(first, first+20)}
+        raw, elapsed = request("reports/xlsx?scope=full&site=synthetic&hosts=" + ",".join(sorted(selected)))
+        with ZipFile(BytesIO(raw)) as book:
+            require(book.testzip() is None, "invalid worksheet archive")
+            root = ElementTree.fromstring(book.read("xl/worksheets/sheet2.xml"))
+            rows = root.findall(".//{*}row")[1:]
+            require(len(rows) == 60 and {r.findall(".//{*}t")[1].text for r in rows} == selected,
+                    "incorrect worksheet scope")
+        return elapsed
+
+    before = lab_resources(sql, data_dir)
+    ingest, visible, search, dashboard, host_list, host_filter, books = [], [], [], [], [], [], []
+    begin = time.monotonic()
+    with ThreadPoolExecutor(10) as pool:
+        for first in range(0, HOSTS, 500):
+            gate = Barrier(11, timeout=30)
+            writers = [pool.submit(writer, first+1+n, first+500, gate) for n in range(8)]
+            overview = pool.submit(view, first, gate)
+            report = pool.submit(workbook, first, gate)
+            gate.wait()
+            then = time.perf_counter()
+            ingest.append(send(first))
+            raw, search_ms = request("dashboard?site=synthetic&q=" + name(first) + "%20CPU")
+            visible.append(1000*(time.perf_counter()-then))
+            search.append(search_ms)
+            result = json.loads(raw)
+            require(result["matches"] == 1 and len(result["rows"]) == 1, "ambiguous CPU probe")
+            row = result["rows"][0]
+            require((row["host"], row["service"], row["value"]) == (name(first), "CPU", 31),
+                    "stale CPU value after accepted ingest")
+            dashboard_ms, host_ms, filter_ms = overview.result()
+            dashboard.append(dashboard_ms)
+            host_list.append(host_ms)
+            host_filter.append(filter_ms)
+            books.append(report.result())
+            for task in writers:
+                ingest.extend(task.result())
+    elapsed = time.monotonic()-begin
+    require(len(ingest) == HOSTS and server.poll() is None, "incomplete HTTP workload")
+    require(sql("""SELECT count(*) FROM checks WHERE site='synthetic' AND
+        ((service='CPU' AND value=31) OR (service='Memory' AND value=33)
+         OR (service='Filesystem /' AND value=40))""") == str(SERVICES), "unexpected final values")
+    audit_started = time.monotonic()
+    inventory = final_inventory(sql, HOSTS, ROUNDS+1)
+    audit_seconds = time.monotonic()-audit_started
+    require(audit_seconds <= 125, "post-HTTP inventory audit exceeded time budget")
+    require(inventory["raw_samples"] == SERVICES*ROUNDS and inventory["rollup_observations"] == SERVICES,
+            "unexpected post-HTTP retention split")
+    host_stats, filter_stats, vis_stats = stats(host_list), stats(host_filter), stats(visible)
+    dashboard_stats = stats(dashboard)
+    print(json.dumps(dict(profile="http-large-history", endurance_24h=False,
+                          initial_observations=SERVICES*ROUNDS, http_reports=len(ingest),
+                          added_observations=SERVICES, elapsed_seconds=round(elapsed, 3),
+                          ingest=stats(ingest), probe_to_dashboard=vis_stats, exact_search=stats(search),
+                          dashboard=dashboard_stats, host_list=host_stats, host_filter=filter_stats,
+                          xlsx=stats(books), before=before, after=lab_resources(sql, data_dir),
+                          audit_seconds=round(audit_seconds, 3), final_inventory=inventory,
+                          targets=dict(dashboard_p95=dashboard_stats["p95_ms"] <= 1500,
+                                       host_list_p95=host_stats["p95_ms"] <= 1500,
+                                       host_filter_p95=filter_stats["p95_ms"] <= 1000,
+                                       visibility_p95=vis_stats["p95_ms"] <= 30000))), flush=True)
+    return inventory
+
+
+def exercise(port, token, admin, sql, server):
     data_dir = Path(sql("SHOW data_directory"))
     initial_free = shutil.disk_usage(data_dir).free
     require(initial_free >= 12 * GIB, "audit fixture requires at least 12 GiB free")
     require(sql("SELECT count(*) FROM checks") == "0", "expected empty disposable database")
     start = time.monotonic()
     sql("""INSERT INTO checks(site,host,service,value,state,decision)
-        SELECT 'synthetic','node-'||h,service,20,'OK','active'
+        SELECT 'synthetic','node-'||lpad(h::text,5,'0'),service,20,'OK','active'
         FROM generate_series(0,9999) h CROSS JOIN
         (VALUES ('CPU'),('Memory'),('Filesystem /')) AS metrics(service)""")
     first, last, count = map(int, sql("SELECT min(id),max(id),count(*) FROM checks").split("|"))
@@ -69,6 +192,13 @@ def exercise(_port, _token, _admin, sql, _server):
     require(observed["raw_samples"] == SERVICES*(ROUNDS-1)
             and observed["rollup_observations"] == SERVICES, "unexpected scale retention split")
     db_bytes = int(sql("SELECT pg_database_size(current_database())"))
+    # Populate enabled inventory after the direct SQL history is in place.
+    # This is fixture setup, not measured HTTP ingestion.
+    sql("""INSERT INTO monitored_hosts(site,host,last_seen)
+        SELECT DISTINCT site,host,now() FROM checks
+        WHERE site='synthetic'""")
+    sql("UPDATE checks SET seen=now() WHERE site='synthetic'; ANALYZE monitored_hosts; ANALYZE checks")
+    mixed_http(port, token, admin, sql, server, data_dir)
     # Total observations remains unchanged, but one series loses one
     # observation and another gains one. The per-series audit must reject it.
     sql("""DELETE FROM sample_rollups
@@ -77,7 +207,7 @@ def exercise(_port, _token, _admin, sql, _server):
         WHERE check_id=(SELECT max(check_id) FROM sample_rollups)""")
     begin = time.monotonic()
     try:
-        final_inventory(sql, HOSTS, ROUNDS)
+        final_inventory(sql, HOSTS, ROUNDS+1)
     except RuntimeError as error:
         if not str(error).startswith("final inventory differs:"):
             raise
@@ -92,8 +222,10 @@ def exercise(_port, _token, _admin, sql, _server):
                           server_sha256=digest, runner_logical_cpus=os.cpu_count(),
                           pg_version=sql("SHOW server_version"),
                           seed_seconds=round(seed_seconds, 3), audit_seconds=round(audit_seconds, 3),
-                          negative_audit_seconds=round(rejected_seconds, 3),
-                          database_bytes=db_bytes, initial_free_bytes=initial_free,
+                          negative_audit_seconds=round(rejected_seconds, 3), negative_audit_after_http=True,
+                          database_bytes_before_http=db_bytes,
+                          database_bytes_after_http=int(sql("SELECT pg_database_size(current_database())")),
+                          initial_free_bytes=initial_free,
                           final_free_bytes=shutil.disk_usage(data_dir).free, **observed)), flush=True)
 
 

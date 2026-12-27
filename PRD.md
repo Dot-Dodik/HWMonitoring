@@ -507,7 +507,7 @@ Pemulihan tujuh tabel belum membuktikan pemulihan semua volume, konfigurasi, rah
 2. Ikuti [prosedur endurance](UPGRADE1-STATUS.md). Gunakan 10.000 host, tiga metrik, batch 100 dan 720 putaran berjarak 120 detik. Target 7.200.000 laporan dan 21.600.000 pengukuran.
 3. Simpan log JSONL lengkap berisi pembukaan, 720 putaran dan penutupan. Jangan menggabungkan potongan dari sesi berbeda. Verifikasi dengan `python3 scripts/verify-endurance.py "$proof/endurance.jsonl" target/release/server`.
 4. Wajib lulus seluruh pemeriksaan waktu, latensi, kapasitas disk, RSS, kontinuitas, jumlah laporan dan hash dengan `mode=24h`, `endurance_24h=true`, `binary_checked=true`, `runtime_identity_recorded=true`, `lab_telemetry_recorded=true`, `cpu_telemetry_recorded=true`, `final_inventory_checked=true` dan `retention_accounted=true` untuk log percobaan baru. Simpan hasil verifikasi, konfigurasi, SHA dan metrik PostgreSQL bersama bukti.
-5. Jalankan `scripts/test-endurance-scale.py` sebagai uji terpisah pada lab dengan ruang disk memadai. Fixture 21,6 juta observasi dari SQL langsung hanya mengukur skalabilitas audit akhir; bukan bukti ingest atau endurance kontinu.
+5. Jalankan `scripts/test-endurance-scale.py` sebagai uji terpisah pada lab dengan ruang disk memadai. Fixture 21,6 juta observasi dari SQL langsung mengukur skalabilitas audit akhir; gelombang HTTP tambahan mengukur ingest, daftar, filter, dashboard dan XLSX saat histori besar. Hasil satu gelombang bukan endurance kontinu.
 6. Ulangi dengan profil layanan representatif, kueri interaktif, gangguan konektivitas, replay dan ekspor serentak. Laporkan selisih antara tiga metrik dan jumlah layanan nyata. Jangan menganggap tiga metrik setara dengan seluruh layanan satu host.
 
 ## 16. Roadmap dan gerbang rilis
