@@ -117,24 +117,24 @@ const SLA: &str = "WITH targets AS MATERIALIZED (
 )
 SELECT t.site,t.host,t.service,to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),
     up::float8,down::float8,unknown_time::float8,
-    (86400-up-down-unknown_time)::float8,((up+down)*100/86400)::float8,
+    ($3::int-up-down-unknown_time)::float8,((up+down)*100/$3::int)::float8,
     (up*100/nullif(up+down,0))::float8,maintenance::float8,muted_down::float8,
     (up+down-muted_up-muted_down)::float8,
     ((up-muted_up)*100/nullif(up+down-muted_up-muted_down,0))::float8
 FROM targets t CROSS JOIN LATERAL (
     WITH intervals AS MATERIALIZED (
         SELECT lower(win) AS started,upper(win) AS stopped FROM (
-            SELECT range_agg(tstzrange(greatest(starts,now()-interval '24 hours'),
+            SELECT range_agg(tstzrange(greatest(starts,now()-make_interval(secs=>$3::int)),
                        least(ends,now()),'[)')) AS windows
             FROM service_maintenance WHERE check_id=t.id AND starts<now()
-              AND ends>now()-interval '24 hours' AND ends>starts
+              AND ends>now()-make_interval(secs=>$3::int) AND ends>starts
               AND (SELECT count(*) FROM targets)<=500
         ) m CROSS JOIN LATERAL unnest(m.windows) AS merged(win)
     ), spans AS (
-        SELECT state,greatest(ts,now()-interval '24 hours') AS started,
+        SELECT state,greatest(ts,now()-make_interval(secs=>$3::int)) AS started,
                least(lead(ts,1,now()) OVER (ORDER BY ts),ts+interval '180 seconds') AS stopped
         FROM samples WHERE check_id=t.id AND state IS NOT NULL
-          AND ts BETWEEN now()-interval '24 hours 180 seconds' AND now()
+          AND ts BETWEEN now()-make_interval(secs=>$3::int+180) AND now()
           AND (SELECT count(*) FROM targets)<=500
     ), amounts AS (
         SELECT state,extract(epoch FROM s.stopped-s.started) AS duration,
@@ -152,7 +152,7 @@ FROM targets t CROSS JOIN LATERAL (
     FROM amounts
 ) totals ORDER BY t.host,t.service";
 
-fn sla_sheet(data: Rows, hosts: bool) -> Worksheet {
+fn sla_sheet(data: Rows, hosts: bool, duration: &str) -> Worksheet {
     let service_headers = [
         "Site",
         "Host",
@@ -181,9 +181,9 @@ fn sla_sheet(data: Rows, hosts: bool) -> Worksheet {
         "Ketersediaan (%)",
     ];
     let (headers, start, title) = if hosts {
-        (&host_headers[..], 3usize, "SLA host 24 jam")
+        (&host_headers[..], 3usize, "SLA host")
     } else {
-        (&service_headers[..], 4usize, "SLA layanan 24 jam")
+        (&service_headers[..], 4usize, "SLA layanan")
     };
     let mut rows = vec![headers.iter().map(|v| StyledText((*v).into(), 1)).collect()];
     for row in data {
@@ -194,7 +194,7 @@ fn sla_sheet(data: Rows, hosts: bool) -> Worksheet {
         rows.push(cells);
     }
     Worksheet {
-        name: title.into(),
+        name: format!("{title} {duration}"),
         rows,
     }
 }
@@ -487,14 +487,15 @@ async fn snapshot(
         return Err(Code::BAD_REQUEST);
     }
     let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&site, &host];
+    let sla_args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&site, &host, &86_400_i32];
     let hosts = tx
-        .query(host_history::SUMMARY, args)
+        .query(host_history::SUMMARY, sla_args)
         .await
         .map_err(db_err)?;
     if hosts.len() != selected.len() {
         return Err(Code::NOT_FOUND);
     }
-    let services = tx.query(SLA, args).await.map_err(db_err)?;
+    let services = tx.query(SLA, sla_args).await.map_err(db_err)?;
     if services.len() > 500 {
         return Err(Code::PAYLOAD_TOO_LARGE);
     }
@@ -600,8 +601,8 @@ fn combined(
     let sheets = vec![
         summary,
         listing(data.live, true),
-        sla_sheet(data.hosts, true),
-        sla_sheet(data.services, false),
+        sla_sheet(data.hosts, true, "24 jam"),
+        sla_sheet(data.services, false, "24 jam"),
         listing(data.alerts, false),
     ];
     if names.is_empty() {
@@ -828,7 +829,12 @@ pub async fn download(
     if range.is_some()
         && !matches!(
             scope,
-            Scope::Rrd | Scope::RrdMatrix | Scope::Alerts | Scope::Full
+            Scope::Rrd
+                | Scope::RrdMatrix
+                | Scope::Alerts
+                | Scope::Full
+                | Scope::ServiceSla
+                | Scope::HostSla
         )
     {
         return Err(Code::BAD_REQUEST);
@@ -916,7 +922,25 @@ pub async fn download(
         Scope::ServiceSla | Scope::HostSla => {
             let hosts = matches!(scope, Scope::HostSla);
             let query = if hosts { host_history::SUMMARY } else { SLA };
-            let data = a.db.query(query, &[&site, &host]).await.map_err(db_err)?;
+            let (seconds, duration) = range.unwrap_or_default().window();
+            if seconds > 86_400 {
+                return Err(Code::BAD_REQUEST);
+            }
+            let mut db = report_connection().await?;
+            let tx = db
+                .build_transaction()
+                .read_only(true)
+                .start()
+                .await
+                .map_err(db_err)?;
+            tx.batch_execute("SET LOCAL statement_timeout = '12s'")
+                .await
+                .map_err(db_err)?;
+            let data = tx
+                .query(query, &[&site, &host, &seconds])
+                .await
+                .map_err(db_err)?;
+            tx.commit().await.map_err(db_err)?;
             if data.len() > 500 {
                 return Err(Code::PAYLOAD_TOO_LARGE);
             }
@@ -925,7 +949,7 @@ pub async fn download(
             }
             let bytes = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                xlsx::build_xlsx_bytes(&[sla_sheet(data, hosts)], None)
+                xlsx::build_xlsx_bytes(&[sla_sheet(data, hosts, duration)], None)
             })
             .await
             .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;

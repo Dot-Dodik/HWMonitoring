@@ -701,7 +701,23 @@ async function test() {
   $("bookScope").value = "host_sla";
   await $("bookScope").onchange();
   assert.match($("bookHint").textContent,/UNREACHABLE/);
-  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.equal($("metricRangeBox").hidden,false);
+  assert.equal($("metricRange").querySelector('option[value="7d"]').disabled,true);
+  $("metricRange").value = "5m";
+  const slaFetch = w.fetch;
+  let slaPreset;
+  w.fetch = (input, ...args) => {
+    const endpoint = new URL(input,url);
+    if (endpoint.pathname === "/api/reports/xlsx") slaPreset = endpoint.searchParams.get("range");
+    return slaFetch(input,...args);
+  };
+  try {
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(slaPreset,"5m");
+  } finally {
+    w.fetch = slaFetch;
+    $("metricRange").value = "24h";
+  }
   assert.equal(filename,"hwmonitoring-host_sla.xlsx");
   const historyBook = serviceBook.replace("live_services","host_sla");
   const historyViewer = await fetch(historyBook, {

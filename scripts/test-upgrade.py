@@ -738,6 +738,11 @@ def scoped_workbooks(port, admin, sql):
     subset = download(live + "&host=node-1")
     assert len(subset) == 23 and all(r[1] == "node-1" for r in subset)
     download("scope=service_sla&site=fixture", 413)
+    service_sla = "scope=service_sla&site=fixture&host=node-1"
+    for preset in ("5m", "15m", "30m", "1h", "5h", "12h", "24h"):
+        assert len(download(service_sla + "&range=" + preset)) == 23
+    download(service_sla + "&range=7d", 400)
+    download(live + "&range=5m", 400)
     download(live + "&host=absent", 404)
     download("scope=full&site=fixture", 400)
     download("scope=alerts", 400)
@@ -1270,6 +1275,20 @@ def host_history_check(port, admin, sql):
         assert [observed[k] for k in "DEFG"] == [300, 60, 60, 85980]
         assert abs(observed["H"] - 420 * 100 / 86400) < 1e-6
         assert abs(observed["I"] - 300 * 100 / 420) < 1e-6
+    for preset, seconds, title in (("5m", 300, "5 menit"), ("15m", 900, "15 menit"),
+                                   ("30m", 1800, "30 menit"), ("1h", 3600, "1 jam"),
+                                   ("5h", 18000, "5 jam"), ("12h", 43200, "12 jam"),
+                                   ("24h", 86400, "24 jam")):
+        with zipfile.ZipFile(io.BytesIO(request("GET", path + "&host=probe&range=" + preset))) as book:
+            workbook = ElementTree.fromstring(book.read("xl/workbook.xml"))
+            assert workbook.find(".//{*}sheet").attrib["name"] == "SLA host " + title
+            row = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml")).findall(".//{*}row")[1]
+            values = {c.attrib["r"][0]: float(c.findtext("{*}v"))
+                      for c in row.findall("{*}c") if c.find("{*}v") is not None}
+            assert abs(sum(values[k] for k in "DEFG") - seconds) < 1e-6
+            if seconds <= 3600:
+                assert values["G"] == seconds and "I" not in values
+    request("GET", path + "&range=7d", expected=400)
     print("PASS host SLA observations, pause, stale revision, no heartbeat inference and XLSX durations")
 
 

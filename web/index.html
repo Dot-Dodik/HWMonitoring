@@ -3411,11 +3411,13 @@
           $("hostError").textContent = "";
           dates.hidden = scope.value !== "alerts";
           const combined = ["full", "group", "full_regex"].includes(scope.value);
-          metricRangeBox.hidden = !combined && !["rrd", "rrd_matrix", "alerts"].includes(scope.value);
+          const sla = ["host_sla", "service_sla"].includes(scope.value);
+          metricRangeBox.hidden = !combined && !sla && !["rrd", "rrd_matrix", "alerts"].includes(scope.value);
           $("metricRangeLabel").textContent = combined ? "Rentang grafik opsional" : "Rentang laporan";
           metricRange.disabled = metricRangeBox.hidden;
-          for (const option of metricRange.querySelectorAll("[data-metric-only]")) {
-            option.hidden = option.disabled = scope.value === "alerts";
+          for (const option of metricRange.querySelectorAll("option")) {
+            option.hidden = option.disabled = (scope.value === "alerts" && option.hasAttribute("data-metric-only")) ||
+              (sla && option.value.endsWith("d"));
           }
           if (metricRange.selectedOptions[0]?.disabled) metricRange.value = "24h";
           $("bookHint").textContent = scope.value === "group" ?
@@ -3427,8 +3429,8 @@
             scope.value === "rrd_matrix" ?
             "Resolusi mengikuti rentang. Preset di atas 24 jam berhenti pada bucket UTC terakhir yang lengkap. Sel kosong menandakan tidak ada sampel." :
             scope.value === "rrd" ? "Min, Avg, Peak dan Last dari rentang terpilih. Rentang di atas 24 jam menyertakan bucket arsip utuh. Last hanya memakai sampel mentah. Maksimal 500 layanan numerik pada satu host." :
-            scope.value === "host_sla" ? "Maksimal 500 host. Hanya observasi host eksplisit, berlaku hingga 180 detik. DOWN dan UNREACHABLE mengurangi ketersediaan. Tanpa cakupan, persentase kosong." :
-            scope.value === "service_sla" ? "Maksimal 500 layanan aktif. Ketersediaan kosong bila cakupan nol." :
+            scope.value === "host_sla" ? "Rentang 5 menit–24 jam. Maksimal 500 host. Hanya observasi host eksplisit, berlaku hingga 180 detik. DOWN dan UNREACHABLE mengurangi ketersediaan. Tanpa cakupan, persentase kosong." :
+            scope.value === "service_sla" ? "Rentang 5 menit–24 jam. Maksimal 500 layanan aktif. Ketersediaan kosong bila cakupan nol." :
             scope.value === "alerts" ?
             "Pilih preset hingga 30 hari atau isi kedua tanggal UTC untuk maksimal 31 hari. Tanggal UTC menggantikan preset. Discovery dan ACK termasuk. Catatan bebas tidak disertakan." :
             "Layanan aktif pada host enabled. Status terakhir dipisahkan dari penanda STALE dan VANISHED.";
@@ -3482,7 +3484,7 @@
           }
           const controls = [button,picker,target,scope,box,groupBox,dates,patternBox];
           const combinedChart = (kind === "full" || grouped) && (query.has("metric") || query.has("services"));
-          if (combinedChart || kind === "rrd" || kind === "rrd_matrix" || (kind === "alerts" && !query.has("from"))) {
+          if (combinedChart || kind === "rrd" || kind === "rrd_matrix" || kind === "host_sla" || kind === "service_sla" || (kind === "alerts" && !query.has("from"))) {
             query.set("range",metricRange.value);
             controls.push(metricRange);
           }

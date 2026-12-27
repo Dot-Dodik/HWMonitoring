@@ -699,3 +699,7 @@ Workbook gabungan menerima 14 preset grafik ketika layanan pembanding dipilih. I
 Fixture memeriksa workbook untuk ketiga cara pemilihan host, batas referensi native chart, jendela SLA yang tetap 24 jam, dan parameter yang dikirim form. Bukti ini untuk workbook kandidat pada lab sintetis. Kesetaraan dengan RRD AddOn dan penerimaan operator Excel masih terbuka.
 
 [CI a12bd1d](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52034802316/job/160889563305) gagal pada pemeriksaan format Rust. Koreksi ini menerapkan dua perubahan baris yang diminta `rustfmt`. [Benchmark pada commit yang sama](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52034802316/job/160889563036) lulus ketiga skenario workbook gabungan.
+
+### v18 · Preset SLA host dan layanan · 27 Desember 2026
+
+Laporan SLA mandiri menerima tujuh preset antara 5 menit dan 24 jam. API `scope=host_sla` dan `scope=service_sla` menerima `range`, dengan default 24 jam dan nama lembar lama. Jendela observasi, gap, cakupan dan maintenance menggunakan durasi yang sama; nilai tanpa cakupan tetap kosong. Batas 500 sasaran dan timeout kueri 12 detik dipertahankan. Rentang di atas 24 jam ditolak karena belum ada agregat durasi status historis yang dapat dipakai dengan aman. Workbook gabungan tetap memakai SLA 24 jam. Fixture API dan browser ditambahkan; CI masih diperlukan. Paritas AddOn/Ultimate dan penerimaan operator belum dibuktikan.
