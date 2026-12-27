@@ -1,8 +1,8 @@
 # PRD HWMonitoring · RustMon
 
-**Dokumen kebutuhan produk · Revisi 1.1 (baseline 16 Desember 2026) · Status kandidat 26 Desember 2026**
+**Dokumen kebutuhan produk · Revisi 1.1 (baseline 16 Desember 2026) · Status kandidat 27 Desember 2026**
 
-Kandidat aktif: [PR #36](https://github.com/Dot-Dodik/HWMonitoring/pull/36), hanya `agent-mtls-v031`, paket 0.3.0; migrasi kandidat 47, berbeda dari baseline di bawah. [UPGRADE2.md](UPGRADE2.md) memuat matriks v11–v20 terbaru dan bukti per SHA. Atas arahan pemilik, v9 dan seluruh endurance 24 jam ditunda sampai instruksi baru. Ini penundaan, bukan penghapusan gerbang kapasitas. Penerimaan VM Ubuntu/OMV dan keputusan rilis tetap terpisah; tidak boleh ada akses ke produksi dalam pengembangan.
+Kandidat aktif: [PR #36](https://github.com/Dot-Dodik/HWMonitoring/pull/36), hanya `agent-mtls-v031`, paket 0.3.0; migrasi kandidat 47, berbeda dari baseline di bawah. [UPGRADE2.md](UPGRADE2.md) memuat matriks v11–v20 terbaru dan bukti per SHA. Atas instruksi baru pemilik pada 27 Desember, v9 dan endurance 24 jam kembali menjadi prioritas. Gerbang kapasitas belum lulus; perlu satu runner lab terisolasi yang dapat bertahan lebih dari 24 jam. Penerimaan VM Ubuntu/OMV dan keputusan rilis tetap terpisah; tidak boleh ada akses ke produksi dalam pengembangan.
 
 | Identitas | Nilai |
 |---|---|
@@ -506,7 +506,7 @@ Pemulihan tujuh tabel belum membuktikan pemulihan semua volume, konfigurasi, rah
 1. Siapkan runner terisolasi yang dapat hidup lebih dari 24 jam, PostgreSQL sementara, ruang terpantau, loopback dan data sintetis. Catat spesifikasi serta batas proses dan pastikan tidak ada tujuan produksi.
 2. Ikuti [prosedur endurance](UPGRADE1-STATUS.md). Gunakan 10.000 host, tiga metrik, batch 100 dan 720 putaran berjarak 120 detik. Target 7.200.000 laporan dan 21.600.000 pengukuran.
 3. Simpan log JSONL lengkap berisi pembukaan, 720 putaran dan penutupan. Jangan menggabungkan potongan dari sesi berbeda. Verifikasi dengan `python3 scripts/verify-endurance.py "$proof/endurance.jsonl" target/release/server`.
-4. Wajib lulus seluruh pemeriksaan waktu, latensi, kapasitas disk, RSS, kontinuitas, jumlah laporan dan hash dengan `binary_checked=true`. Simpan hasil verifikasi, konfigurasi, SHA dan metrik PostgreSQL bersama bukti.
+4. Wajib lulus seluruh pemeriksaan waktu, latensi, kapasitas disk, RSS, kontinuitas, jumlah laporan dan hash dengan `binary_checked=true` serta `runtime_identity_recorded=true` untuk log percobaan baru. Simpan hasil verifikasi, konfigurasi, SHA dan metrik PostgreSQL bersama bukti.
 5. Ulangi dengan profil layanan representatif, kueri interaktif, gangguan konektivitas, replay dan ekspor serentak. Laporkan selisih antara tiga metrik dan jumlah layanan nyata. Jangan menganggap tiga metrik setara dengan seluruh layanan satu host.
 
 ## 16. Roadmap dan gerbang rilis

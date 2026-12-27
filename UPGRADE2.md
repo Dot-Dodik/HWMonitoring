@@ -2,7 +2,7 @@
 
 16 Desember 2026 · Rencana v11–v20 · [PR #34](https://github.com/Dot-Dodik/HWMonitoring/pull/34) · cabang asal `native-stabilization-v30`
 
-## Progres kandidat · 26 Desember 2026
+## Progres kandidat · 27 Desember 2026
 
 Cabang aktif: [PR #36](https://github.com/Dot-Dodik/HWMonitoring/pull/36) · `agent-mtls-v031` · paket 0.3.0. Tahapan v11–v20 bukan nomor rilis. Ringkasan berikut menggabungkan implementasi dan batas yang dicatat pada checkpoint di bawah. Ketersediaan fitur tidak sama dengan lulus seluruh gerbang penerimaan.
 
@@ -12,11 +12,11 @@ Cabang aktif: [PR #36](https://github.com/Dot-Dodik/HWMonitoring/pull/36) · `ag
 | v12 parsial | Dashboard terpisah, agregat site, filter status, tren saat dashboard dibuka. | Tren sesi tampilan bukan histori SLA; validasi operator dan visual. |
 | v13 parsial | Draf folder berversi, pewarisan, pengecualian, konflik dan siklus, pemindahan subtree draf, pohon aktif per site dengan jumlah dan penanda konflik. | Pemindahan subtree aktif tetap melalui draf dan persetujuan; aktivasi definisi yang bertentangan dalam satu site ditolak dengan HTTP 409. Konflik lama masih perlu direkonsiliasi. |
 | v14 parsial | Rescan berulang, monitored/new/ignored/vanished, Accept All; lab binary cmkagent asli dan mTLS. | Verifikasi profil lain dan penerimaan alur Ultimate belum lengkap. |
-| v15 parsial | Aktivasi dan pemulihan folder serta aturan layanan, revisi dan audit, ambang native/local check, prioritas, validasi dan simulasi. | Aturan individual tertentu masih langsung berlaku, skenario gabungan aktivasi/polling mTLS asli dan ruleset lebih luas terbuka. |
+| v15 parsial | Aktivasi dan pemulihan folder serta aturan layanan, revisi dan audit, ambang native/local check, prioritas, validasi dan simulasi. | Aturan individual tertentu masih langsung berlaku dan ruleset lebih luas terbuka. Aktivasi folder diikuti polling mTLS binary asli lulus pada checkpoint b0710c9 di bawah. |
 | v16 parsial | Grafik pembanding dan zoom, interval status, SLA/Excel dengan maintenance serta jam layanan yang diwarisi. | Kalender historis per layanan, rentang kalender lebih luas dan visual operator. Kalender host mendukung beberapa shift dan pengecualian tanggal lokal. |
 | v17 parsial | Empat widget, urutan/lebar, riwayat lokal dan salinan server berversi, beberapa pembaca eksplisit dengan pencabutan. | Grup dinamis, kisi bebas dan sinkronisasi. Bukti ACL sesi OIDC pada checkpoint di bawah. |
 | v18 parsial | NOC, Cardbook, eskalasi, tujuh cakupan XLSX, pilihan lintas halaman sampai 50 host atau 2–8 dengan grafik. | Pembandingan sumber AddOn tercatat. Statistik 24 jam memakai sampel PostgreSQL. Rentang kustom di cakupan lain, agregasi arsip RRD dan visual Excel masih terbuka. |
-| v19 parsial | Uji singkat campuran 1.000/5.000/10.000 host sampai 200.000 layanan, semua sasaran p95 di CI; data dan sumber daya diukur. Chrome lab lulus paginasi dan filter 10.000 host. | Endurance 24 jam ditunda, pengukuran render pada mesin fisik dan gangguan fisik belum dibuktikan. |
+| v19 parsial | Uji singkat campuran 1.000/5.000/10.000 host sampai 200.000 layanan, semua sasaran p95 di CI; data dan sumber daya diukur. Chrome lab lulus paginasi dan filter 10.000 host. | Endurance 24 jam diaktifkan kembali; runner terisolasi yang dapat bertahan lebih dari 24 jam belum tersedia. Pengukuran render dan gangguan fisik belum dibuktikan. |
 | v20 parsial | Pemulihan PostgreSQL 32 tabel/11 sequence, konfigurasi, CA, volume TLS, HTTPS dan dashboard salinan lulus; rollback image baseline berbeda lulus di Compose. | Pemulihan seluruh VM Ubuntu/OMV, penerimaan operator dan keputusan rilis. |
 
 ### v16 · Pembanding jam layanan · 17 Desember 2026
@@ -703,3 +703,12 @@ Fixture memeriksa workbook untuk ketiga cara pemilihan host, batas referensi nat
 ### v18 · Preset SLA host dan layanan · 27 Desember 2026
 
 Laporan SLA mandiri menerima tujuh preset antara 5 menit dan 24 jam. API `scope=host_sla` dan `scope=service_sla` menerima `range`, dengan default 24 jam dan nama lembar lama. Jendela observasi, gap, cakupan dan maintenance menggunakan durasi yang sama; nilai tanpa cakupan tetap kosong. Batas 500 sasaran dan timeout kueri 12 detik dipertahankan. Rentang di atas 24 jam ditolak karena belum ada agregat durasi status historis yang dapat dipakai dengan aman. Workbook gabungan tetap memakai SLA 24 jam. Fixture API dan browser ditambahkan; CI masih diperlukan. Paritas AddOn/Ultimate dan penerimaan operator belum dibuktikan.
+
+
+### v9/v19 · Identitas executable selama endurance · 27 Desember 2026
+
+Arahan pemilik mengaktifkan kembali gerbang v9. Baseline [6105c53](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52054036240) lulus lima workflow (termasuk [push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52054030052)). Runner sesi ini tidak memiliki Rust, PostgreSQL atau Docker; belum tersedia runner lab yang dipastikan dapat berjalan kontinu lebih dari 24 jam. Uji 10.000 host selama 720 putaran belum dimulai.
+
+Penghasil bukti sekarang menghitung SHA-256 executable proses Rust yang benar-benar berjalan melalui `/proc/<pid>/exe`, mensyaratkan identitas berkas yang sama dengan binary release pada awal, setiap putaran dan akhir, lalu memeriksa hash lagi di akhir sebelum menulis hasil lulus. Pemeriksa menuntut dua hash runtime yang sama dengan hash awal apabila format `proc-exe-v1` tercantum. Hasil lama tetap dapat dibaca dengan `runtime_identity_recorded=false`; untuk percobaan baru gunakan `binary_checked=true` dan `runtime_identity_recorded=true`. Ini memperkuat konsistensi bukti, bukan tanda tangan log atau pembuktian runtime independen.
+
+Delapan unit test Python lulus lokal, termasuk berkas executable yang berbeda/identik tetapi berbeda inode serta log parser dengan hash atau penanda runtime hilang/salah. Fixture parser bukan log endurance. Pemeriksaan sintaks Python dan `git diff --check` lulus. CI kandidat baru diperlukan. Tidak ada perubahan runtime Rust, migrasi, versi paket, atau akses produksi. v9/v19 tetap parsial.

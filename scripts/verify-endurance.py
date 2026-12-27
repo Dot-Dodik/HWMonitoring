@@ -49,6 +49,12 @@ def verify(path, server=None):
     if digest is not None:
         require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)
                 and first.get("metrics_per_host") == 3 and first.get("batch") == 100, "workload")
+    runtime_identity = "binary_identity" in first or any("running_server_sha256" in row for row in rows)
+    if runtime_identity:
+        require(first.get("binary_identity") == "proc-exe-v1" and run_id and digest,
+                "runtime binary identity")
+        require(first.get("running_server_sha256") == digest
+                and last.get("running_server_sha256") == digest, "runtime binary digest")
     peak, minimum_free, peak_db = 0, None, 0
     origin = datetime.fromisoformat(first["utc"])
     require(origin.utcoffset() is not None, "timestamp")
@@ -107,6 +113,7 @@ def verify(path, server=None):
     return dict(start=first["utc"], end=last["utc"], seconds=last["seconds"],
                 run_id=run_id, verified_samples=last.get("verified_samples"),
                 server_sha256=digest, binary_checked=server is not None,
+                runtime_identity_recorded=runtime_identity,
                 server_peak_kib=peak or None, minimum_free_bytes=minimum_free,
                 peak_database_bytes=peak_db, reports=last["accepted"], round_p95_percentile95_ms=sorted(p95)[683],
                 worst_round_p99_ms=max(p99) if p99 else None,

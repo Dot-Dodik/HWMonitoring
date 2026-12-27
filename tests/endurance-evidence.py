@@ -78,6 +78,56 @@ class Evidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
+    def test_running_binary_evidence(self):
+        import hashlib
+        binary = self.path.with_name("fixture.bin")
+        binary.write_bytes(b"parser fixture only")
+        digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+        self.add_identity()
+        self.rows[0].update(server_sha256=digest, metrics_per_host=3, batch=100)
+        for row in self.rows[1:-1]:
+            row.update(server_peak_kib=128, free_bytes=2**31)
+        # Older logs remain readable, but do not assert a live executable identity.
+        self.assertFalse(self.check()["runtime_identity_recorded"])
+        self.rows[0].update(binary_identity="proc-exe-v1", running_server_sha256=digest)
+        self.rows[-1]["running_server_sha256"] = digest
+        self.assertTrue(self.check()["runtime_identity_recorded"])
+        self.assertTrue(verify(self.path, binary)["binary_checked"])
+        for index, key in ((0, "binary_identity"), (0, "running_server_sha256"),
+                           (-1, "running_server_sha256")):
+            with self.subTest(index=index, key=key):
+                valid = self.rows[index].pop(key)
+                with self.assertRaises(ValueError):
+                    self.check()
+                self.rows[index][key] = "wrong"
+                with self.assertRaises(ValueError):
+                    self.check()
+                self.rows[index][key] = valid
+
+    @unittest.skipUnless(Path("/proc/self/exe").exists(), "Linux process executable required")
+    def test_running_binary_identity(self):
+        import hashlib
+        import sys
+        sys.path.insert(0, str(Path("scripts").resolve()))
+        try:
+            from endurance import binary_signature, check_binary_identity, running_digest
+        finally:
+            sys.path.pop(0)
+        expected = Path(sys.executable).resolve()
+        running = Path("/proc/self/exe")
+        signature = binary_signature(expected)
+        self.assertEqual(running_digest(expected, running, signature),
+                         hashlib.sha256(expected.read_bytes()).hexdigest())
+        other = self.path.with_name("different")
+        other.write_bytes(b"not the running executable")
+        with self.assertRaises(RuntimeError):
+            check_binary_identity(other, running, signature)
+        # Replacing even an identical file at the original path changes the inode.
+        copy = self.path.with_name("copy")
+        copy.write_bytes(expected.read_bytes())
+        with self.assertRaises(RuntimeError):
+            running_digest(copy, running, binary_signature(copy))
+
     def add_probes(self):
         self.add_identity()
         self.rows[0].update(visibility_probe="cpu-v1", server_sha256="f"*64, metrics_per_host=3, batch=100)

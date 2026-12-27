@@ -20,6 +20,27 @@ def emit(event, **fields):
           flush=True)
 
 
+def binary_signature(path):
+    stat = path.stat()
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+
+def check_binary_identity(expected, running, signature):
+    if binary_signature(expected) != signature or binary_signature(running) != signature:
+        raise RuntimeError("server executable identity changed")
+
+
+def running_digest(expected, running, signature):
+    # Hash the executable of the running process, not a replacement at its path.
+    check_binary_identity(expected, running, signature)
+    digest = hashlib.sha256()
+    with running.open("rb") as binary:
+        for part in iter(lambda: binary.read(1024 * 1024), b""):
+            digest.update(part)
+    check_binary_identity(expected, running, signature)
+    return digest.hexdigest()
+
+
 def test(port, token, admin, sql, server, short):
     hosts, interval, rounds = (100, 4, 3) if short else (10_000, 120, 720)
     batch = 100
@@ -28,10 +49,9 @@ def test(port, token, admin, sql, server, short):
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     accepted = 0
     run_id = secrets.token_hex(16)
-    with SERVER.open("rb") as binary:
-        digest = hashlib.sha256()
-        for part in iter(lambda: binary.read(1024 * 1024), b""):
-            digest.update(part)
+    running = Path(f"/proc/{server.pid}/exe")
+    signature = binary_signature(SERVER)
+    digest = running_digest(SERVER, running, signature)
     start = time.monotonic()
 
     # Use full-width host suffixes so substring searches match one host.
@@ -81,7 +101,8 @@ def test(port, token, admin, sql, server, short):
             raise RuntimeError("server stopped")
 
     emit("start", run_id=run_id, mode=mode, hosts=hosts, interval=interval, rounds=rounds,
-         server_sha256=digest.hexdigest(), metrics_per_host=3, batch=batch, visibility_probe="cpu-v1",
+         server_sha256=digest, binary_identity="proc-exe-v1", running_server_sha256=digest,
+         metrics_per_host=3, batch=batch, visibility_probe="cpu-v1",
          telemetry="p99-rss-v1")
     with ThreadPoolExecutor(12) as workers:
         for cycle in range(rounds):
@@ -122,6 +143,7 @@ def test(port, token, admin, sql, server, short):
             status = Path(f"/proc/{server.pid}/status").read_text().splitlines()
             peak = int(next(line.split()[1] for line in status if line.startswith("VmHWM:")))
             rss = int(next(line.split()[1] for line in status if line.startswith("VmRSS:")))
+            check_binary_identity(SERVER, running, signature)
             emit("round", server_rss_kib=rss, p99_ms=round(times[hosts*99//100-1], 2), run_id=run_id, probe=probes[0], verified_samples=accepted*3, server_peak_kib=peak, free_bytes=free, mode=mode, number=cycle+1, accepted=accepted,
                  elapsed=round(time.monotonic()-start, 3), p95_ms=round(times[hosts*95//100-1], 2),
                  max_ms=round(times[-1], 2), database_bytes=int(sql("SELECT pg_database_size(current_database())")))
@@ -129,7 +151,11 @@ def test(port, token, admin, sql, server, short):
     elapsed = time.monotonic() - start
     if elapsed < interval * rounds or accepted != hosts * rounds or sql("SELECT 1") != "1":
         raise RuntimeError("incomplete run")
-    return dict(mode=mode, run_id=run_id, verified_samples=accepted*3, seconds=elapsed, accepted=accepted, hosts=hosts, rounds=rounds)
+    final_digest = running_digest(SERVER, running, signature)
+    if final_digest != digest:
+        raise RuntimeError("server executable digest changed")
+    return dict(mode=mode, run_id=run_id, verified_samples=accepted*3, seconds=elapsed,
+                accepted=accepted, hosts=hosts, rounds=rounds, running_server_sha256=final_digest)
 
 
 if __name__ == "__main__":

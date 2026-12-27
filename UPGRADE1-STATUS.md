@@ -30,13 +30,15 @@ Paket cabang kandidat masih 0.3.0. v8–v10 adalah tahap roadmap. Lihat [PRD](PR
 
 ### v9 · Uji ketahanan berkelanjutan
 
+Arahan pemilik 27 Desember 2026 mengaktifkan kembali v9. Gunakan hanya cabang kandidat `agent-mtls-v031` selama PR #36 terbuka. Pengujian 24 jam belum dimulai karena runner lab berumur lebih dari 24 jam belum tersedia.
+
 Gunakan satu lab Linux x86_64 terisolasi, tanpa layanan produksi, sebagai pengguna biasa. Siapkan Git dengan riwayat lengkap cabang PR, toolchain Rust 1.88.0 dan dependensi Cargo lokal, Python 3.11+, PostgreSQL 16 beserta utilitas klien dan server di PATH. Siapkan ruang untuk 21,6 juta sampel, WAL, indeks dan dump. Hindari suspend, pembaruan otomatis dan dua benchmark bersamaan. Jangan memakai berkas konfigurasi atau cadangan produksi.
 
 Dari root checkout bersih, simpan bukti per percobaan di direktori baru. Perintah ini tidak menyalakan stack Compose atau mengirim data ke luar lab.
 
 ```bash
 set -euo pipefail
-test "$(git branch --show-current)" = version-0.3.0
+test "$(git branch --show-current)" = agent-mtls-v031
 test -z "$(git status --porcelain)"
 test "$(id -u)" -ne 0
 export PATH="/usr/lib/postgresql/16/bin:$PATH"
@@ -57,11 +59,12 @@ python3 scripts/endurance.py 24h > "$proof/endurance.jsonl"
 sha256sum -c "$proof/build.sha256"
 test "$(git rev-parse HEAD)" = "$(cat "$proof/commit.txt")"
 python3 scripts/verify-endurance.py "$proof/endurance.jsonl" target/release/server | tee "$proof/result.json"
+python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["binary_checked"] is True and r["runtime_identity_recorded"] is True' "$proof/result.json"
 ```
 
 Mulai 17 Desember 2026, jalankan penghasil dan pemeriksa bukti dari revisi yang sama. Setiap baris memakai run_id yang sama. Setiap putaran harus mencatat verified_samples sebesar nomor putaran × 30.000, hingga 21.600.000 pada penutupan. Penghasil memeriksa sampel setiap putaran sebelum mencatat hasil. Pemeriksaan dengan binary menolak bukti lama tanpa identitas sesi atau jumlah sampel. Log lama masih bisa dibaca tanpa binary untuk analisis historis. Jangan menambahkan kolom secara manual atau menyambung log. Identitas sesi membantu mendeteksi pencampuran log, tanpa menjamin keaslian isi.
 
-Acara akhir harus menunjukkan 720 putaran, 7.200.000 laporan dan sedikitnya 86.400 detik. Pastikan `binary_checked` bernilai true. Pemeriksa memeriksa hash binary server, kontinuitas waktu, latensi, sisa disk dan puncak RSS proses server. RSS tidak mencakup PostgreSQL atau sistem operasi. Mode 24h memakai tiga metrik per host dengan pengiriman bertahap, bukan 10.000 koneksi serentak. Jangan menyambung dua log. Jika percobaan gagal, simpan bukti, perbaiki penyebabnya dan ulangi dari awal.
+Acara akhir harus menunjukkan 720 putaran, 7.200.000 laporan dan sedikitnya 86.400 detik. Pastikan `binary_checked` dan `runtime_identity_recorded` bernilai true untuk percobaan baru. Format proc-exe-v1 merekam hash executable proses pada awal dan akhir serta memeriksa identitas berkas setiap putaran. Pemeriksa memeriksa hash binary server, kontinuitas waktu, latensi, sisa disk dan puncak RSS proses server. RSS tidak mencakup PostgreSQL atau sistem operasi. Mode 24h memakai tiga metrik per host dengan pengiriman bertahap, bukan 10.000 koneksi serentak. Jangan menyambung dua log. Jika percobaan gagal, simpan bukti, perbaiki penyebabnya dan ulangi dari awal.
 
 ### v10 · Instalasi dan pemulihan kandidat
 
