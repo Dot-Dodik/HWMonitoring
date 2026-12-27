@@ -855,14 +855,31 @@ async function test() {
   assert.equal($("bookHost").required,true);
   assert.equal($("matrixBox").hidden,true);
   assert.match($("bookHint").textContent,/Min, Avg, Peak dan Last/);
+  assert.equal($("metricRangeBox").hidden,false);
+  assert.equal($("metricRange").value,"24h");
+  $("metricRange").value = "5m";
   $("bookHost").value = exportedFixtureHost;
   filename = "";
   await $("scopeBook").onsubmit({preventDefault(){}});
   assert.equal($("hostError").textContent,"");
   assert.equal(filename,"hwmonitoring-rrd.xlsx");
+  const statsFetch = w.fetch;
+  let statsQuery;
+  w.fetch = (input, ...args) => {
+    const endpoint = new URL(input,url);
+    if (endpoint.pathname === "/api/reports/xlsx") statsQuery = endpoint.searchParams;
+    return statsFetch(input,...args);
+  };
+  try {
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(statsQuery.get("scope"),"rrd");
+    assert.equal(statsQuery.get("range"),"5m");
+  } finally { w.fetch = statsFetch; }
 
   $("bookScope").value = "alerts";
   await $("bookScope").onchange();
+  assert.equal($("metricRangeBox").hidden,true);
+  assert.equal($("metricRange").disabled,true);
   assert.equal($("groupBox").hidden,true);
   assert.equal($("matrixChoices").childElementCount,0);
   assert.equal($("bookHost").required,false);

@@ -662,4 +662,10 @@ Fixture Linux menahan port loopback tanpa menerima koneksi dan menjalankan agen 
 
 Laporan → Excel → Statistik metrik · 24 jam memerlukan site dan satu host aktif. API `scope=rrd` mengekspor jumlah sampel dan Min, Avg, Peak, Last, serta waktu sampel terakhir dalam UTC per layanan numerik aktif. Statistik memakai sampel PostgreSQL selama 24 jam dengan satuan yang sama seperti layanan saat ini. Nilai dan waktu tetap kosong bila jumlah sampel nol. Batasnya 500 layanan dan permintaan yang melampaui batas ditolak.
 
-Uji workbook dan DOM memeriksa kontrak XLSX, batas sampel, satuan yang berbeda, site, host paused, izin yang sudah berlaku dan pilihan baru di form. Statistik ini memakai nilai mentah PostgreSQL. Grafik, preset lain, agregasi arsip RRD dan hasil di Excel operator masih perlu dibandingkan. Bukti runtime menunggu Actions pada checkpoint ini.
+Uji workbook dan DOM memeriksa kontrak XLSX, batas sampel, satuan yang berbeda, site, host paused, izin yang sudah berlaku dan pilihan baru di form. Statistik ini memakai nilai mentah PostgreSQL. Grafik, preset lain, agregasi arsip RRD dan hasil di Excel operator masih perlu dibandingkan. [CI 91b61be](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52024538520/job/160856361925) lulus uji statistik 24 jam dan kelima workflow.
+
+### v18 · Preset statistik hingga 24 jam · 27 Desember 2026
+
+Laporan → Excel → Statistik metrik menyediakan tujuh pilihan dari 5 menit sampai 24 jam. API `scope=rrd` menerima `range` dengan nilai `5m`, `15m`, `30m`, `1h`, `5h`, `12h`, atau `24h`. Parameter yang dihilangkan tetap memakai 24 jam dengan nama dan bentuk lembar sebelumnya. Nama lembar memuat rentang terpilih. Min, Avg, Peak, Last dan jumlah sampel memakai batas waktu yang sama. Parameter ditolak pada cakupan lain.
+
+Uji penerimaan memeriksa ketujuh preset, perubahan jumlah dan nilai agregat pada batas 5 menit, judul lembar, penolakan nilai di luar daftar, dan pengiriman preset dari form. Cakupan masih memakai sampel mentah PostgreSQL. Preset 7 hari hingga 4 tahun, arsip RRD dan penerimaan Excel operator tetap terbuka.

@@ -820,8 +820,10 @@ def comparison_workbooks(port, admin, sql):
     from urllib.parse import urlencode
 
     def fetch(scope, names=None, code=200, host="probe", hosts=None, metric=None,
-              host_regex=None, site="compare"):
+              host_regex=None, site="compare", range_=None):
         query = dict(site=site, scope=scope)
+        if range_ is not None:
+            query["range"] = range_
         if host_regex is not None:
             query["host_regex"] = host_regex
         if hosts is not None:
@@ -1048,7 +1050,7 @@ def comparison_workbooks(port, admin, sql):
         INSERT INTO samples(check_id,ts,value,unit)
         SELECT c.id,now()-v.age*interval '1 second',v.value,v.series_unit
           FROM checks c CROSS JOIN (VALUES
-            (300,11,'%'),(240,70,'%'),(120,30,'%'),(30,999,'ms'),
+            (500,11,'%'),(180,70,'%'),(120,30,'%'),(30,999,'ms'),
             (90000,999,'%'),(-60,999,'%')) v(age,value,series_unit)
           WHERE c.site='statistics' AND c.host='node' AND c.service='CPU';
         COMMIT;""")
@@ -1064,6 +1066,26 @@ def comparison_workbooks(port, admin, sql):
         assert len(cpu.findall(".//{*}t")) == 5
         assert [v.text for v in empty.findall(".//{*}t")] == ["statistics", "node", "Empty", "ms"]
         assert [float(v.text) for v in empty.findall(".//{*}v")] == [0]
+    cases = [
+        ("5m", "5 menit", [2, 30, 50, 70, 30]),
+        ("15m", "15 menit", [3, 11, 37, 70, 30]),
+        ("30m", "30 menit", [3, 11, 37, 70, 30]),
+        ("1h", "1 jam", [3, 11, 37, 70, 30]),
+        ("5h", "5 jam", [3, 11, 37, 70, 30]),
+        ("12h", "12 jam", [3, 11, 37, 70, 30]),
+        ("24h", "24 jam", [3, 11, 37, 70, 30]),
+    ]
+    for preset, label, expected in cases:
+        with fetch("rrd", host="node", site="statistics", range_=preset) as workbook:
+            manifest = ElementTree.fromstring(workbook.read("xl/workbook.xml"))
+            assert manifest.find(".//{*}sheet").get("name") == "Statistik metrik " + label
+            sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+            cpu = sheet.findall(".//{*}row")[1]
+            assert [float(v.text) for v in cpu.findall(".//{*}v")] == expected
+    fetch("rrd", host="node", site="statistics", range_="7d", code=400)
+    fetch("rrd", host="node", site="statistics", range_="", code=400)
+    fetch("live_services", host="node", site="statistics", range_="5m", code=400)
+    print("PASS seven metric statistics presets, window cutoff, sheet titles and validation")
     fetch("rrd", host=None, site="statistics", code=400)
     fetch("rrd", host="missing", site="statistics", code=404)
     fetch("rrd", host="paused", site="statistics", code=404)

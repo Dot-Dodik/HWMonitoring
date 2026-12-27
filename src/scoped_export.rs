@@ -13,6 +13,39 @@ enum Scope {
     Full,
 }
 
+#[derive(Clone, Copy, Default, Deserialize)]
+enum StatisticsRange {
+    #[serde(rename = "5m")]
+    FiveMinutes,
+    #[serde(rename = "15m")]
+    FifteenMinutes,
+    #[serde(rename = "30m")]
+    ThirtyMinutes,
+    #[serde(rename = "1h")]
+    OneHour,
+    #[serde(rename = "5h")]
+    FiveHours,
+    #[serde(rename = "12h")]
+    TwelveHours,
+    #[default]
+    #[serde(rename = "24h")]
+    OneDay,
+}
+
+impl StatisticsRange {
+    fn window(self) -> (i32, &'static str) {
+        match self {
+            Self::FiveMinutes => (300, "5 menit"),
+            Self::FifteenMinutes => (900, "15 menit"),
+            Self::ThirtyMinutes => (1_800, "30 menit"),
+            Self::OneHour => (3_600, "1 jam"),
+            Self::FiveHours => (18_000, "5 jam"),
+            Self::TwelveHours => (43_200, "12 jam"),
+            Self::OneDay => (86_400, "24 jam"),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
@@ -25,6 +58,7 @@ pub struct Selection {
     services: Option<String>,
     from: Option<String>,
     through: Option<String>,
+    range: Option<StatisticsRange>,
 }
 
 // The extra row detects overflow. Never silently truncate a workbook.
@@ -526,16 +560,16 @@ CROSS JOIN LATERAL (
     SELECT count(*)::float8 AS points,min(s.value) AS minimum,
         avg(s.value)::float8 AS mean,max(s.value) AS maximum
     FROM samples s
-    WHERE s.check_id=t.id AND s.unit=t.unit AND s.ts>=now()-interval '24 hours' AND s.ts<=now()
+    WHERE s.check_id=t.id AND s.unit=t.unit AND s.ts>=now()-make_interval(secs => $3::int) AND s.ts<=now()
 ) stats
 LEFT JOIN LATERAL (
     SELECT s.value,s.ts FROM samples s
-    WHERE s.check_id=t.id AND s.unit=t.unit AND s.ts>=now()-interval '24 hours' AND s.ts<=now()
+    WHERE s.check_id=t.id AND s.unit=t.unit AND s.ts>=now()-make_interval(secs => $3::int) AND s.ts<=now()
     ORDER BY s.ts DESC,s.value DESC LIMIT 1
 ) latest ON true
 ORDER BY t.service,t.id";
 
-async fn metric_statistics(site: &str, host: &str) -> Result<Rows> {
+async fn metric_statistics(site: &str, host: &str, seconds: i32) -> Result<Rows> {
     let mut db = report_connection().await?;
     let tx = db
         .build_transaction()
@@ -547,7 +581,7 @@ async fn metric_statistics(site: &str, host: &str) -> Result<Rows> {
         .await
         .map_err(db_err)?;
     let rows = tx
-        .query(METRIC_STATISTICS, &[&site, &host])
+        .query(METRIC_STATISTICS, &[&site, &host, &seconds])
         .await
         .map_err(db_err)?;
     tx.commit().await.map_err(db_err)?;
@@ -560,7 +594,7 @@ async fn metric_statistics(site: &str, host: &str) -> Result<Rows> {
     Ok(rows)
 }
 
-fn statistics_workbook(data: Rows, site: String, host: String) -> Vec<u8> {
+fn statistics_workbook(data: Rows, site: String, host: String, label: &str) -> Vec<u8> {
     let headings = [
         "Site",
         "Host",
@@ -593,7 +627,7 @@ fn statistics_workbook(data: Rows, site: String, host: String) -> Vec<u8> {
     }
     xlsx::build_xlsx_bytes(
         &[Worksheet {
-            name: "Statistik metrik 24 jam".into(),
+            name: format!("Statistik metrik {label}"),
             rows,
         }],
         None,
@@ -635,7 +669,11 @@ pub async fn download(
         services,
         from,
         through,
+        range,
     } = selection;
+    if range.is_some() && !matches!(scope, Scope::Rrd) {
+        return Err(Code::BAD_REQUEST);
+    }
     let dates = match (from, through) {
         (None, None) => None,
         (Some(from), Some(through)) if matches!(scope, Scope::Alerts) => {
@@ -722,10 +760,11 @@ pub async fn download(
         }
         Scope::Rrd => {
             let host = host.ok_or(Code::BAD_REQUEST)?;
-            let data = metric_statistics(&site, &host).await?;
+            let (seconds, label) = range.unwrap_or_default().window();
+            let data = metric_statistics(&site, &host, seconds).await?;
             let bytes = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                statistics_workbook(data, site, host)
+                statistics_workbook(data, site, host, label)
             })
             .await
             .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;

@@ -3204,7 +3204,7 @@
               <option value="host_sla">SLA host · 24 jam</option>
               <option value="service_sla">SLA layanan · 24 jam</option>
               <option value="rrd_matrix">Matriks dan grafik · 24 jam</option>
-              <option value="rrd">Statistik metrik · 24 jam</option>
+              <option value="rrd">Statistik metrik</option>
               <option value="alerts">Riwayat kejadian</option>
             </select></label>
             <fieldset id="groupBox" hidden><legend>Host di site terpilih</legend>
@@ -3225,6 +3225,17 @@
               <label>Mulai<input type="date" id="bookFrom"></label>
               <label>Sampai<input type="date" id="bookThrough"></label>
             </fieldset>
+            <label id="metricRangeBox" hidden>Rentang statistik
+              <select id="metricRange">
+                <option value="5m">5 menit</option>
+                <option value="15m">15 menit</option>
+                <option value="30m">30 menit</option>
+                <option value="1h">1 jam</option>
+                <option value="5h">5 jam</option>
+                <option value="12h">12 jam</option>
+                <option value="24h" selected>24 jam</option>
+              </select>
+            </label>
             <fieldset id="matrixBox" hidden><legend id="matrixLegend">Pilih 2–8 layanan dengan satuan sama</legend>
               <div class="scroll" style="max-height:180px" id="matrixChoices" aria-live="polite"></div>
             </fieldset>
@@ -3245,6 +3256,7 @@
         picker.value = site || (data.sites.length === 1 ? data.sites[0].site : "");
         const groupBox = $("groupBox"), groupChoices = $("groupChoices");
         const dates = $("bookDates"), from = $("bookFrom"), through = $("bookThrough");
+        const metricRangeBox = $("metricRangeBox"), metricRange = $("metricRange");
         const patternBox = $("bookPattern"), pattern = $("bookRegex"), patternMetric = $("bookRegexMetric");
         const choices = $("matrixChoices"), box = $("matrixBox");
         let version = 0;
@@ -3391,6 +3403,8 @@
         scope.onchange = () => {
           $("hostError").textContent = "";
           dates.hidden = scope.value !== "alerts";
+          metricRangeBox.hidden = scope.value !== "rrd";
+          metricRange.disabled = metricRangeBox.hidden;
           $("bookHint").textContent = scope.value === "group" ?
             "Pilih 2–50 host dari satu site, termasuk lintas halaman. Untuk grafik pilih 2–8 host dengan layanan numerik aktif bernama dan bersatuan sama. Maksimal 500 layanan dan 10.000 kejadian." :
             scope.value === "full_regex" ?
@@ -3399,7 +3413,7 @@
             "Ringkasan, status, SLA host dan layanan, serta kejadian. Maksimal 500 layanan dan 10.000 kejadian. Biarkan pilihan grafik kosong untuk lima lembar." :
             scope.value === "rrd_matrix" ?
             "Rerata per 5 menit. Sel kosong menandakan tidak ada sampel." :
-            scope.value === "rrd" ? "Min, Avg, Peak dan Last dari sampel 24 jam. Maksimal 500 layanan numerik pada satu host." :
+            scope.value === "rrd" ? "Min, Avg, Peak dan Last dari sampel dalam rentang terpilih. Maksimal 500 layanan numerik pada satu host." :
             scope.value === "host_sla" ? "Maksimal 500 host. Hanya observasi host eksplisit, berlaku hingga 180 detik. DOWN dan UNREACHABLE mengurangi ketersediaan. Tanpa cakupan, persentase kosong." :
             scope.value === "service_sla" ? "Maksimal 500 layanan aktif. Ketersediaan kosong bila cakupan nol." :
             scope.value === "alerts" ?
@@ -3453,6 +3467,10 @@
             query.set("services",picked.map(i=>i.value).join("||"));
           }
           const controls = [button,picker,target,scope,box,groupBox,dates,patternBox];
+          if (kind === "rrd") {
+            query.set("range",metricRange.value);
+            controls.push(metricRange);
+          }
           controls.forEach(c=>c.disabled=true);
           $("hostError").textContent = "";
           try {
