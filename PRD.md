@@ -573,3 +573,7 @@ Profil HTTP campuran 1.000/5.000/10.000 host hingga 200.000 layanan mesti memver
 ### Penerimaan keamanan restore Compose v20 (lab, 28 Desember 2026)
 
 Sumber, restart dan salinan restore harus menunjukkan binding aktual gateway hanya ke loopback lab serta tidak ada publikasi port database/server. Dengan CA arsip sebagai trust anchor tunggal dan verifikasi identitas aktif, dashboard HTTPS menerima admin fixture dan menolak tanpa token, token invalid dan token agen (401). Trust store kosong harus menolak koneksi sebelum HTTP; sampel baseline dan digest tetap utuh tanpa resend. Jangan mencatat credential, jangan menonaktifkan validasi TLS. Catat waktu verifikasi keamanan HTTPS secara terpisah dari pembacaan HTTP internal. Batas bukti: gateway dan volume Compose pada runner disposable, bukan kebijakan firewall VM, akses jaringan nyata atau persetujuan operator.
+
+### Penerimaan browser Services skala v19 (28 Desember 2026)
+
+Selain All Hosts, ukur paginasi dan filter Services sebagai Viewer pada 10.000 host/200.000 layanan aktif campuran. Pastikan urutan prioritas, jumlah hasil, host, layanan, nilai, site, tombol paginasi dan tidak muncul pilihan aksi massal. Ukur API daftar ≤1.500 ms, filter ≤1.000 ms dan render ≤1.000 ms (p95), interaksi dilaporkan terpisah. Pengamatan API harus overlap dengan laporan HTTP 204 pada site sintetis yang tidak mengubah inventaris yang dibaca; audit jumlah dan nilai histori per penulis wajib lulus. Fase host dan layanan dilaporkan terpisah, bukan gabungan sebagai endurance atau bukti jaringan fisik.

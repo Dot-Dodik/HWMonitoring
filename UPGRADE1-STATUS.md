@@ -301,3 +301,7 @@ Statistik metrik XLSX satu host menerima rentang tanggal UTC inklusif maksimum 3
 ## Verifikasi HTTPS dan isolasi port setelah restore v20 · 28 Desember 2026
 
 [CI 20d45fe](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52164114913) lulus lima workflow; seluruh 360.000 sampel baru (empat profil pendek) dan digest histori lulus, dua perubahan nilai dengan jumlah tetap terdeteksi. Uji Compose sekarang memeriksa binding aktual hanya loopback gateway, trust anchor arsip, penolakan CA tak dipercaya, 401 tanpa/invalid/token agen, serta admin HTTPS dengan tiga nilai asli sebelum backup, setelah restart dan setelah restore. Pengukuran keamanan HTTPS dipisahkan dari pembacaan HTTP internal. Fixture TLS lokal dan port lulus; integrasi Caddy menunggu CI. Bukan pemulihan VM, pengujian jaringan fisik, paritas atau endurance.
+
+## Render Services status-filter v19 · 28 Desember 2026
+
+[CI 149ef25](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52170439274) lulus lima workflow, termasuk HTTPS sumber/restart/restore, 401 token salah/agen, isolasi port dan digest. Chrome kini diperluas dengan enam paginasi CRIT serta delapan perubahan filter Services pada fixture 10.000 host/200.000 layanan, oracle identitas/nilai/hasil dan tombol Viewer; semua 14 API wajib overlap dengan ingest 204 pada site sintetis terpisah. Fase All Hosts 24/24 tetap independen. Sintaks dan fixture lokal lulus, Chrome aktual menunggu Actions. Bukan NOC skala penuh, VM atau endurance.

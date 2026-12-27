@@ -135,9 +135,137 @@ async function measureFleet(secret, prefix) {
   return timings;
 }
 
+// Independent expected service identities in dashboard SQL's documented
+// priority order. Only the requested page is retained, even for broad filters.
+function serviceOracle(prefix, start, stop, status, page) {
+  const priority = ["CRIT", "WARN", "UNKNOWN", "OK"];
+  const wanted = status === "PROBLEM" ? priority.slice(0, 3) : [status];
+  const states = ["CRIT", "WARN", "UNKNOWN", "OK", "OK"];
+  const rows = [];
+  let matches = 0;
+  const offset = page * 50;
+  for (const state of wanted) {
+    for (let n = start; n < stop; n++) {
+      const active = n < 5000 ? 10 : 30;
+      for (let i = 1; i <= active; i++) {
+        if (states[i % 5] !== state) continue;
+        if (matches >= offset && matches < offset + 50) {
+          rows.push([state, prefix + String(n).padStart(5, "0"),
+            "Service " + String(i).padStart(2, "0"), "20.0 %", "chrome-fleet"]);
+        }
+        matches++;
+      }
+    }
+  }
+  return { rows, matches };
+}
+
+async function measureServiceFleet(prefix, oracle) {
+  const el = id => document.getElementById(id);
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  const wait = async (predicate, reason) => {
+    const deadline = performance.now() + 10000;
+    while (!predicate()) {
+      if (performance.now() >= deadline) throw Error(reason);
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  };
+  const host = i => prefix + String(i).padStart(5, "0");
+  const timings = {
+    page: { api: [], render: [], end_to_end: [], api_windows: [] },
+    filter: { api: [], render: [], end_to_end: [], api_windows: [] },
+  };
+  const setQuery = value => {
+    el("q").value = value;
+    el("q").dispatchEvent(new Event("input"));
+  };
+  const setStatus = value => {
+    el("status").value = value;
+    el("status").dispatchEvent(new Event("change"));
+  };
+  const response = (q, status, page, started) => performance.getEntriesByType("resource").find(entry => {
+    const url = new URL(entry.name);
+    return entry.startTime >= started && url.pathname === "/api/dashboard" &&
+      url.searchParams.get("site") === "chrome-fleet" && url.searchParams.get("noc") === "false" &&
+      url.searchParams.get("q") === q && url.searchParams.get("status") === status &&
+      Number(url.searchParams.get("page")) === page;
+  });
+  const rowValues = row => {
+    const t = Array.from(row.cells, cell => cell.textContent.trim());
+    return [t[0], t[1], t[2], t[3], t[5]];
+  };
+  const ready = (expected, page) => {
+    const first = el("rows").rows[0];
+    return !el("monitor").hidden && !el("serviceTable").hidden && first &&
+      el("rows").rows.length === expected.rows.length &&
+      el("matches").textContent === expected.matches + " results · " +
+        (page + 1) + " / " + Math.max(1, Math.ceil(expected.matches / 50)) &&
+      rowValues(first).join("|") === expected.rows[0].join("|");
+  };
+  const checkRows = (expected, page) => {
+    if (!ready(expected, page) || !el("bulkBar").hidden || el("prev").disabled !== (page === 0) ||
+        el("next").disabled !== ((page + 1) * 50 >= expected.matches)) {
+      throw Error("incorrect service pagination or viewer controls");
+    }
+    Array.from(el("rows").rows).forEach((row, i) => {
+      if (row.getBoundingClientRect().height <= 0 ||
+          rowValues(row).join("|") !== expected.rows[i].join("|")) {
+        throw Error("service row did not render");
+      }
+    });
+  };
+  await wait(() => Array.from(el("scope").options).some(o => o.value === "chrome-fleet"),
+    "service fleet scope missing");
+  el("scope").value = "chrome-fleet";
+  el("status").value = "CRIT";
+  el("q").value = prefix;
+  const opened = performance.now();
+  el("goServices").click();
+  const initial = oracle(prefix, 0, 10000, "CRIT", 0);
+  await wait(() => ready(initial, 0) && response(prefix, "CRIT", 0, opened),
+    "first service fleet page missing");
+  checkRows(initial, 0);
+
+  const sample = async (kind, q, status, page, start, stop, action) => {
+    const expected = oracle(prefix, start, stop, status, page);
+    performance.clearResourceTimings();
+    const started = performance.now();
+    action();
+    await wait(() => ready(expected, page) && response(q, status, page, started),
+      "unexpected service fleet rows");
+    await frame();
+    await frame();
+    const rendered = performance.now();
+    const resource = response(q, status, page, started);
+    if (!resource || resource.responseEnd <= 0) throw Error("service response timing missing");
+    checkRows(expected, page);
+    timings[kind].api.push(resource.responseEnd - resource.startTime);
+    timings[kind].render.push(rendered - resource.responseEnd);
+    timings[kind].end_to_end.push(rendered - started);
+    timings[kind].api_windows.push([
+      performance.timeOrigin + resource.startTime,
+      performance.timeOrigin + resource.responseEnd,
+    ]);
+  };
+
+  for (let page = 1; page <= 6; page++) {
+    await sample("page", prefix, "CRIT", page, 0, 10000, () => el("next").click());
+  }
+  for (const status of ["WARN", "UNKNOWN", "OK", "PROBLEM"]) {
+    await sample("filter", prefix, status, 0, 0, 10000, () => setStatus(status));
+  }
+  const dense = prefix + "05";
+  await sample("filter", dense, "PROBLEM", 0, 5000, 6000, () => setQuery(dense));
+  for (const n of [9999, 4999]) {
+    await sample("filter", host(n), "PROBLEM", 0, n, n + 1, () => setQuery(host(n)));
+  }
+  await sample("filter", prefix, "PROBLEM", 0, 0, 10000, () => setQuery(prefix));
+  return timings;
+}
+
 // A distinct synthetic site keeps the browsed fleet's state counts stable.
 // The hardcoded loopback endpoint and CI guards in main prohibit external targets.
-const ingestSite = "chrome-load";
+const ingestSites = new Set(["chrome-load", "chrome-service-load"]);
 function queryLabDb(sql) {
   return execFileSync("docker", [
     "compose", "exec", "-T", "db", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
@@ -145,7 +273,9 @@ function queryLabDb(sql) {
   ], { encoding: "utf8", timeout: 20000, maxBuffer: 2 * 1024 * 1024 }).trim();
 }
 
-function startLoad(token) {
+function startLoad(token, ingestSite, maxPerWorker) {
+  assert.ok(ingestSites.has(ingestSite));
+  assert.ok([4000, 8000].includes(maxPerWorker));
   const agent = new http.Agent({ keepAlive: true, maxSockets: 8 });
   const observations = new Map();
   const intervals = [];
@@ -182,7 +312,7 @@ function startLoad(token) {
     // the initial sends so the eight connections do not repeatedly align.
     await new Promise(resolve => setTimeout(resolve, worker));
     let i = 0;
-    for (; running && i < 4000 && performance.now() < cutoff; i++) {
+    for (; running && i < maxPerWorker && performance.now() < cutoff; i++) {
       const host = "chrome-writer-" + String(worker * 125 + i % 125).padStart(4, "0");
       const cpu = 1 + i % 90;
       intervals.push(await report(host, cpu));
@@ -203,7 +333,7 @@ function startLoad(token) {
         await Promise.all(workers);
         if (failure) throw failure;
         assert.ok(intervals.length > 0, "no acknowledged reports");
-        return { intervals, observations };
+        return { intervals, observations, ingestSite };
       } finally {
         agent.destroy();
       }
@@ -211,15 +341,16 @@ function startLoad(token) {
   };
 }
 
-function auditLoad(load, timings) {
-  const { intervals, observations } = load;
+function auditLoad(load, timings, expectedCounts, view) {
+  const { intervals, observations, ingestSite } = load;
+  assert.ok(ingestSites.has(ingestSite));
   let overlapping = 0;
   const missing = [];
-  const origin = Math.min(...intervals.map(([start]) => start));
-  const last = Math.max(...intervals.map(([,end]) => end));
+  const origin = intervals.reduce((min, [start]) => Math.min(min, start), Infinity);
+  const last = intervals.reduce((max, [,end]) => Math.max(max, end), -Infinity);
   for (const kind of ["page", "filter"]) {
     const windows = timings[kind].api_windows;
-    assert.equal(windows.length, 12);
+    assert.equal(windows.length, expectedCounts[kind]);
     for (const [index, [start, end]] of windows.entries()) {
       assert.ok(Number.isFinite(start) && Number.isFinite(end) && end > start);
       if (intervals.some(([a, b]) => a < end && b > start)) overlapping++;
@@ -228,15 +359,16 @@ function auditLoad(load, timings) {
     }
   }
   console.log("Chrome ingest overlap " + JSON.stringify({
-    reports: intervals.length, writer_window_ms: Math.round(last-origin),
+    view, reports: intervals.length, writer_window_ms: Math.round(last-origin),
     overlapping, missing,
   }));
-  assert.equal(overlapping, 24, "browser API request had no acknowledged ingest overlap");
-  assert.equal(Number(queryLabDb("SELECT count(*) FROM monitored_hosts WHERE site='chrome-load'")),
+  assert.equal(overlapping, expectedCounts.page + expectedCounts.filter,
+               "browser API request had no acknowledged ingest overlap");
+  assert.equal(Number(queryLabDb("SELECT count(*) FROM monitored_hosts WHERE site='" + ingestSite + "'")),
                observations.size, "wrong stored host count");
   const rows = queryLabDb(
     "SELECT c.host,c.service,count(s.check_id),c.value,string_agg(s.value::text,',' ORDER BY s.value) FROM checks c " +
-    "LEFT JOIN samples s ON s.check_id=c.id WHERE c.site='chrome-load' " +
+    "LEFT JOIN samples s ON s.check_id=c.id WHERE c.site='" + ingestSite + "' " +
     "GROUP BY c.id ORDER BY c.host,c.service"
   ).split("\n");
   assert.equal(rows.length, observations.size * 3);
@@ -259,7 +391,7 @@ function auditLoad(load, timings) {
   }
   assert.equal(verifiedSamples, intervals.length * 3);
   console.log("Chrome mixed ingest " + JSON.stringify({
-    inventory_hosts: 10000, inventory_services: 200000, writers: 8,
+    view, inventory_hosts: 10000, inventory_services: 200000, writers: 8,
     additional_load_hosts: observations.size, acknowledged_reports: intervals.length,
     verified_samples: verifiedSamples, overlapping_browser_api_requests: overlapping,
     mode: "short-browser-concurrency", endurance_24h: false,
@@ -275,8 +407,10 @@ async function main() {
   assert.ok(token, "synthetic viewer token required");
   const agentToken = process.env.AGENT_TOKEN;
   assert.ok(agentToken, "synthetic ingest token required");
-  assert.equal(queryLabDb("SELECT count(*) FROM monitored_hosts WHERE site='chrome-load'"), "0");
-  assert.equal(queryLabDb("SELECT count(*) FROM checks WHERE site='chrome-load'"), "0");
+  for (const site of ingestSites) {
+    assert.equal(queryLabDb("SELECT count(*) FROM monitored_hosts WHERE site='" + site + "'"), "0");
+    assert.equal(queryLabDb("SELECT count(*) FROM checks WHERE site='" + site + "'"), "0");
+  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hwmon-fleet-chrome-"));
   const chrome = spawn("google-chrome", [
     "--headless", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run",
@@ -306,46 +440,59 @@ async function main() {
       if (i >= 200) throw Error("Compose page did not open");
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    const load = startLoad(agentToken);
-    let outcome, result;
-    try {
-      outcome = await send("Runtime.evaluate", {
+    const probes = [
+      {
+        view: "hosts", site: "chrome-load", limit: 4000, counts: { page: 12, filter: 12 },
         expression: "(" + measureFleet.toString() + ")(" + JSON.stringify(token) + "," +
           JSON.stringify(prefix) + ")",
-        awaitPromise: true,
-        returnByValue: true,
-      }, sessionId);
-    } finally {
-      result = await load.stop();
-    }
-    if (outcome.exceptionDetails) {
-      const errors = [
-        "page was not ready", "viewer sign-in failed", "first fleet page missing",
-        "unexpected fleet rows", "fleet row did not render", "fleet response timing missing",
-        "one-result pagination",
-      ];
-      const reported = outcome.exceptionDetails.exception?.description?.split("\n")[0];
-      const reason = errors.find(value => reported === "Error: " + value);
-      throw Error("Chrome fleet probe failed" + (reason ? ": " + reason : ""));
-    }
-    auditLoad(result, outcome.result.value);
-    for (const kind of ["page", "filter"]) {
-      const budgets = { api: kind === "page" ? 1500 : 1000, render: 1000 };
-      for (const stage of ["api", "render", "end_to_end"]) {
-        const values = outcome.result.value[kind][stage];
-        assert.equal(values.length, 12);
-        assert.ok(values.every(value => Number.isFinite(value) && value >= 0));
-        const sorted = [...values].sort((a,b) => a-b);
-        const p95 = sorted[Math.ceil(sorted.length * .95) - 1];
-        console.log("Chrome fleet " + JSON.stringify({
-          hosts: 10000, services: 200000, kind, stage, observations: values.length,
-          p95_ms: Number(p95.toFixed(1)), max_ms: Number(sorted.at(-1).toFixed(1)),
-          budget_ms: budgets[stage] ?? null,
-        }));
-        if (budgets[stage]) assert.ok(p95 <= budgets[stage], kind + " " + stage + " exceeded budget");
+      },
+      {
+        view: "services", site: "chrome-service-load", limit: 8000, counts: { page: 6, filter: 8 },
+        expression: "(" + measureServiceFleet.toString() + ")(" + JSON.stringify(prefix) + "," +
+          serviceOracle.toString() + ")",
+      },
+    ];
+    for (const probe of probes) {
+      const load = startLoad(agentToken, probe.site, probe.limit);
+      let outcome, result;
+      try {
+        outcome = await send("Runtime.evaluate", {
+          expression: probe.expression, awaitPromise: true, returnByValue: true,
+        }, sessionId);
+      } finally {
+        result = await load.stop();
+      }
+      if (outcome.exceptionDetails) {
+        const errors = [
+          "page was not ready", "viewer sign-in failed", "first fleet page missing",
+          "unexpected fleet rows", "fleet row did not render", "fleet response timing missing",
+          "one-result pagination", "service fleet scope missing", "first service fleet page missing",
+          "unexpected service fleet rows", "service response timing missing",
+          "incorrect service pagination or viewer controls", "service row did not render",
+        ];
+        const reported = outcome.exceptionDetails.exception?.description?.split("\n")[0];
+        const reason = errors.find(value => reported === "Error: " + value);
+        throw Error("Chrome " + probe.view + " probe failed" + (reason ? ": " + reason : ""));
+      }
+      auditLoad(result, outcome.result.value, probe.counts, probe.view);
+      for (const kind of ["page", "filter"]) {
+        const budgets = { api: kind === "page" ? 1500 : 1000, render: 1000 };
+        for (const stage of ["api", "render", "end_to_end"]) {
+          const values = outcome.result.value[kind][stage];
+          assert.equal(values.length, probe.counts[kind]);
+          assert.ok(values.every(value => Number.isFinite(value) && value >= 0));
+          const sorted = [...values].sort((a,b) => a-b);
+          const p95 = sorted[Math.ceil(sorted.length * .95) - 1];
+          console.log("Chrome fleet " + JSON.stringify({
+            view: probe.view, hosts: 10000, services: 200000, kind, stage, observations: values.length,
+            p95_ms: Number(p95.toFixed(1)), max_ms: Number(sorted.at(-1).toFixed(1)),
+            budget_ms: budgets[stage] ?? null,
+          }));
+          if (budgets[stage]) assert.ok(p95 <= budgets[stage], probe.view + " " + kind + " " + stage + " exceeded budget");
+        }
       }
     }
-    console.log("PASS Chromium 200k service fleet, row counts, mixed states, API and render budgets");
+    console.log("PASS Chromium 200k fleet, host and service rows, mixed states, API and render budgets");
   } finally {
     if (chrome.pid && chrome.exitCode === null && chrome.signalCode === null) {
       const exited = new Promise(resolve => chrome.once("exit", resolve));
