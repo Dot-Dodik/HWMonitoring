@@ -212,6 +212,12 @@ const DEFAULT_MATRIX: MatrixWindow = MatrixWindow {
 };
 
 impl MatrixWindow {
+    fn for_range(range: ReportRange) -> Result<Self> {
+        let (seconds, _) = range.window();
+        let (seconds, step) = export::Period::from_seconds(seconds).window()?;
+        Ok(Self { seconds, step })
+    }
+
     fn bucket_count(self) -> usize {
         (self.seconds / self.step) as usize
     }
@@ -319,6 +325,7 @@ struct Snapshot {
     live: Rows,
     alerts: Rows,
     points: Rows,
+    window: MatrixWindow,
 }
 
 fn host_set(raw: &str, chart: bool) -> Result<Vec<String>> {
@@ -433,6 +440,7 @@ async fn snapshot(
     target: ReportTarget<'_>,
     names: &[String],
     metric: Option<&str>,
+    window: MatrixWindow,
 ) -> Result<(Snapshot, String, Vec<String>)> {
     let mut db = report_connection().await?;
     let tx = db
@@ -521,17 +529,11 @@ async fn snapshot(
         let query = tx
             .query(
                 MATRIX,
-                &[
-                    &site,
-                    &targets,
-                    &names,
-                    &DEFAULT_MATRIX.seconds,
-                    &DEFAULT_MATRIX.step,
-                ],
+                &[&site, &targets, &names, &window.seconds, &window.step],
             )
             .await;
         let data = query.map_err(db_err)?;
-        validate_points(&data, names.len(), DEFAULT_MATRIX)?;
+        validate_points(&data, names.len(), window)?;
         data
     };
     tx.commit().await.map_err(db_err)?;
@@ -542,6 +544,7 @@ async fn snapshot(
             live,
             alerts,
             points,
+            window,
         },
         host,
         labels,
@@ -554,6 +557,7 @@ fn combined(
     host: String,
     names: Vec<String>,
     pattern: Option<String>,
+    range: Option<ReportRange>,
 ) -> Vec<u8> {
     let end: String = data.hosts[0].get(2);
     let label = |name: &str| StyledText(name.into(), 1);
@@ -574,6 +578,25 @@ fn combined(
     if let Some(pattern) = pattern {
         summary.rows.push(vec![label("Pola host"), Text(pattern)]);
     }
+    if let Some(range) = range {
+        let (_, duration) = range.window();
+        summary
+            .rows
+            .push(vec![label("Rentang grafik"), Text(duration.into())]);
+        summary.rows.push(vec![
+            label("Resolusi grafik"),
+            Text(data.window.bucket_label().into()),
+        ]);
+        if let (Some(first), Some(last)) = (data.points.first(), data.points.last()) {
+            summary
+                .rows
+                .push(vec![label("Awal grafik (UTC)"), Text(first.get(0))]);
+            summary.rows.push(vec![
+                label("Awal bucket grafik terakhir (UTC)"),
+                Text(last.get(0)),
+            ]);
+        }
+    }
     let sheets = vec![
         summary,
         listing(data.live, true),
@@ -584,7 +607,7 @@ fn combined(
     if names.is_empty() {
         xlsx::build_xlsx_bytes(&sheets, None)
     } else {
-        matrix(data.points, names, site, host, sheets, DEFAULT_MATRIX)
+        matrix(data.points, names, site, host, sheets, data.window)
     }
 }
 
@@ -802,7 +825,9 @@ pub async fn download(
         through,
         range,
     } = selection;
-    if range.is_some() && !matches!(scope, Scope::Rrd | Scope::RrdMatrix | Scope::Alerts) {
+    if range.is_some()
+        && !matches!(scope, Scope::Rrd | Scope::RrdMatrix | Scope::Alerts | Scope::Full)
+    {
         return Err(Code::BAD_REQUEST);
     }
     let dates = match (from, through) {
@@ -868,10 +893,18 @@ pub async fn download(
                     .unwrap_or_default();
                 (ReportTarget::Exact(host), names)
             };
-            let (data, host, labels) = snapshot(&site, target, &names, metric.as_deref()).await?;
+            if range.is_some() && names.is_empty() && metric.is_none() {
+                return Err(Code::BAD_REQUEST);
+            }
+            let window = range
+                .map(MatrixWindow::for_range)
+                .transpose()?
+                .unwrap_or(DEFAULT_MATRIX);
+            let (data, host, labels) =
+                snapshot(&site, target, &names, metric.as_deref(), window).await?;
             let bytes = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                combined(data, site, host, labels, host_regex)
+                combined(data, site, host, labels, host_regex, range)
             })
             .await
             .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
@@ -911,9 +944,7 @@ pub async fn download(
             let host = host.ok_or(Code::BAD_REQUEST)?;
             let names = selected_names(services.as_deref().unwrap_or_default(), 1)?;
             let targets = vec![host.as_str(); names.len()];
-            let (seconds, _) = range.unwrap_or_default().window();
-            let (seconds, step) = export::Period::from_seconds(seconds).window()?;
-            let window = MatrixWindow { seconds, step };
+            let window = MatrixWindow::for_range(range.unwrap_or_default())?;
             let mut db = report_connection().await?;
             let tx = db
                 .build_transaction()
@@ -925,7 +956,7 @@ pub async fn download(
                 .await
                 .map_err(db_err)?;
             let data = tx
-                .query(MATRIX, &[&site, &targets, &names, &seconds, &step])
+                .query(MATRIX, &[&site, &targets, &names, &window.seconds, &window.step])
                 .await
                 .map_err(db_err)?;
             tx.commit().await.map_err(db_err)?;

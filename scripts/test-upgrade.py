@@ -945,7 +945,8 @@ def comparison_workbooks(port, admin, sql):
     fetch("rrd_matrix", code=400)
     fetch("full", ["Loss A"], code=400)
     fetch("rrd_matrix", names, range_="8d", code=400)
-    fetch("full", names, range_="7d", code=400)
+    fetch("full", range_="7d", code=400)
+    fetch("full", names, range_="8d", code=400)
     print("PASS fourteen matrix presets, weighted archive, chart bounds, gaps and scope validation")
     # A full report uses one transaction timestamp across all sheets.
     for series in (None, names):
@@ -1081,6 +1082,29 @@ def comparison_workbooks(port, admin, sql):
     fetch("full", host=None, host_regex=pattern, metric="", code=400)
     fetch("full", host=None, host_regex="^router-", site="regex-lab", metric="Loss A", code=413)
     print("PASS regex workbook chart order, same snapshot, missing metric, unit mismatch and host limits")
+
+    for preset, count, resolution, target in [
+        ("5m", 5, "1 menit", dict(names=names)),
+        ("7d", 168, "1 jam", dict(host=None, hosts=group, metric="Loss A")),
+        ("1460d", 1460, "1 hari", dict(host=None, host_regex=pattern, metric="Loss A")),
+    ]:
+        with fetch("full", range_=preset, **target) as book:
+            summary = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+            labels = {n.findtext(".//{*}t"): n for n in summary.findall(".//{*}row")}
+            assert int(labels["Jendela (jam)"].findtext(".//{*}v")) == 24
+            assert [n.text for n in labels["Resolusi grafik"].findall(".//{*}t")][-1] == resolution
+            assert "Rentang grafik" in labels
+            sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet6.xml"))
+            rows = sheet.findall(".//{*}row")
+            assert len(rows) == count + 1
+            assert labels["Awal grafik (UTC)"].findall(".//{*}t")[-1].text == rows[1].findtext(".//{*}t")
+            assert (labels["Awal bucket grafik terakhir (UTC)"].findall(".//{*}t")[-1].text
+                    == rows[-1].findtext(".//{*}t"))
+            chart = ElementTree.fromstring(book.read("xl/charts/chart1.xml"))
+            assert any(f"$C${count+1}" in n.text for n in chart.findall(".//{*}f"))
+    fetch("full", host=None, hosts=group, range_="5m", code=400)
+    fetch("full", host=None, host_regex=pattern, range_="5m", code=400)
+    print("PASS combined chart presets for exact host, group and regex without changing the SLA window")
     fetch("full", names, host=None, host_regex=pattern, code=400)
     fetch("alerts", host=None, host_regex=pattern, code=400)
     fetch("full", host=None, host_regex="^router-", site="regex-lab", code=413)

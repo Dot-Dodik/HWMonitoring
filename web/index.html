@@ -3225,7 +3225,7 @@
               <label>Mulai<input type="date" id="bookFrom"></label>
               <label>Sampai<input type="date" id="bookThrough"></label>
             </fieldset>
-            <label id="metricRangeBox" hidden>Rentang laporan
+            <label id="metricRangeBox" hidden><span id="metricRangeLabel">Rentang laporan</span>
               <select id="metricRange">
                 <option value="5m">5 menit</option>
                 <option value="15m">15 menit</option>
@@ -3410,7 +3410,9 @@
         scope.onchange = () => {
           $("hostError").textContent = "";
           dates.hidden = scope.value !== "alerts";
-          metricRangeBox.hidden = !["rrd", "rrd_matrix", "alerts"].includes(scope.value);
+          const combined = ["full", "group", "full_regex"].includes(scope.value);
+          metricRangeBox.hidden = !combined && !["rrd", "rrd_matrix", "alerts"].includes(scope.value);
+          $("metricRangeLabel").textContent = combined ? "Rentang grafik opsional" : "Rentang laporan";
           metricRange.disabled = metricRangeBox.hidden;
           for (const option of metricRange.querySelectorAll("[data-metric-only]")) {
             option.hidden = option.disabled = scope.value === "alerts";
@@ -3479,7 +3481,8 @@
             query.set("services",picked.map(i=>i.value).join("||"));
           }
           const controls = [button,picker,target,scope,box,groupBox,dates,patternBox];
-          if (kind === "rrd" || kind === "rrd_matrix" || (kind === "alerts" && !query.has("from"))) {
+          const combinedChart = (kind === "full" || grouped) && (query.has("metric") || query.has("services"));
+          if (combinedChart || kind === "rrd" || kind === "rrd_matrix" || (kind === "alerts" && !query.has("from"))) {
             query.set("range",metricRange.value);
             controls.push(metricRange);
           }

@@ -769,7 +769,24 @@ async function test() {
   assert.equal(filename,"");
   assert.match($("hostError").textContent,/satuan sama/);
   fullMetrics[1].checked = true;
-  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.equal($("metricRangeBox").hidden,false);
+  assert.equal($("metricRangeLabel").textContent,"Rentang grafik opsional");
+  const fullChartFetch = w.fetch;
+  let fullChartParams;
+  w.fetch = (input, ...args) => {
+    const endpoint = new URL(input,url);
+    if (endpoint.pathname === "/api/reports/xlsx") fullChartParams = endpoint.searchParams;
+    return fullChartFetch(input,...args);
+  };
+  try {
+    $("metricRange").value = "5m";
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(fullChartParams.get("scope"),"full");
+    assert.equal(fullChartParams.get("range"),"5m");
+  } finally {
+    w.fetch = fullChartFetch;
+    $("metricRange").value = "24h";
+  }
   assert.equal(filename,"hwmonitoring-full.xlsx");
   assert.equal($("hostError").textContent,"");
   const fullUrl = url + "/api/reports/xlsx?" + new URLSearchParams({
@@ -862,6 +879,7 @@ async function test() {
     assert.equal(regexQuery.get("scope"),"full");
     assert.equal(regexQuery.has("host"),false);
     assert.equal(regexQuery.has("metric"),false);
+    assert.equal(regexQuery.has("range"),false);
     $("bookRegexMetric").value = "CPU";
     filename = "";
     await $("scopeBook").onsubmit({preventDefault(){}});

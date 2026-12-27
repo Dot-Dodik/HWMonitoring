@@ -691,3 +691,9 @@ Laporan → Excel → Matriks dan grafik menerima 14 preset `range` dari 5 menit
 ### v18 · Grafik Excel satu layanan · 27 Desember 2026
 
 Matriks dan Grafik menerima satu sampai delapan layanan aktif pada satu host. Workbook untuk satu layanan menghasilkan satu seri grafik, tetap mempertahankan gap pada interval kosong, serta mengikuti preset terpilih. Workbook gabungan dengan opsi perbandingan tetap memerlukan dua layanan. Pada [sumber AddOn 80693af](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/80693af45dff45dcd2374df6d56f0301ddc1bc19/crates/cmk-exporter/src/main.rs), grafik dibentuk ketika daftar seri tidak kosong dan sel matriks tanpa titik ditulis kosong. Perbandingan ini hanya memeriksa pemilihan seri dan representasi data kosong pada sumber.
+
+### v18 · Rentang grafik workbook gabungan · 27 Desember 2026
+
+Workbook gabungan menerima 14 preset grafik ketika layanan pembanding dipilih. Ini berlaku untuk satu host, daftar host yang dipilih, atau pola host. Ringkasan memisahkan jendela SLA dan kejadian 24 jam dari rentang grafik, resolusi, dan awal bucket UTC yang dipakai. Tanpa pilihan rentang, kontrak grafik lama tetap memakai 24 jam. API menolak preset pada workbook gabungan tanpa grafik.
+
+Fixture memeriksa workbook untuk ketiga cara pemilihan host, batas referensi native chart, jendela SLA yang tetap 24 jam, dan parameter yang dikirim form. Bukti ini untuk workbook kandidat pada lab sintetis. Kesetaraan dengan RRD AddOn dan penerimaan operator Excel masih terbuka.
