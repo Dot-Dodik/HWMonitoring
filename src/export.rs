@@ -13,6 +13,13 @@ pub struct Period {
 }
 
 impl Period {
+    pub(super) fn from_seconds(seconds: i32) -> Self {
+        Self {
+            days: None,
+            seconds: Some(seconds),
+        }
+    }
+
     // The API accepts one duration. SQL always receives elapsed seconds.
     pub fn window(&self) -> Result<(i32, i32)> {
         let span = match (self.days, self.seconds) {

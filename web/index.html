@@ -3203,7 +3203,7 @@
               <option value="full_regex">Workbook gabungan · pola host · 24 jam</option>
               <option value="host_sla">SLA host · 24 jam</option>
               <option value="service_sla">SLA layanan · 24 jam</option>
-              <option value="rrd_matrix">Matriks dan grafik · 24 jam</option>
+              <option value="rrd_matrix">Matriks dan grafik</option>
               <option value="rrd">Statistik metrik</option>
               <option value="alerts">Riwayat kejadian</option>
             </select></label>
@@ -3236,11 +3236,11 @@
                 <option value="24h" selected>24 jam</option>
                 <option value="7d">7 hari</option>
                 <option value="30d">30 hari</option>
-                <option value="90d" data-statistics-only>90 hari</option>
-                <option value="180d" data-statistics-only>180 hari</option>
-                <option value="365d" data-statistics-only>365 hari</option>
-                <option value="730d" data-statistics-only>730 hari</option>
-                <option value="1460d" data-statistics-only>1460 hari</option>
+                <option value="90d" data-metric-only>90 hari</option>
+                <option value="180d" data-metric-only>180 hari</option>
+                <option value="365d" data-metric-only>365 hari</option>
+                <option value="730d" data-metric-only>730 hari</option>
+                <option value="1460d" data-metric-only>1460 hari</option>
               </select>
             </label>
             <fieldset id="matrixBox" hidden><legend id="matrixLegend">Pilih 2–8 layanan dengan satuan sama</legend>
@@ -3410,9 +3410,9 @@
         scope.onchange = () => {
           $("hostError").textContent = "";
           dates.hidden = scope.value !== "alerts";
-          metricRangeBox.hidden = scope.value !== "rrd" && scope.value !== "alerts";
+          metricRangeBox.hidden = !["rrd", "rrd_matrix", "alerts"].includes(scope.value);
           metricRange.disabled = metricRangeBox.hidden;
-          for (const option of metricRange.querySelectorAll("[data-statistics-only]")) {
+          for (const option of metricRange.querySelectorAll("[data-metric-only]")) {
             option.hidden = option.disabled = scope.value === "alerts";
           }
           if (metricRange.selectedOptions[0]?.disabled) metricRange.value = "24h";
@@ -3423,7 +3423,7 @@
             scope.value === "full" ?
             "Ringkasan, status, SLA host dan layanan, serta kejadian. Maksimal 500 layanan dan 10.000 kejadian. Biarkan pilihan grafik kosong untuk lima lembar." :
             scope.value === "rrd_matrix" ?
-            "Rerata per 5 menit. Sel kosong menandakan tidak ada sampel." :
+            "Resolusi mengikuti rentang. Preset di atas 24 jam berhenti pada bucket UTC terakhir yang lengkap. Sel kosong menandakan tidak ada sampel." :
             scope.value === "rrd" ? "Min, Avg, Peak dan Last dari rentang terpilih. Rentang di atas 24 jam menyertakan bucket arsip utuh. Last hanya memakai sampel mentah. Maksimal 500 layanan numerik pada satu host." :
             scope.value === "host_sla" ? "Maksimal 500 host. Hanya observasi host eksplisit, berlaku hingga 180 detik. DOWN dan UNREACHABLE mengurangi ketersediaan. Tanpa cakupan, persentase kosong." :
             scope.value === "service_sla" ? "Maksimal 500 layanan aktif. Ketersediaan kosong bila cakupan nol." :
@@ -3478,7 +3478,7 @@
             query.set("services",picked.map(i=>i.value).join("||"));
           }
           const controls = [button,picker,target,scope,box,groupBox,dates,patternBox];
-          if (kind === "rrd" || (kind === "alerts" && !query.has("from"))) {
+          if (kind === "rrd" || kind === "rrd_matrix" || (kind === "alerts" && !query.has("from"))) {
             query.set("range",metricRange.value);
             controls.push(metricRange);
           }

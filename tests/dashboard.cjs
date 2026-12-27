@@ -733,6 +733,23 @@ async function test() {
   metrics[1].checked = true;
   await $("scopeBook").onsubmit({preventDefault(){}});
   assert.equal(filename,"hwmonitoring-rrd_matrix.xlsx");
+  assert.equal($("metricRangeBox").hidden,false);
+  const matrixFetch = w.fetch;
+  let matrixPreset;
+  w.fetch = (input, ...args) => {
+    const endpoint = new URL(input,url);
+    if (endpoint.pathname === "/api/reports/xlsx") matrixPreset = endpoint.searchParams.get("range");
+    return matrixFetch(input,...args);
+  };
+  try {
+    $("metricRange").value = "5m";
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(matrixPreset,"5m");
+    assert.equal($("hostError").textContent,"");
+  } finally {
+    w.fetch = matrixFetch;
+    $("metricRange").value = "24h";
+  }
   $("bookScope").value = "full";
   await $("bookScope").onchange();
   assert.equal($("bookHost").required,true);

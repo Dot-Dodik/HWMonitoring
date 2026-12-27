@@ -903,6 +903,42 @@ def comparison_workbooks(port, admin, sql):
         chart = ElementTree.fromstring(book.read("xl/charts/chart1.xml"))
         assert len(chart.findall(".//{*}ser")) == 2
         assert chart.find(".//{*}dispBlanksAs").get("val") == "gap"
+    for preset, count in [("5m", 5), ("15m", 15), ("30m", 30), ("1h", 60),
+                          ("5h", 60), ("12h", 144), ("24h", 288)]:
+        with fetch("rrd_matrix", names, range_=preset) as book:
+            sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+            assert len(sheet.findall(".//{*}row")) == count + 1
+            chart = ElementTree.fromstring(book.read("xl/charts/chart1.xml"))
+            formulas = [n.text for n in chart.findall(".//{*}f")]
+            assert any(f"$C${count + 1}" in ref for ref in formulas)
+            assert chart.find(".//{*}dispBlanksAs").get("val") == "gap"
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host) VALUES ('compare','archive-matrix');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        VALUES ('compare','archive-matrix','Load',10,'OK','%'),
+               ('compare','archive-matrix','Empty',0,'OK','%');
+        INSERT INTO samples(check_id,ts,value,unit)
+        SELECT id,date_bin(interval '1 day',now(),timestamptz 'epoch')-interval '2 hours'+interval '9 minutes',10,'%'
+        FROM checks WHERE site='compare' AND host='archive-matrix' AND service='Load';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT id,'%', 'OK',300,date_bin(interval '1 day',now(),timestamptz 'epoch')-interval '2 hours',2,40,18,22
+        FROM checks WHERE site='compare' AND host='archive-matrix' AND service='Load';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT id,'ms', 'OK',300,date_bin(interval '1 day',now(),timestamptz 'epoch')-interval '2 hours',2,1000,490,510
+        FROM checks WHERE site='compare' AND host='archive-matrix' AND service='Load';
+        COMMIT;""")
+    for preset, count in [("7d", 168), ("30d", 720), ("90d", 90), ("180d", 180),
+                          ("365d", 365), ("730d", 730), ("1460d", 1460)]:
+        with fetch("rrd_matrix", ["Load", "Empty"], host="archive-matrix", range_=preset) as book:
+            sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+            assert len(sheet.findall(".//{*}row")) == count + 1
+            numbers = [(c.attrib["r"][0], float(c.findtext("{*}v"))) for c in sheet.findall(".//{*}c")
+                       if c.find("{*}v") is not None]
+            assert len(numbers) == 1 and numbers[0][0] == "B"
+            assert abs(numbers[0][1] - 50 / 3) < 1e-8
+    fetch("rrd_matrix", names, range_="8d", code=400)
+    fetch("full", names, range_="7d", code=400)
+    print("PASS fourteen matrix presets, weighted archive, chart bounds, gaps and scope validation")
     # A full report uses one transaction timestamp across all sheets.
     for series in (None, names):
         with fetch("full", series) as book:

@@ -201,22 +201,62 @@ fn sla_sheet(data: Rows, hosts: bool) -> Worksheet {
 
 // Align all targets to the same 288 five-minute intervals. Missing values
 // stay blank, including targets that have no observations in this window.
-const MATRIX: &str = "WITH targets AS (
+#[derive(Clone, Copy)]
+struct MatrixWindow {
+    seconds: i32,
+    step: i32,
+}
+
+const DEFAULT_MATRIX: MatrixWindow = MatrixWindow {
+    seconds: 86_400,
+    step: 300,
+};
+
+impl MatrixWindow {
+    fn bucket_count(self) -> usize {
+        (self.seconds / self.step) as usize
+    }
+
+    fn bucket_label(self) -> &'static str {
+        match self.step {
+            60 => "1 menit",
+            300 => "5 menit",
+            3600 => "1 jam",
+            _ => "1 hari",
+        }
+    }
+}
+
+// Short ranges retain their rolling origin. Archive ranges end at the last
+// complete UTC output bucket so no finer archive bucket has to be split.
+const MATRIX: &str = "WITH settings AS (
+    SELECT make_interval(secs=>$4::int) AS span,make_interval(secs=>$5::int) AS step
+), bounds AS (
+    SELECT span,step,CASE WHEN $4::int>86400
+        THEN date_bin(step,now(),timestamptz 'epoch') ELSE now() END AS ends
+    FROM settings
+), targets AS (
     SELECT c.id,c.unit,r.pos FROM unnest($2::text[],$3::text[]) WITH ORDINALITY r(target,name,pos)
     JOIN checks c ON c.service=r.name AND c.site=$1 AND c.host=r.target
     JOIN monitored_hosts h ON h.site=c.site AND h.host=c.host
     WHERE c.decision='active' AND h.status='enabled' AND c.unit<>'state'
+), observations AS (
+    SELECT t.pos,s.ts,s.value::numeric AS total,1::bigint AS n
+    FROM targets t JOIN samples s ON s.check_id=t.id AND s.unit=t.unit CROSS JOIN bounds b
+    WHERE s.ts>=b.ends-b.span AND s.ts<b.ends
+    UNION ALL
+    SELECT t.pos,r.bucket,r.total,r.observations
+    FROM targets t JOIN sample_rollups r ON r.check_id=t.id AND r.unit=t.unit CROSS JOIN bounds b
+    WHERE $4::int>86400 AND r.resolution<=$5::int AND r.bucket>=b.ends-b.span
+      AND r.bucket<=b.ends-make_interval(secs=>r.resolution)
 ), points AS (
-    SELECT t.pos,date_bin(interval '5 minutes',s.ts,now()) AS stamp,avg(s.value)::float8 AS mean
-    FROM targets t JOIN samples s ON s.check_id=t.id AND s.unit=t.unit
-    WHERE s.ts>=now()-interval '24 hours' AND s.ts<now()
-    GROUP BY 1,2
+    SELECT o.pos,date_bin(b.step,o.ts,b.ends) AS stamp,(sum(o.total)/sum(o.n))::float8 AS mean
+    FROM observations o CROSS JOIN bounds b GROUP BY 1,2
 )
-SELECT to_char(b.stamp AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),t.unit,p.mean
-FROM generate_series(now()-interval '24 hours',now()-interval '5 minutes',
-    interval '5 minutes') b(stamp) CROSS JOIN targets t
-LEFT JOIN points p ON p.pos=t.pos AND p.stamp=b.stamp
-ORDER BY b.stamp,t.pos";
+SELECT to_char(series.stamp AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),t.unit,p.mean
+FROM bounds b CROSS JOIN LATERAL generate_series(b.ends-b.span,b.ends-b.step,b.step) series(stamp)
+CROSS JOIN targets t LEFT JOIN points p ON p.pos=t.pos AND p.stamp=series.stamp
+ORDER BY series.stamp,t.pos";
 
 fn matrix(
     data: Vec<tokio_postgres::Row>,
@@ -224,6 +264,7 @@ fn matrix(
     site: String,
     host: String,
     mut sheets: Vec<Worksheet>,
+    window: MatrixWindow,
 ) -> Vec<u8> {
     let unit: String = data[0].get(1);
     let mut header = vec![StyledText("Mulai (UTC)".into(), 1)];
@@ -243,12 +284,13 @@ fn matrix(
     let colors = [
         "147D92", "649B63", "C65F32", "8254AD", "D59718", "2385D0", "AD475C", "65727A",
     ];
+    let row_end = window.bucket_count() + 1;
     let chart = xlsx::NativeLineChartSpec {
-        chart_title: format!("Rata-rata 5 menit ({unit})"),
+        chart_title: format!("Rata-rata {} ({unit})", window.bucket_label()),
         category_sheet: sheet.name.clone(),
         category_col: "A".into(),
         row_start: 2,
-        row_end: 289,
+        row_end,
         series: names
             .into_iter()
             .enumerate()
@@ -257,7 +299,7 @@ fn matrix(
                 sheet_name: sheet.name.clone(),
                 col_letter: xlsx::col_index_to_letter(i + 1),
                 row_start: 2,
-                row_end: 289,
+                row_end,
                 color_hex: colors[i].into(),
             })
             .collect(),
@@ -349,8 +391,8 @@ fn selected_names(raw: &str) -> Result<Vec<String>> {
     Ok(names)
 }
 
-fn validate_points(data: &[tokio_postgres::Row], count: usize) -> Result<()> {
-    if data.len() != count * 288 {
+fn validate_points(data: &[tokio_postgres::Row], count: usize, window: MatrixWindow) -> Result<()> {
+    if count == 0 || data.len() != count * window.bucket_count() {
         return Err(Code::NOT_FOUND);
     }
     let unit: &str = data[0].get(1);
@@ -477,9 +519,20 @@ async fn snapshot(
         } else {
             selected
         };
-        let query = tx.query(MATRIX, &[&site, &targets, &names]).await;
+        let query = tx
+            .query(
+                MATRIX,
+                &[
+                    &site,
+                    &targets,
+                    &names,
+                    &DEFAULT_MATRIX.seconds,
+                    &DEFAULT_MATRIX.step,
+                ],
+            )
+            .await;
         let data = query.map_err(db_err)?;
-        validate_points(&data, names.len())?;
+        validate_points(&data, names.len(), DEFAULT_MATRIX)?;
         data
     };
     tx.commit().await.map_err(db_err)?;
@@ -532,7 +585,7 @@ fn combined(
     if names.is_empty() {
         xlsx::build_xlsx_bytes(&sheets, None)
     } else {
-        matrix(data.points, names, site, host, sheets)
+        matrix(data.points, names, site, host, sheets, DEFAULT_MATRIX)
     }
 }
 
@@ -750,7 +803,7 @@ pub async fn download(
         through,
         range,
     } = selection;
-    if range.is_some() && !matches!(scope, Scope::Rrd | Scope::Alerts) {
+    if range.is_some() && !matches!(scope, Scope::Rrd | Scope::RrdMatrix | Scope::Alerts) {
         return Err(Code::BAD_REQUEST);
     }
     let dates = match (from, through) {
@@ -859,12 +912,28 @@ pub async fn download(
             let host = host.ok_or(Code::BAD_REQUEST)?;
             let names = selected_names(services.as_deref().unwrap_or_default())?;
             let targets = vec![host.as_str(); names.len()];
-            let query = a.db.query(MATRIX, &[&site, &targets, &names]).await;
-            let data = query.map_err(db_err)?;
-            validate_points(&data, names.len())?;
+            let (seconds, _) = range.unwrap_or_default().window();
+            let (seconds, step) = export::Period::from_seconds(seconds).window()?;
+            let window = MatrixWindow { seconds, step };
+            let mut db = report_connection().await?;
+            let tx = db
+                .build_transaction()
+                .read_only(true)
+                .start()
+                .await
+                .map_err(db_err)?;
+            tx.batch_execute("SET LOCAL statement_timeout = '12s'")
+                .await
+                .map_err(db_err)?;
+            let data = tx
+                .query(MATRIX, &[&site, &targets, &names, &seconds, &step])
+                .await
+                .map_err(db_err)?;
+            tx.commit().await.map_err(db_err)?;
+            validate_points(&data, names.len(), window)?;
             let bytes = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                matrix(data, names, site, host, Vec::new())
+                matrix(data, names, site, host, Vec::new(), window)
             })
             .await
             .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;

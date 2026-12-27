@@ -680,4 +680,10 @@ Uji memeriksa seluruh durasi, rerata berbobot, pemisahan satuan, arsip tanpa dat
 
 Laporan → Excel → Riwayat kejadian menerima sembilan rentang bergulir dari 5 menit sampai 30 hari, sesuai masa simpan kejadian. API `scope=alerts&range=...` memakai rentang sampai saat kueri berjalan. Workbook menambahkan lembar Periode untuk preset yang dipilih. Pilihan dua tanggal UTC tetap bisa dipakai secara terpisah. API menolak gabungan preset dan tanggal, serta preset yang melebihi 30 hari. Pemanggil lama tanpa parameter menerima format 24 jam sebelumnya.
 
-Uji memeriksa batas waktu, kejadian masa depan, batas retensi preset, parameter yang saling bertentangan, dan pilihan form. Cakupan ini tidak mengubah retensi kejadian atau laporan SLA.
+[CI dcb2494](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52030625302/job/160875967927) lulus uji batas waktu, kejadian masa depan, batas retensi preset dan parameter yang saling bertentangan. Cakupan ini mempertahankan retensi kejadian dan kontrak laporan SLA.
+
+### v18 · Preset Matriks dan Grafik XLSX · 27 Desember 2026
+
+Laporan → Excel → Matriks dan grafik menerima 14 preset `range` dari 5 menit sampai 1.460 hari untuk 2–8 layanan satu host dengan satuan yang sama. Resolusi memakai preset ekspor historis yang sama. Default dan matriks di workbook gabungan tetap 288 interval lima menit untuk 24 jam. Rentang lebih dari 24 jam memakai bucket UTC yang lengkap, dengan akhir pada batas interval terakhir. Sampel mentah dan bucket arsip yang terliput dihitung sesuai jumlah observasi. Sel kosong tetap menjadi gap grafik. Batas referensi seri mengikuti jumlah baris aktual.
+
+Fixture memeriksa semua preset, formula referensi seri, sel kosong, rerata berbobot, penolakan preset tak dikenal dan isolasi satuan. Hasil ini untuk workbook kandidat di lab sintetis. Evaluasi Excel operator serta pembandingan numerik dan visual dengan RRD AddOn masih terbuka.
