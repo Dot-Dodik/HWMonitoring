@@ -31,7 +31,10 @@ class Evidence(unittest.TestCase):
         return verify(self.path)
 
     def test_parser(self):
-        self.assertEqual(self.check()["reports"], 7200000)
+        result = self.check()
+        self.assertEqual(result["reports"], 7200000)
+        self.assertEqual(result["mode"], "24h")
+        self.assertTrue(result["endurance_24h"])
 
     def add_identity(self):
         for i, row in enumerate(self.rows):
@@ -196,6 +199,67 @@ class Evidence(unittest.TestCase):
         del self.rows[0]["lab_telemetry"]
         with self.assertRaises(ValueError):
             self.check()
+
+    def test_smoke_is_explicit_and_not_endurance(self):
+        import hashlib
+        binary = self.path.with_name("smoke-binary")
+        binary.write_bytes(b"synthetic parser fixture")
+        digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+        # Current smoke fixtures have exactly three rounds and both binary digests.
+        self.rows = self.rows[:4] + [self.rows[-1]]
+        self.rows[0].update(mode="smoke", hosts=100, interval=4, rounds=3,
+                            run_id="a"*32, server_sha256=digest, metrics_per_host=3,
+                            batch=100, binary_identity="proc-exe-v1", running_server_sha256=digest,
+                            visibility_probe="cpu-v1", telemetry="p99-rss-v1",
+                            lab_telemetry="postgres-rss-v1", runner_logical_cpus=4,
+                            cpu_telemetry="proc-cpu-v1", cpu_ticks_per_second=100)
+        for i, row in enumerate(self.rows[1:-1], 1):
+            elapsed = (i-1)*4 + .5
+            row.update(mode="smoke", run_id="a"*32, verified_samples=300*i,
+                       accepted=100*i, elapsed=elapsed, utc=stamp(elapsed),
+                       probe=dict(host=100-i, ingest_ms=1, search_ms=i, visible_ms=i+1),
+                       p95_ms=1, p99_ms=1.5, server_peak_kib=128, server_rss_kib=80,
+                       free_bytes=2**31, postgres_backend_rss_kib_sum=1500,
+                       postgres_backends_sampled=3, postgres_backends_observed=3,
+                       runner_ram_kib=8192, runner_available_kib=4096)
+        self.rows[-1].update(mode="smoke", hosts=100, rounds=3, run_id="a"*32,
+                             accepted=300, verified_samples=900, seconds=12, utc=stamp(12.1),
+                             running_server_sha256=digest)
+        for i, row in enumerate(self.rows):
+            row.update(runner_cpu_total_ticks=1000+100*i, runner_cpu_busy_ticks=200+25*i,
+                       server_cpu_ticks=10+i, server_start_ticks=42)
+
+        def smoke_check():
+            self.path.write_text("".join(json.dumps(row)+"\n" for row in self.rows))
+            return verify(self.path, binary, smoke=True)
+
+        result = smoke_check()
+        self.assertEqual(result["mode"], "smoke")
+        self.assertFalse(result["endurance_24h"])
+        self.assertEqual((result["hosts"], result["rounds"], result["reports"],
+                          result["verified_samples"]), (100, 3, 300, 900))
+        self.assertTrue(result["binary_checked"])
+        self.assertTrue(result["cpu_telemetry_recorded"])
+        self.assertEqual(result["probe_to_dashboard_p95_ms"], 4)
+        with self.assertRaises(ValueError):
+            verify(self.path, binary)
+        with self.assertRaises(ValueError):
+            verify(self.path, smoke=True)
+        for index, key, bad in [(1, "mode", "24h"), (2, "accepted", 100),
+                                (2, "elapsed", 1), (2, "utc", stamp(.4)), (2, "verified_samples", 601),
+                                (-1, "seconds", 11), (-1, "running_server_sha256", "x"*64)]:
+            old = self.rows[index][key]
+            self.rows[index][key] = bad
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                smoke_check()
+            self.rows[index][key] = old
+        binary.write_bytes(b"wrong binary")
+        with self.assertRaises(ValueError):
+            smoke_check()
+        binary.write_bytes(b"synthetic parser fixture")
+        del self.rows[0]["cpu_telemetry"]
+        with self.assertRaises(ValueError):
+            smoke_check()
 
     def test_cpu_telemetry(self):
         self.add_probes()

@@ -1,11 +1,11 @@
-"""Reject partial, restarted, smoke or discontinuous endurance logs."""
+"""Validate continuous 24h logs; smoke verification is explicit and separate."""
+import argparse
 from datetime import datetime
 import hashlib
 import json
 import re
 import math
 from pathlib import Path
-import sys
 
 
 def require(condition, field):
@@ -61,7 +61,9 @@ def summarize_cpu(rows, seconds, lab):
     return result
 
 
-def verify(path, server=None):
+def verify(path, server=None, *, smoke=False):
+    mode, hosts, interval, rounds = ("smoke", 100, 4, 3) if smoke else ("24h", 10000, 120, 720)
+    require(not smoke or server is not None, "smoke requires server binary")
     rows = []
     for line_number, line in enumerate(path.read_text().splitlines(), 1):
         try:
@@ -70,18 +72,18 @@ def verify(path, server=None):
             raise ValueError(f"line {line_number}: {error}") from error
         require(isinstance(row, dict), f"object on line {line_number}")
         rows.append(row)
-    require(len(rows) == 722, "expected start, 720 rounds and final result")
+    require(len(rows) == rounds + 2, f"expected start, {rounds} rounds and final result")
     first, last = rows[0], rows[-1]
-    require(all(row["mode"] == "24h" for row in rows), "mode")
-    require(first["event"] == "start" and first["hosts"] == 10000
-            and first["interval"] == 120 and first["rounds"] == 720, "start")
+    require(all(row.get("mode") == mode for row in rows), "mode")
+    require(first["event"] == "start" and first["hosts"] == hosts
+            and first["interval"] == interval and first["rounds"] == rounds, "start")
     run_id = first.get("run_id")
     if any("run_id" in row or "verified_samples" in row for row in rows):
         require(isinstance(run_id, str) and re.fullmatch("[0-9a-f]{32}", run_id)
                 and all(row.get("run_id") == run_id for row in rows), "run identity")
         for i, row in enumerate(rows[1:], 1):
             samples = row.get("verified_samples")
-            require(type(samples) is int and samples == min(i, 720)*30000, f"samples {i}")
+            require(type(samples) is int and samples == min(i, rounds)*hosts*3, f"samples {i}")
     digest = first.get("server_sha256")
     if server is not None:
         require(run_id is not None, "missing run identity or sample evidence")
@@ -115,13 +117,19 @@ def verify(path, server=None):
     postgres_rss, available, missing, ram = [], [], [], []
     p99, rss = [], []
     p95, visible, search = [], [], []
+    previous_elapsed = previous_wall = -1
     for i, row in enumerate(rows[1:-1], 1):
         require(row["event"] == "round" and type(row["number"]) is int and row["number"] == i, f"round {i}")
-        require(type(row["accepted"]) is int and row["accepted"] == 10000 * i, f"accepted {i}")
+        require(type(row["accepted"]) is int and row["accepted"] == hosts * i, f"accepted {i}")
         elapsed = row["elapsed"]
         wall = (datetime.fromisoformat(row["utc"]) - origin).total_seconds()
-        require(120*i - 1.3 <= elapsed <= 120*i + 15 and abs(wall - elapsed) < 5,
-                f"timing {i}")
+        # Smoke sends one batch at the start of each round. The full run
+        # sends 100 batches, with the last due 1.2 seconds before round end.
+        earliest = (i-1)*interval if smoke else interval*i - 1.3
+        latest = interval*i + min(15, interval)
+        require(type(elapsed) in (int, float) and earliest <= elapsed <= latest
+                and elapsed > previous_elapsed and wall > previous_wall and abs(wall - elapsed) < 5, f"timing {i}")
+        previous_elapsed, previous_wall = elapsed, wall
         require(type(row["p95_ms"]) in (int, float) and type(row["max_ms"]) in (int, float)
                 and type(row["database_bytes"]) is int and 0 <= row["p95_ms"] <= row["max_ms"] and math.isfinite(row["max_ms"])
                 and row["database_bytes"] > 0, f"metrics {i}")
@@ -153,7 +161,7 @@ def verify(path, server=None):
         if has_probes:
             probe = row.get("probe")
             require(isinstance(probe, dict) and type(probe.get("host")) is int
-                    and probe["host"] == 10000 - i, f"probe host {i}")
+                    and probe["host"] == hosts - i, f"probe host {i}")
             values = [probe.get(k) for k in ("ingest_ms", "search_ms", "visible_ms")]
             require(all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in values),
                     f"probe timings {i}")
@@ -163,13 +171,18 @@ def verify(path, server=None):
             visible.append(total)
             search.append(read)
     duration = (datetime.fromisoformat(last["utc"]) - origin).total_seconds()
-    require(last["event"] == "passed" and last["hosts"] == 10000
-            and last["rounds"] == 720 and type(last["accepted"]) is int
-            and last["accepted"] == 7200000
+    require(last["event"] == "passed" and last["hosts"] == hosts
+            and last["rounds"] == rounds and type(last["accepted"]) is int
+            and last["accepted"] == hosts * rounds
             and duration >= wall and last["seconds"] >= elapsed
-            and 86400 <= last["seconds"] <= 86415 and abs(duration-last["seconds"]) < 10,
+            and interval*rounds <= last["seconds"] <= interval*rounds + min(15, interval) and abs(duration-last["seconds"]) < 10,
             "completion")
-    return dict(**summarize_cpu(rows, last["seconds"], lab),
+    cpu = summarize_cpu(rows, last["seconds"], lab)
+    if smoke:
+        require(runtime_identity and telemetry and lab and cpu["cpu_telemetry_recorded"],
+                "smoke requires current telemetry and runtime binary identity")
+    rank95 = math.ceil(rounds * .95) - 1
+    return dict(**cpu, mode=mode, endurance_24h=not smoke, hosts=hosts, rounds=rounds,
                 start=first["utc"], end=last["utc"], seconds=last["seconds"],
                 run_id=run_id, verified_samples=last.get("verified_samples"),
                 server_sha256=digest, binary_checked=server is not None,
@@ -182,19 +195,23 @@ def verify(path, server=None):
                 postgres_backend_rss_max_sample_kib_sum=max(postgres_rss) if lab else None,
                 postgres_partial_sample_rounds=sum(n > 0 for n in missing) if lab else None,
                 server_peak_kib=peak or None, minimum_free_bytes=minimum_free,
-                peak_database_bytes=peak_db, reports=last["accepted"], round_p95_percentile95_ms=sorted(p95)[683],
+                peak_database_bytes=peak_db, reports=last["accepted"], round_p95_percentile95_ms=sorted(p95)[rank95],
                 worst_round_p99_ms=max(p99) if p99 else None,
-                round_p99_percentile95_ms=sorted(p99)[683] if p99 else None,
+                round_p99_percentile95_ms=sorted(p99)[rank95] if p99 else None,
                 server_rss_first_kib=rss[0] if rss else None,
                 server_rss_last_kib=rss[-1] if rss else None,
                 server_rss_max_sample_kib=max(rss) if rss else None,
                 worst_round_p95_ms=max(p95), probe_count=len(visible),
-                probe_to_dashboard_p95_ms=sorted(visible)[683] if visible else None,
-                probe_search_p95_ms=sorted(search)[683] if search else None,
+                probe_to_dashboard_p95_ms=sorted(visible)[rank95] if visible else None,
+                probe_search_p95_ms=sorted(search)[rank95] if search else None,
                 probe_over_30s=sum(t > 30000 for t in visible) if visible else None)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3):
-        raise SystemExit("usage: verify-endurance.py LOG [SERVER_BINARY]")
-    print(json.dumps(verify(Path(sys.argv[1]), Path(sys.argv[2]) if len(sys.argv) == 3 else None)))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("log", type=Path)
+    parser.add_argument("server_binary", type=Path, nargs="?")
+    parser.add_argument("--smoke", action="store_true",
+                        help="verify current 100-host smoke only, never 24h evidence")
+    args = parser.parse_args()
+    print(json.dumps(verify(args.log, args.server_binary, smoke=args.smoke)))
