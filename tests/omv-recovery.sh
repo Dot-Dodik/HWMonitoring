@@ -66,6 +66,84 @@ curl -fsS -H "Authorization: Bearer $ADMIN_TOKEN" \
     'http://127.0.0.1:8080/api/dashboard?site=lab&q=demo-omv'
 SH
 }
+# Verify actual published host ports, rather than trusting YAML alone.
+check_published_ports() {
+    for service in db server gateway; do
+        cid=$("$1" ps -q "$service")
+        test -n "$cid"
+        docker inspect "$cid" --format '{{json .NetworkSettings.Ports}}' |
+            python3 -c '
+import json,sys
+ports=json.load(sys.stdin) or {}
+actual=sorted((port,b["HostIp"],b["HostPort"])
+              for port,bindings in ports.items() for b in (bindings or []))
+expected=[("443/tcp","127.0.0.1","18444")] if sys.argv[1]=="gateway" else []
+assert actual == expected, "unexpected published port in lab"
+' "$service"
+    done
+}
+
+# The archived lab CA is the only trust anchor. Use fixed loopback and read
+# tokens from the private archive, never from command-line arguments or logs.
+check_https() {
+    case "$1" in source|restart|restored) ;; *) return 1 ;; esac
+    curl -fsS --retry 15 --retry-all-errors --retry-delay 1 --max-time 10 \
+        --noproxy '*' --cacert "$tmp/root.crt" https://127.0.0.1:18444/healthz >/dev/null
+    python3 - "$tmp/root.crt" "$tmp/lab.env" "$1" <<'PYHTTPS'
+import http.client,json,re,secrets,ssl,sys
+from contextlib import closing
+from pathlib import Path
+ca,env,phase=sys.argv[1:]
+path=Path(env)
+assert path.stat().st_mode & 0o077 == 0, "lab credential copy is not private"
+keys={}
+for line in path.read_text().splitlines():
+    key,sep,value=line.partition("=")
+    if key in ("LAB_IP","ADMIN_TOKEN","AGENT_TOKEN"):
+        assert sep and key not in keys, "invalid lab credential copy"
+        keys[key]=value
+assert keys["LAB_IP"] == "127.0.0.1", "only loopback is allowed"
+admin,agent=keys["ADMIN_TOKEN"],keys["AGENT_TOKEN"]
+assert admin != agent and all(re.fullmatch(r"[0-9a-f]{64}", v) for v in (admin,agent))
+invalid=secrets.token_hex(32)
+while invalid in (admin,agent):
+    invalid=secrets.token_hex(32)
+# No certificate check may be bypassed. An empty trust store must fail before
+# any HTTP request or credential is sent to the gateway.
+untrusted=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+try:
+    with closing(http.client.HTTPSConnection("127.0.0.1",18444,timeout=8,context=untrusted)) as conn:
+        conn.connect()
+except ssl.SSLCertVerificationError:
+    pass
+else:
+    raise AssertionError("untrusted gateway certificate accepted")
+trusted=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+trusted.load_verify_locations(cafile=ca)
+assert trusted.check_hostname and trusted.verify_mode == ssl.CERT_REQUIRED
+
+def request(token=None):
+    headers={} if token is None else {"Authorization": "Bearer "+token}
+    with closing(http.client.HTTPSConnection("127.0.0.1",18444,timeout=8,context=trusted)) as conn:
+        conn.request("GET","/api/dashboard?site=lab&q=demo-omv",headers=headers)
+        response=conn.getresponse()
+        body=response.read(262145)
+        assert len(body) <= 262144, "lab dashboard response exceeds bound"
+        return response.status,body
+
+for token in (None,invalid,agent):
+    status,_=request(token)
+    assert status == 401, f"unexpected unauthorized lab status: {status}"
+status,body=request(admin)
+assert status == 200, f"archived admin credential rejected: {status}"
+data=json.loads(body)
+assert data["role"] == "admin" and data["actor"] == "token/admin"
+assert data["matches"] == 3 and len(data["rows"]) == 3
+assert all(r["site"] == "lab" and r["host"] == "demo-omv" for r in data["rows"])
+assert {r["service"]:r["value"] for r in data["rows"]} == {"CPU":96,"Memory":81,"Filesystem /":21}
+print("PASS HTTPS lab phase="+phase+" archived CA/admin; untrusted CA and missing/invalid/agent credentials rejected")
+PYHTTPS
+}
 monotonic_ns() { python3 -c 'import time; print(time.monotonic_ns())'; }
 
 cp .git/omv-lab-root.crt "$tmp/root.crt"
@@ -75,6 +153,8 @@ cp compose.omv-lab.yaml "$tmp/compose.omv-lab.yaml"
 source_image=$(running_image source_lab)
 test -n "$source_image"
 check_dashboard source_lab
+check_published_ports source_lab
+check_https source
 source_lab stop gateway server
 sample_digest=$(check_samples source_lab)
 test "${#sample_digest}" -eq 64
@@ -104,6 +184,9 @@ check_dashboard source_lab
 test "$(check_samples source_lab)" = "$sample_digest"
 source_lab exec -T gateway cat /data/caddy/pki/authorities/local/root.crt > "$tmp/restarted.crt"
 cmp "$tmp/root.crt" "$tmp/restarted.crt"
+check_published_ports source_lab
+check_https restart
+test "$(check_samples source_lab)" = "$sample_digest"
 source_lab down
 
 restore_started=$(monotonic_ns)
@@ -127,19 +210,26 @@ cmp "$tmp/root.crt" "$tmp/recovered.crt"
 curl -fsS --retry 15 --retry-all-errors --retry-delay 1 --max-time 10 \
     --noproxy '*' --cacert "$tmp/root.crt" https://127.0.0.1:18444/healthz >/dev/null
 tls_verified=$(monotonic_ns)
+check_published_ports recovered
 test "$(check_samples recovered)" = "$sample_digest"
 check_dashboard recovered
 test "$(check_samples recovered)" = "$sample_digest"
 api_verified=$(monotonic_ns)
-python3 - "$restore_started" "$db_verified" "$tls_verified" "$api_verified" <<'PYTIMING'
+check_https restored
+test "$(check_samples recovered)" = "$sample_digest"
+https_verified=$(monotonic_ns)
+python3 - "$restore_started" "$db_verified" "$tls_verified" "$api_verified" "$https_verified" <<'PYTIMING'
 import json,sys
-start,db,tls,api=map(int,sys.argv[1:])
-assert start <= db <= tls <= api
+start,db,tls,api,https=map(int,sys.argv[1:])
+assert start <= db <= tls <= api <= https
 print("restore_compose_seconds=" + str(round((api-start)/1e9,3)))
 print(json.dumps(dict(profile="compose-fresh-volume-restore", db_verified_seconds=round((db-start)/1e9,3),
     tls_verified_seconds=round((tls-start)/1e9,3), http_read_verified_seconds=round((api-start)/1e9,3),
+    https_security_verified_seconds=round((https-start)/1e9,3),
     pre_restore_samples=3, recovered_samples=3, sample_digest_matches=True, actual_image_matches=True,
-    damaged_backup_rejected=True, no_resend=True, full_vm_restore=False)))
+    damaged_backup_rejected=True, no_resend=True, full_vm_restore=False,
+    https_dashboard_verified=True, untrusted_ca_rejected=True,
+    missing_invalid_agent_credentials_rejected=True, loopback_only_published_gateway=True)))
 PYTIMING
 echo "PASS lab restart, CA persistence, checked configuration and TLS volumes, fresh database volume, same candidate image and dashboard before re-ingest"
 echo "PASS exact fixture sample digest, running image, checksum rejection and dashboard values without resend"
