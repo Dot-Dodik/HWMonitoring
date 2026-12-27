@@ -1320,6 +1320,82 @@ def comparison_workbooks(port, admin, sql):
         assert workbook.testzip() is None  # valid 31-day window including leap day
     print("PASS UTC metric date windows, exact bounds, archive weights, future and validation")
 
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host)
+        VALUES ('statistics','calendar-chart'),('statistics','calendar-chart-mixed');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        VALUES ('statistics','calendar-chart','Loss A',10,'OK','%'),
+               ('statistics','calendar-chart','Loss B',10,'OK','%'),
+               ('statistics','calendar-chart','Delay',10,'OK','ms'),
+               ('statistics','calendar-chart-mixed','CPU',15,'OK','%');
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT c.id,r.unit_name,r.state,86400,r.bucket::timestamptz,n,total,low,high
+        FROM checks c JOIN (VALUES
+          ('Loss A','%','OK','2024-02-29 00:00:00+00',2,30,10,20),
+          ('Loss A','%','OK','2024-03-01 00:00:00+00',2,40,15,25),
+          ('Loss A','%','WARN','2024-03-01 00:00:00+00',3,90,20,40),
+          ('Loss A','%','OK','2024-02-29 12:00:00+00',2,1998,999,999),
+          ('Loss A','ms','OK','2024-02-29 00:00:00+00',2,1998,999,999),
+          ('Loss A','%','OK','2024-03-02 00:00:00+00',2,1998,999,999),
+          ('Loss B','%','OK','2024-03-01 00:00:00+00',1,55,55,55)
+        ) r(service,unit_name,state,bucket,n,total,low,high) ON r.service=c.service
+        WHERE c.site='statistics' AND c.host='calendar-chart';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT id,'%', 'OK',300,(date_trunc('day',now() AT TIME ZONE 'UTC')-interval '1 day')
+          AT TIME ZONE 'UTC',2,60,20,40 FROM checks
+        WHERE site='statistics' AND host='calendar-chart-mixed' AND service='CPU';
+        INSERT INTO samples(check_id,ts,value,unit)
+        SELECT id,(date_trunc('day',now() AT TIME ZONE 'UTC')-interval '1 minute')
+          AT TIME ZONE 'UTC',15,'%' FROM checks
+        WHERE site='statistics' AND host='calendar-chart-mixed' AND service='CPU';
+        COMMIT;""")
+    with fetch("rrd_matrix", ["Loss A", "Loss B"], host="calendar-chart", site="statistics",
+               from_="2024-02-29", through="2024-03-01") as workbook:
+        manifest = ElementTree.fromstring(workbook.read("xl/workbook.xml"))
+        assert [sheet.get("name") for sheet in manifest.findall(".//{*}sheet")] == [
+            "Matriks", "Cakupan grafik", "Grafik"]
+        rows = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml")).findall(".//{*}row")
+        assert len(rows) == 3
+        assert [r.findtext(".//{*}t") for r in rows[1:]] == [
+            "2024-02-29 00:00:00", "2024-03-01 00:00:00"]
+        values = {c.attrib["r"]: float(c.findtext("{*}v")) for row in rows[1:]
+                  for c in row.findall("{*}c") if c.find("{*}v") is not None}
+        assert values == {"B2":15, "B3":26, "C3":55}, values
+        coverage = ElementTree.fromstring(workbook.read("xl/worksheets/sheet2.xml"))
+        details = {r.findall(".//{*}t")[0].text: r.findall(".//{*}t")[1].text
+                   for r in coverage.findall(".//{*}row")}
+        assert details["Tanggal mulai (UTC)"] == "2024-02-29"
+        assert details["Tanggal akhir (UTC, inklusif)"] == "2024-03-01"
+        assert details["Resolusi UTC"] == "1 hari"
+        chart = ElementTree.fromstring(workbook.read("xl/charts/chart1.xml"))
+        assert len(chart.findall(".//{*}ser")) == 2
+        assert chart.find(".//{*}dispBlanksAs").get("val") == "gap"
+        formulas = [n.text for n in chart.findall(".//{*}f")]
+        assert any("$B$3" in ref for ref in formulas) and any("$C$3" in ref for ref in formulas)
+    with fetch("rrd_matrix", ["CPU"], host="calendar-chart-mixed", site="statistics",
+               from_=yesterday, through=yesterday) as workbook:
+        rows = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml")).findall(".//{*}row")
+        assert len(rows) == 2
+        assert [float(v.text) for v in rows[1].findall(".//{*}v")] == [25]
+    with fetch("rrd_matrix", ["Loss A"], host="calendar-chart", site="statistics",
+               from_="2024-02-01", through="2024-03-02") as workbook:
+        rows = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml")).findall(".//{*}row")
+        assert len(rows) == 32
+    for args in [
+        dict(from_=today, through=today), dict(from_=yesterday, through=tomorrow),
+        dict(from_=yesterday), dict(from_="2024-02-30", through="2024-03-01"),
+        dict(from_="2024-01-01", through="2024-02-01"),
+        dict(from_="2024-02-29", through="2024-03-01", range_="24h"),
+    ]:
+        fetch("rrd_matrix", ["Loss A"], host="calendar-chart", site="statistics", code=400, **args)
+    fetch("rrd_matrix", ["Loss A","Delay"], host="calendar-chart", site="statistics",
+          from_="2024-02-29", through="2024-03-01", code=400)
+    fetch("rrd_matrix", ["Missing"], host="calendar-chart", site="statistics",
+          from_="2024-02-29", through="2024-03-01", code=404)
+    fetch("full", host="calendar-chart", site="statistics",
+          from_="2024-02-29", through="2024-03-01", code=400)
+    print("PASS UTC calendar matrix, completed days, weighted archive, exact gaps and chart refs")
+
 
 def host_history_check(port, admin, sql):
     sql("""INSERT INTO monitored_hosts(site,host,last_seen) VALUES

@@ -269,3 +269,7 @@ Perluasan `scripts/test-db-failover.sh` melakukan satu ingest deterministik (CPU
 [CI d61668c](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52119045079/job/161159393315) lulus uji pemulihan PostgreSQL tidak bersih (9 sampel utuh, 12 setelah laporan baru), restore 32 tabel dan smoke dengan binary cocok. Gerbang endurance kontinu masih belum lulus.
 
 Statistik metrik XLSX satu host menerima rentang tanggal UTC inklusif maksimum 31 tanggal, dengan batas waktu eksklusif pada tengah malam berikutnya dan data masa depan dikecualikan. Bucket arsip penuh termasuk untuk rentang satu hari; Last tetap sampel mentah. API menolak konflik preset, tanggal kurang/invalid dan cakupan selain statistik/kejadian. Form menonaktifkan preset saat tanggal diisi. Uji sintaks lokal lulus, pengujian API dan UI menunggu CI. Tidak ada klaim kesetaraan AddOn/Ultimate atau kesiapan produksi.
+
+## Rentang tanggal matriks v18 · 27 Desember 2026
+
+[CI b95c1a7](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52127538412) lulus lima workflow. Perluasan matriks menerima 1–31 tanggal UTC selesai, resolusi harian, rata-rata berbobot dan celah kosong; tanggal berjalan/masa depan ditolak. Cakupan grafik mencatat tanggal dan resolusi. Preset serta workbook gabungan tetap. Fixture API/DOM ditambahkan; sintaks lokal lulus, integrasi menunggu CI. Endurance v9, VM Ubuntu/OMV dan paritas masih terbuka.

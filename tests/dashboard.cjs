@@ -756,10 +756,13 @@ async function test() {
   assert.equal(filename,"hwmonitoring-rrd_matrix.xlsx");
   assert.equal($("metricRangeBox").hidden,false);
   const matrixFetch = w.fetch;
-  let matrixPreset;
+  let matrixPreset, matrixParams;
   w.fetch = (input, ...args) => {
     const endpoint = new URL(input,url);
-    if (endpoint.pathname === "/api/reports/xlsx") matrixPreset = endpoint.searchParams.get("range");
+    if (endpoint.pathname === "/api/reports/xlsx") {
+      matrixParams = endpoint.searchParams;
+      matrixPreset = matrixParams.get("range");
+    }
     return matrixFetch(input,...args);
   };
   try {
@@ -767,12 +770,31 @@ async function test() {
     await $("scopeBook").onsubmit({preventDefault(){}});
     assert.equal(matrixPreset,"5m");
     assert.equal($("hostError").textContent,"");
+    assert.equal($("bookDates").hidden,false);
+    $("bookFrom").value = day(-1);
+    $("bookThrough").value = day(0);
+    $("bookFrom").oninput();
+    assert.equal($("metricRange").disabled,true);
+    filename = "";
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.match($("hostError").textContent,/hari UTC yang sudah selesai/);
+    assert.equal(filename,"");
+    $("bookThrough").value = day(-1);
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(filename,"hwmonitoring-rrd_matrix.xlsx");
+    assert.equal(matrixParams.get("from"),day(-1));
+    assert.equal(matrixParams.get("through"),day(-1));
+    assert.equal(matrixParams.has("range"),false);
+    assert.equal($("metricRange").disabled,true);
   } finally {
     w.fetch = matrixFetch;
     $("metricRange").value = "24h";
   }
   $("bookScope").value = "full";
   await $("bookScope").onchange();
+  assert.equal($("bookDates").hidden,true);
+  assert.equal($("bookFrom").value,"");
+  assert.equal($("bookThrough").value,"");
   assert.equal($("bookHost").required,true);
   assert.match($("matrixLegend").textContent,/opsional/);
   assert.equal($("matrixChoices").querySelectorAll("input:checked").length,0);

@@ -3415,7 +3415,7 @@
         };
         scope.onchange = () => {
           $("hostError").textContent = "";
-          dates.hidden = !["alerts", "rrd"].includes(scope.value);
+          dates.hidden = !["alerts", "rrd", "rrd_matrix"].includes(scope.value);
           if (dateScope !== scope.value) {
             from.value = through.value = "";
             dateScope = scope.value;
@@ -3437,7 +3437,7 @@
             scope.value === "full" ?
             "Ringkasan, status, SLA host dan layanan, serta kejadian. Maksimal 500 layanan dan 10.000 kejadian. Biarkan pilihan grafik kosong untuk lima lembar." :
             scope.value === "rrd_matrix" ?
-            "Resolusi mengikuti rentang. Preset di atas 24 jam berhenti pada bucket UTC terakhir yang lengkap. Sel kosong menandakan tidak ada sampel." :
+            "Pilih preset atau maksimal 31 tanggal UTC yang sudah selesai (resolusi harian). Preset di atas 24 jam berhenti pada bucket UTC terakhir yang lengkap. Sel kosong menandakan tidak ada sampel." :
             scope.value === "rrd" ? "Min, Avg, Peak dan Last. Pilih preset atau isi kedua tanggal UTC (maksimal 31 hari). Rentang tanggal dan preset di atas 24 jam menyertakan bucket arsip utuh. Last hanya memakai sampel mentah. Maksimal 500 layanan numerik pada satu host." :
             scope.value === "host_sla" ? "Rentang 5 menit–24 jam. Maksimal 500 host. Hanya observasi host eksplisit, berlaku hingga 180 detik. DOWN dan UNREACHABLE mengurangi ketersediaan. Tanpa cakupan, persentase kosong." :
             scope.value === "service_sla" ? "Rentang 5 menit–24 jam. Maksimal 500 layanan aktif. Ketersediaan kosong bila cakupan nol." :
@@ -3474,7 +3474,7 @@
             query.set("hosts",names.join(","));
             if (metric) query.set("metric",metric);
           } else if (target.value.trim()) query.set("host",target.value.trim());
-          if (["alerts", "rrd"].includes(kind) && (from.value || through.value)) {
+          if (["alerts", "rrd", "rrd_matrix"].includes(kind) && (from.value || through.value)) {
             if (!from.value || !through.value || from.value > through.value) {
               $("hostError").textContent = "Isi kedua tanggal UTC dengan urutan yang benar.";
               if (!from.value) from.focus(); else through.focus();
@@ -3482,6 +3482,11 @@
             }
             if (through.valueAsNumber - from.valueAsNumber >= 31 * 86400000) {
               $("hostError").textContent = "Rentang tanggal UTC maksimal 31 hari.";
+              through.focus();
+              return;
+            }
+            if (kind === "rrd_matrix" && through.value >= new Date().toISOString().slice(0,10)) {
+              $("hostError").textContent = "Grafik tanggal hanya untuk hari UTC yang sudah selesai.";
               through.focus();
               return;
             }
@@ -3499,7 +3504,7 @@
           }
           const controls = [button,picker,target,scope,box,groupBox,dates,patternBox];
           const combinedChart = (kind === "full" || grouped) && (query.has("metric") || query.has("services"));
-          if (combinedChart || kind === "rrd_matrix" || kind === "host_sla" || kind === "service_sla" || (["rrd", "alerts"].includes(kind) && !query.has("from"))) {
+          if (combinedChart || kind === "host_sla" || kind === "service_sla" || (["rrd", "rrd_matrix", "alerts"].includes(kind) && !query.has("from"))) {
             query.set("range",metricRange.value);
             controls.push(metricRange);
           }
@@ -3521,6 +3526,7 @@
               kind === "full_regex" && err.message === "API error 413" ? "Batas laporan terlampaui. Persempit pola host." :
               kind === "group" && err.message === "API error 400" ? "Periksa pilihan host dan satuan layanan bersama." :
               kind === "group" && err.message === "API error 404" ? "Host atau layanan numerik aktif tidak ditemukan di semua host pilihan." :
+              kind === "rrd_matrix" && query.has("from") && err.message === "API error 400" ? "Periksa tanggal UTC yang sudah selesai dan pilihan layanan." :
               err.message === "API error 413" ? "Batas laporan terlampaui. Pilih satu host atau cakupan lain." :
               err.message === "API error 404" ? "Tidak ada data untuk pilihan ini." : err.message;
           } finally {

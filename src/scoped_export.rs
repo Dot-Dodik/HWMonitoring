@@ -218,6 +218,17 @@ impl MatrixWindow {
         Ok(Self { seconds, step })
     }
 
+    fn for_dates(dates: &(String, String)) -> Result<Self> {
+        let span = (iso_date(&dates.1)? - iso_date(&dates.0)?).whole_days();
+        if !(0..31).contains(&span) {
+            return Err(Code::BAD_REQUEST);
+        }
+        Ok(Self {
+            seconds: (span as i32 + 1) * 86_400,
+            step: 86_400,
+        })
+    }
+
     fn bucket_count(self) -> usize {
         (self.seconds / self.step) as usize
     }
@@ -237,8 +248,10 @@ impl MatrixWindow {
 const MATRIX: &str = "WITH settings AS (
     SELECT make_interval(secs=>$4::int) AS span,make_interval(secs=>$5::int) AS step
 ), bounds AS (
-    SELECT span,step,CASE WHEN $4::int>86400
-        THEN date_bin(step,now(),timestamptz 'epoch') ELSE now() END AS ends
+    SELECT span,step,CASE WHEN $6::text IS NOT NULL
+        THEN ($6::text::date::timestamp AT TIME ZONE 'UTC')+span
+        WHEN $4::int>86400 THEN date_bin(step,now(),timestamptz 'epoch')
+        ELSE now() END AS ends
     FROM settings
 ), targets AS (
     SELECT c.id,c.unit,r.pos FROM unnest($2::text[],$3::text[]) WITH ORDINALITY r(target,name,pos)
@@ -252,8 +265,11 @@ const MATRIX: &str = "WITH settings AS (
     UNION ALL
     SELECT t.pos,r.bucket,r.total,r.observations
     FROM targets t JOIN sample_rollups r ON r.check_id=t.id AND r.unit=t.unit CROSS JOIN bounds b
-    WHERE $4::int>86400 AND r.resolution<=$5::int AND r.bucket>=b.ends-b.span
+    WHERE ($4::int>86400 OR $6::text IS NOT NULL)
+      AND r.resolution<=$5::int AND r.bucket>=b.ends-b.span
       AND r.bucket<=b.ends-make_interval(secs=>r.resolution)
+      AND ($6::text IS NULL OR
+           r.bucket+make_interval(secs=>r.resolution)<=date_bin(b.step,r.bucket,b.ends)+b.step)
 ), points AS (
     SELECT o.pos,date_bin(b.step,o.ts,b.ends) AS stamp,(sum(o.total)/sum(o.n))::float8 AS mean
     FROM observations o CROSS JOIN bounds b GROUP BY 1,2
@@ -270,6 +286,7 @@ fn matrix(
     host: String,
     mut sheets: Vec<Worksheet>,
     window: MatrixWindow,
+    dates: Option<(String, String)>,
 ) -> Vec<u8> {
     let unit: String = data[0].get(1);
     let mut header = vec![StyledText("Mulai (UTC)".into(), 1)];
@@ -314,6 +331,26 @@ fn matrix(
         rows: vec![vec![Text(site), Text(host), Text(unit)]],
     };
     sheets.push(sheet);
+    if let Some((from, through)) = dates {
+        sheets.push(Worksheet {
+            name: "Cakupan grafik".into(),
+            rows: vec![
+                vec![Text("Tanggal mulai (UTC)".into()), Text(from)],
+                vec![
+                    Text("Tanggal akhir (UTC, inklusif)".into()),
+                    Text(through),
+                ],
+                vec![
+                    Text("Resolusi UTC".into()),
+                    Text(window.bucket_label().into()),
+                ],
+                vec![
+                    Text("Sampel arsip".into()),
+                    Text("Hanya bucket yang utuh di dalam satu hari.".into()),
+                ],
+            ],
+        });
+    }
     xlsx::build_xlsx_bytes(&sheets, Some((&meta, &[chart])))
 }
 
@@ -530,7 +567,14 @@ async fn snapshot(
         let query = tx
             .query(
                 MATRIX,
-                &[&site, &targets, &names, &window.seconds, &window.step],
+                &[
+                    &site,
+                    &targets,
+                    &names,
+                    &window.seconds,
+                    &window.step,
+                    &dates,
+                ],
             )
             .await;
         let data = query.map_err(db_err)?;
@@ -608,7 +652,7 @@ fn combined(
     if names.is_empty() {
         xlsx::build_xlsx_bytes(&sheets, None)
     } else {
-        matrix(data.points, names, site, host, sheets, data.window)
+        matrix(data.points, names, site, host, sheets, data.window, None)
     }
 }
 
@@ -873,7 +917,9 @@ pub async fn download(
     }
     let dates = match (from, through) {
         (None, None) => None,
-        (Some(from), Some(through)) if matches!(scope, Scope::Alerts | Scope::Rrd) => {
+        (Some(from), Some(through))
+            if matches!(scope, Scope::Alerts | Scope::Rrd | Scope::RrdMatrix) =>
+        {
             let span = (iso_date(&through)? - iso_date(&from)?).whole_days();
             if !(0..31).contains(&span) {
                 return Err(Code::BAD_REQUEST);
@@ -1008,7 +1054,11 @@ pub async fn download(
             let host = host.ok_or(Code::BAD_REQUEST)?;
             let names = selected_names(services.as_deref().unwrap_or_default(), 1)?;
             let targets = vec![host.as_str(); names.len()];
-            let window = MatrixWindow::for_range(range.unwrap_or_default())?;
+            let window = if let Some(dates) = dates.as_ref() {
+                MatrixWindow::for_dates(dates)?
+            } else {
+                MatrixWindow::for_range(range.unwrap_or_default())?
+            };
             let mut db = report_connection().await?;
             let tx = db
                 .build_transaction()
@@ -1019,10 +1069,30 @@ pub async fn download(
             tx.batch_execute("SET LOCAL statement_timeout = '12s'")
                 .await
                 .map_err(db_err)?;
+            if let Some((_, through)) = dates.as_ref() {
+                let row = tx
+                    .query_one(
+                        "SELECT $1::text::date < (now() AT TIME ZONE 'UTC')::date",
+                        &[through],
+                    )
+                    .await
+                    .map_err(db_err)?;
+                if !row.get::<_, bool>(0) {
+                    return Err(Code::BAD_REQUEST);
+                }
+            }
+            let from = dates.as_ref().map(|(from, _)| from.as_str());
             let data = tx
                 .query(
                     MATRIX,
-                    &[&site, &targets, &names, &window.seconds, &window.step],
+                    &[
+                        &site,
+                        &targets,
+                        &names,
+                        &window.seconds,
+                        &window.step,
+                        &from,
+                    ],
                 )
                 .await
                 .map_err(db_err)?;
@@ -1030,7 +1100,7 @@ pub async fn download(
             validate_points(&data, names.len(), window)?;
             let bytes = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                matrix(data, names, site, host, Vec::new(), window)
+                matrix(data, names, site, host, Vec::new(), window, dates)
             })
             .await
             .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
