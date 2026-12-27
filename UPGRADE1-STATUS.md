@@ -277,3 +277,7 @@ Statistik metrik XLSX satu host menerima rentang tanggal UTC inklusif maksimum 3
 ## SLA kalender v18 · 28 Desember 2026
 
 [CI 6e10cea](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52135217237) lulus lima workflow. SLA host/layanan menerima 1–31 tanggal UTC selesai, memakai histori mentah, durasi terpotong di batas periode, maintenance tanpa penghitungan ganda, dan persentase kosong saat cakupan nol. Metadata tanggal dan durasi disertakan. Fixture API/DOM ditambahkan; integrasi menunggu CI. Endurance v9 dan pemulihan VM tetap terbuka.
+
+## Profil Chrome 200.000 layanan v19 · 28 Desember 2026
+
+[CI d7f50a3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52141232561) lulus lima workflow, termasuk SLA kalender. Fokus menurut instruksi pemilik adalah v19/v20. Fixture Chrome memperluas distribusi 10.000 host menjadi 200.000 layanan campuran dan memisahkan latensi API, render serta waktu interaksi termasuk debounce. Kriteria daftar/filter/render diuji; waktu interaksi dilaporkan. Eksekusi CI menunggu. Endurance v9 serta pemulihan VM Ubuntu/OMV belum lulus.

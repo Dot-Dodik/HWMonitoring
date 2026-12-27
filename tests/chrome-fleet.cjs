@@ -58,7 +58,10 @@ async function measureFleet(secret, prefix) {
   };
   const host = i => prefix + String(i).padStart(5, "0");
   const firstName = () => el("matrixRows").rows[0]?.cells[1]?.textContent.trim();
-  const timings = { page: [], filter: [] };
+  const timings = {
+    page: { api: [], render: [], end_to_end: [] },
+    filter: { api: [], render: [], end_to_end: [] },
+  };
 
   await wait(() => el("signin")?.onsubmit && el("hostQ")?.oninput, "page was not ready");
   el("key").value = secret;
@@ -89,18 +92,37 @@ async function measureFleet(secret, prefix) {
       rows.length === count && firstName() === host(first), "unexpected fleet rows");
     await frame();
     await frame();
-    if (rows[0].getBoundingClientRect().height <= 0 ||
-        rows[0].cells[7].textContent.trim() !== "3") throw Error("fleet row did not render");
+    const rendered = performance.now();
     const resource = findResponse(q, page, started);
     if (!resource || resource.responseEnd <= 0) throw Error("fleet response timing missing");
-    timings[kind].push(performance.now() - resource.responseEnd);
+    // Check every row, not only the first. Rendering time is captured before assertions.
+    for (const [index, row] of Array.from(rows).entries()) {
+      const n = first + index;
+      const active = n < 5000 ? 10 : 30;
+      const texts = Array.from(row.cells, cell => cell.textContent.trim());
+      if (row.getBoundingClientRect().height <= 0 || texts[1] !== host(n) ||
+          texts[2] !== "chrome-fleet" || texts.slice(3).join(",") !==
+            [active * 2 / 5, active / 5, active / 5, active / 5, active].join(",")) {
+        throw Error("fleet row did not render");
+      }
+    }
+    timings[kind].api.push(resource.responseEnd - resource.startTime);
+    timings[kind].render.push(rendered - resource.responseEnd);
+    timings[kind].end_to_end.push(rendered - started);
   };
 
-  for (let page = 1; page <= 12; page++) {
+  for (let page = 1; page <= 6; page++) {
     await sample("page", prefix, page, page * 50, 50, () => el("hostNext").click());
   }
-  for (let round = 0; round < 6; round++) {
-    await sample("filter", host(9999), 0, 9999, 1, () => setQuery(host(9999)));
+  const dense = prefix + "05";
+  await sample("filter", dense, 0, 5000, 50, () => setQuery(dense));
+  for (let page = 1; page <= 6; page++) {
+    await sample("page", dense, page, 5000 + page * 50, 50, () => el("hostNext").click());
+  }
+  await sample("filter", prefix, 0, 0, 50, () => setQuery(prefix));
+  for (let round = 0; round < 5; round++) {
+    const exact = round % 2 === 0 ? 9999 : 4999;
+    await sample("filter", host(exact), 0, exact, 1, () => setQuery(host(exact)));
     if (!el("hostNext").disabled || !el("hostPrev").disabled) throw Error("one-result pagination");
     await sample("filter", prefix, 0, 0, 50, () => setQuery(prefix));
   }
@@ -159,18 +181,22 @@ async function main() {
       throw Error("Chrome fleet probe failed" + (reason ? ": " + reason : ""));
     }
     for (const kind of ["page", "filter"]) {
-      const values = outcome.result.value[kind];
-      assert.equal(values.length, 12);
-      assert.ok(values.every(value => Number.isFinite(value) && value >= 0));
-      const sorted = [...values].sort((a,b) => a-b);
-      const p95 = sorted[Math.ceil(sorted.length * .95) - 1];
-      console.log("Chrome fleet " + JSON.stringify({
-        hosts: 10000, services: 30000, kind, observations: values.length,
-        p95_ms: Number(p95.toFixed(1)), max_ms: Number(sorted.at(-1).toFixed(1)),
-      }));
-      assert.ok(p95 <= 1000, kind + " exceeded the 1,000 ms browser budget");
+      const budgets = { api: kind === "page" ? 1500 : 1000, render: 1000 };
+      for (const stage of ["api", "render", "end_to_end"]) {
+        const values = outcome.result.value[kind][stage];
+        assert.equal(values.length, 12);
+        assert.ok(values.every(value => Number.isFinite(value) && value >= 0));
+        const sorted = [...values].sort((a,b) => a-b);
+        const p95 = sorted[Math.ceil(sorted.length * .95) - 1];
+        console.log("Chrome fleet " + JSON.stringify({
+          hosts: 10000, services: 200000, kind, stage, observations: values.length,
+          p95_ms: Number(p95.toFixed(1)), max_ms: Number(sorted.at(-1).toFixed(1)),
+          budget_ms: budgets[stage] ?? null,
+        }));
+        if (budgets[stage]) assert.ok(p95 <= budgets[stage], kind + " " + stage + " exceeded budget");
+      }
     }
-    console.log("PASS Chromium fleet render, pagination, exact filter and response-to-frame budget");
+    console.log("PASS Chromium 200k service fleet, row counts, mixed states, API and render budgets");
   } finally {
     if (chrome.pid && chrome.exitCode === null && chrome.signalCode === null) {
       const exited = new Promise(resolve => chrome.once("exit", resolve));

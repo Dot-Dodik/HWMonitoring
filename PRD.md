@@ -2,7 +2,7 @@
 
 **Dokumen kebutuhan produk · Revisi 1.1 (baseline 16 Desember 2026) · Status kandidat 27 Desember 2026**
 
-Kandidat aktif: [PR #36](https://github.com/Dot-Dodik/HWMonitoring/pull/36), hanya `agent-mtls-v031`, paket 0.3.0; migrasi kandidat 47, berbeda dari baseline di bawah. [UPGRADE2.md](UPGRADE2.md) memuat matriks v11–v20 terbaru dan bukti per SHA. Atas instruksi baru pemilik pada 27 Desember, v9 dan endurance 24 jam kembali menjadi prioritas. Gerbang kapasitas belum lulus; perlu satu runner lab terisolasi yang dapat bertahan lebih dari 24 jam. Penerimaan VM Ubuntu/OMV dan keputusan rilis tetap terpisah; tidak boleh ada akses ke produksi dalam pengembangan.
+Kandidat aktif: [PR #36](https://github.com/Dot-Dodik/HWMonitoring/pull/36), hanya `agent-mtls-v031`, paket 0.3.0; migrasi kandidat 47, berbeda dari baseline di bawah. [UPGRADE2.md](UPGRADE2.md) memuat matriks v11–v20 terbaru dan bukti per SHA. Atas instruksi terbaru pemilik, fokus pengembangan v19–v20; endurance v9 kembali menjadi gerbang terbuka sampai runner lab khusus tersedia. Gerbang kapasitas belum lulus; perlu satu runner lab terisolasi yang dapat bertahan lebih dari 24 jam. Penerimaan VM Ubuntu/OMV dan keputusan rilis tetap terpisah; tidak boleh ada akses ke produksi dalam pengembangan.
 
 | Identitas | Nilai |
 |---|---|
