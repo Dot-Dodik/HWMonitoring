@@ -36,31 +36,77 @@ SQL
 check_samples() {
     count=$("$1" exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon \
         -c "SELECT count(*) FROM samples s JOIN checks c ON c.id=s.check_id WHERE c.site='lab' AND c.host='demo-omv'")
-    test "$count" = 3
+    test "$count" = 3 || return 1
+    "$1" exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon <<'SQL'
+SET timezone = 'UTC';
+SELECT encode(sha256(convert_to(string_agg(to_jsonb(s)::text, chr(10)
+       ORDER BY to_jsonb(s)::text COLLATE "C"),'UTF8')),'hex')
+FROM samples s JOIN checks c ON c.id=s.check_id
+WHERE c.site='lab' AND c.host='demo-omv';
+SQL
 }
+
+# Verify the actual running image, not just the image tag in Compose.
+running_image() {
+    cid=$("$1" ps -q server)
+    test -n "$cid" || return 1
+    docker inspect "$cid" --format '{{.Image}}'
+}
+
+# Read exact values without sending another ingest report.
+check_dashboard() {
+    "$1" exec -T server sh -eu <<'SH' | python3 -c '
+import json,sys
+data=json.load(sys.stdin)
+assert data["matches"] == 3 and len(data["rows"]) == 3
+assert all(r["site"] == "lab" and r["host"] == "demo-omv" for r in data["rows"])
+assert {r["service"]:r["value"] for r in data["rows"]} == {"CPU":96,"Memory":81,"Filesystem /":21}
+'
+curl -fsS -H "Authorization: Bearer $ADMIN_TOKEN" \
+    'http://127.0.0.1:8080/api/dashboard?site=lab&q=demo-omv'
+SH
+}
+monotonic_ns() { python3 -c 'import time; print(time.monotonic_ns())'; }
 
 cp .git/omv-lab-root.crt "$tmp/root.crt"
 cp .env "$tmp/lab.env"
 chmod 600 "$tmp/lab.env"
 cp compose.omv-lab.yaml "$tmp/compose.omv-lab.yaml"
-source_image=$(source_lab images -q server)
+source_image=$(running_image source_lab)
 test -n "$source_image"
+check_dashboard source_lab
 source_lab stop gateway server
-check_samples source_lab
+sample_digest=$(check_samples source_lab)
+test "${#sample_digest}" -eq 64
 snapshot source_lab > "$tmp/original"
 test -s "$tmp/original"
 source_lab exec -T db pg_dump -Fc -U rustmon rustmon > "$tmp/backup"
 source_lab run --rm --no-deps -T --entrypoint tar gateway -C /data -cf - . > "$tmp/tlsdata.tar"
 source_lab run --rm --no-deps -T --entrypoint tar gateway -C /config -cf - . > "$tmp/tlsconfig.tar"
 (cd "$tmp" && sha256sum backup lab.env compose.omv-lab.yaml root.crt tlsdata.tar tlsconfig.tar > checksum)
+# Prove the checksum gate rejects damage without changing the original backup.
+mkdir "$tmp/corrupt"
+cp "$tmp/backup" "$tmp/corrupt/backup"
+sed -n '/  backup$/p' "$tmp/checksum" > "$tmp/corrupt/checksum"
+test -s "$tmp/corrupt/checksum"
+(cd "$tmp/corrupt" && sha256sum --status -c checksum)
+printf 'fixture corruption\n' >> "$tmp/corrupt/backup"
+if (cd "$tmp/corrupt" && sha256sum --status -c checksum); then
+    echo 'FAIL modified backup passed checksum gate' >&2
+    exit 1
+fi
+echo 'PASS corrupted backup rejected by checksum before restore'
 source_lab down
 source_lab up -d --no-build --wait --wait-timeout 180
-check_samples source_lab
+test "$(running_image source_lab)" = "$source_image"
+test "$(check_samples source_lab)" = "$sample_digest"
+check_dashboard source_lab
+test "$(check_samples source_lab)" = "$sample_digest"
 source_lab exec -T gateway cat /data/caddy/pki/authorities/local/root.crt > "$tmp/restarted.crt"
 cmp "$tmp/root.crt" "$tmp/restarted.crt"
 source_lab down
 
-restore_started=$(date +%s)
+restore_started=$(monotonic_ns)
 (cd "$tmp" && sha256sum -c checksum)
 # Only the archived configuration supplies Compose interpolation for the copy.
 unset LAB_IP LAB_REV DB_PASSWORD ADMIN_TOKEN AGENT_TOKEN TOTP_STORAGE_KEY
@@ -69,19 +115,31 @@ recovered up -d --wait --wait-timeout 180 db
 recovered exec -T db pg_restore --single-transaction --exit-on-error -U rustmon -d rustmon < "$tmp/backup"
 snapshot recovered > "$tmp/restored"
 cmp "$tmp/original" "$tmp/restored"
+test "$(check_samples recovered)" = "$sample_digest"
+db_verified=$(monotonic_ns)
 recovered run --rm --no-deps -T --entrypoint tar gateway -C /data -xf - < "$tmp/tlsdata.tar"
 recovered run --rm --no-deps -T --entrypoint tar gateway -C /config -xf - < "$tmp/tlsconfig.tar"
 recovered up -d --no-build --wait --wait-timeout 180 server gateway
-restored_image=$(recovered images -q server)
+restored_image=$(running_image recovered)
 test "$source_image" = "$restored_image"
 recovered exec -T gateway cat /data/caddy/pki/authorities/local/root.crt > "$tmp/recovered.crt"
 cmp "$tmp/root.crt" "$tmp/recovered.crt"
 curl -fsS --retry 15 --retry-all-errors --retry-delay 1 --max-time 10 \
     --noproxy '*' --cacert "$tmp/root.crt" https://127.0.0.1:18444/healthz >/dev/null
-check_samples recovered
-recovered exec -T server sh -eu <<'SH'
-curl -fsS -H "Authorization: Bearer $ADMIN_TOKEN" \
-    'http://127.0.0.1:8080/api/dashboard?q=demo-omv' | grep demo-omv >/dev/null
-SH
-echo "restore_compose_seconds=$(($(date +%s) - restore_started))"
+tls_verified=$(monotonic_ns)
+test "$(check_samples recovered)" = "$sample_digest"
+check_dashboard recovered
+test "$(check_samples recovered)" = "$sample_digest"
+api_verified=$(monotonic_ns)
+python3 - "$restore_started" "$db_verified" "$tls_verified" "$api_verified" <<'PYTIMING'
+import json,sys
+start,db,tls,api=map(int,sys.argv[1:])
+assert start <= db <= tls <= api
+print("restore_compose_seconds=" + str(round((api-start)/1e9,3)))
+print(json.dumps(dict(profile="compose-fresh-volume-restore", db_verified_seconds=round((db-start)/1e9,3),
+    tls_verified_seconds=round((tls-start)/1e9,3), http_read_verified_seconds=round((api-start)/1e9,3),
+    pre_restore_samples=3, recovered_samples=3, sample_digest_matches=True, actual_image_matches=True,
+    damaged_backup_rejected=True, no_resend=True, full_vm_restore=False)))
+PYTIMING
 echo "PASS lab restart, CA persistence, checked configuration and TLS volumes, fresh database volume, same candidate image and dashboard before re-ingest"
+echo "PASS exact fixture sample digest, running image, checksum rejection and dashboard values without resend"
