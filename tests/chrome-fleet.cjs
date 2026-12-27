@@ -178,7 +178,11 @@ function startLoad(token) {
   }
   const workers = Array.from({ length: 8 }, (_, worker) => (async () => {
     // Per-worker host partitions prevent overlapping writes to the same host.
-    for (let i = 0; running && i < 2000 && performance.now() < cutoff; i++) {
+    // Keep the bounded producer alive through fast filter sequences and stagger
+    // the initial sends so the eight connections do not repeatedly align.
+    await new Promise(resolve => setTimeout(resolve, worker));
+    let i = 0;
+    for (; running && i < 4000 && performance.now() < cutoff; i++) {
       const host = "chrome-writer-" + String(worker * 125 + i % 125).padStart(4, "0");
       const cpu = 1 + i % 90;
       intervals.push(await report(host, cpu));
@@ -187,6 +191,7 @@ function startLoad(token) {
       cpuValues.push(cpu);
       observations.set(host, { reports: cpuValues.length, cpu, cpuValues });
     }
+    if (running) throw Error("writer reached its safety bound before browser finished");
   })().catch(error => {
     failure ??= error;
     running = false;
@@ -209,16 +214,24 @@ function startLoad(token) {
 function auditLoad(load, timings) {
   const { intervals, observations } = load;
   let overlapping = 0;
+  const missing = [];
+  const origin = Math.min(...intervals.map(([start]) => start));
+  const last = Math.max(...intervals.map(([,end]) => end));
   for (const kind of ["page", "filter"]) {
     const windows = timings[kind].api_windows;
     assert.equal(windows.length, 12);
-    for (const [start, end] of windows) {
+    for (const [index, [start, end]] of windows.entries()) {
       assert.ok(Number.isFinite(start) && Number.isFinite(end) && end > start);
-      assert.ok(intervals.some(([a, b]) => a < end && b > start),
-                kind + " API request had no acknowledged ingest overlap");
-      overlapping++;
+      if (intervals.some(([a, b]) => a < end && b > start)) overlapping++;
+      else missing.push({ kind, index, from_writer_start_ms: Math.round(start-origin),
+                         to_writer_end_ms: Math.round(last-end), duration_ms: end-start });
     }
   }
+  console.log("Chrome ingest overlap " + JSON.stringify({
+    reports: intervals.length, writer_window_ms: Math.round(last-origin),
+    overlapping, missing,
+  }));
+  assert.equal(overlapping, 24, "browser API request had no acknowledged ingest overlap");
   assert.equal(Number(queryLabDb("SELECT count(*) FROM monitored_hosts WHERE site='chrome-load'")),
                observations.size, "wrong stored host count");
   const rows = queryLabDb(
