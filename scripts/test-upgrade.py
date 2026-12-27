@@ -766,6 +766,26 @@ def scoped_workbooks(port, admin, sql):
     download(history + "&from=2020-03-02&through=2020-03-02", 404)
     assert len(download(history + "&from=2020-02-01&through=2020-03-02")) == 4
     print("PASS UTC incident XLSX date boundaries, validation, legacy fallback and period sheet")
+    sql(f"""INSERT INTO events(check_id,ts,state,note) VALUES
+        ({check},now()-interval '3 minutes','CRIT','preset fixture'),
+        ({check},now()-interval '10 minutes','WARN','preset fixture'),
+        ({check},now()+interval '10 minutes','UNKNOWN','preset fixture')""")
+    first = download(history + "&range=5m", dates=["5 menit"])
+    second = download(history + "&range=15m", dates=["15 menit"])
+    stamps = dict(row.split("|") for row in sql(f"""SELECT state || '|' ||
+        to_char(ts AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')
+        FROM events WHERE check_id={check} AND note='preset fixture'""").splitlines())
+    def includes(rows, state):
+        return any(r[3:5] == [state, stamps[state]] for r in rows)
+    assert includes(first, "CRIT") and not includes(first, "WARN")
+    assert includes(second, "WARN") and not includes(second, "UNKNOWN")
+    week = download(history + "&range=7d", dates=["7 hari"])
+    assert len(week) == len(download(history)) + 1
+    download(history + "&range=30d", dates=["30 hari"])
+    download(history + "&range=90d", 400)
+    download(history + f"&range=5m&from={day}&through={day}", 400)
+    download(live + "&range=5m", 400)
+    print("PASS rolling incident XLSX presets, UTC bounds, retention cap and date conflict")
     sql(f"""INSERT INTO events(check_id,state,note)
         SELECT {check},'WARN','overflow fixture' FROM generate_series(1,10001)""")
     download(history, 413)

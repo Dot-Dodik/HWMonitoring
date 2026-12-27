@@ -14,7 +14,7 @@ enum Scope {
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
-enum StatisticsRange {
+enum ReportRange {
     #[serde(rename = "5m")]
     FiveMinutes,
     #[serde(rename = "15m")]
@@ -46,7 +46,7 @@ enum StatisticsRange {
     FourYears,
 }
 
-impl StatisticsRange {
+impl ReportRange {
     fn window(self) -> (i32, &'static str) {
         match self {
             Self::FiveMinutes => (300, "5 menit"),
@@ -79,7 +79,7 @@ pub struct Selection {
     services: Option<String>,
     from: Option<String>,
     through: Option<String>,
-    range: Option<StatisticsRange>,
+    range: Option<ReportRange>,
 }
 
 // The extra row detects overflow. Never silently truncate a workbook.
@@ -102,7 +102,7 @@ const ALERTS: &str = "SELECT c.site,c.host,c.service,e.state,
       ELSE 'Other' END
     FROM checks c JOIN events e ON c.id=e.check_id
     WHERE c.site=$1 AND ($2::text IS NULL OR c.host=ANY(string_to_array($2,',')))
-      AND (CASE WHEN $3::text IS NULL THEN e.ts>now()-interval '24 hours'
+      AND (CASE WHEN $3::text IS NULL THEN e.ts>now()-make_interval(secs=>$5::int)
              ELSE e.ts>=($3::text::date::timestamp AT TIME ZONE 'UTC') END)
       AND ($4::text IS NULL OR e.ts<(($4::text::date+1)::timestamp AT TIME ZONE 'UTC'))
       AND e.ts<=now()
@@ -452,7 +452,7 @@ async fn snapshot(
     let live = tx.query(LIVE, args).await.map_err(db_err)?;
     let dates: Option<&str> = None;
     let alerts = tx
-        .query(ALERTS, &[&site, &host, &dates, &dates])
+        .query(ALERTS, &[&site, &host, &dates, &dates, &86_400_i32])
         .await
         .map_err(db_err)?;
     if live.len() > 10000 || alerts.len() > 10000 {
@@ -706,7 +706,14 @@ fn statistics_workbook(
     xlsx::build_xlsx_bytes(&sheets, None)
 }
 
-async fn dated_alerts(site: &str, host: Option<&str>, from: &str, through: &str) -> Result<Rows> {
+async fn custom_alerts(
+    site: &str,
+    host: Option<&str>,
+    dates: Option<&(String, String)>,
+    seconds: i32,
+) -> Result<Rows> {
+    let from = dates.map(|(from, _)| from.as_str());
+    let through = dates.map(|(_, through)| through.as_str());
     let mut db = report_connection().await?;
     let tx = db
         .build_transaction()
@@ -718,7 +725,7 @@ async fn dated_alerts(site: &str, host: Option<&str>, from: &str, through: &str)
         .await
         .map_err(db_err)?;
     let rows = tx
-        .query(ALERTS, &[&site, &host, &from, &through])
+        .query(ALERTS, &[&site, &host, &from, &through, &seconds])
         .await
         .map_err(db_err)?;
     tx.commit().await.map_err(db_err)?;
@@ -743,7 +750,7 @@ pub async fn download(
         through,
         range,
     } = selection;
-    if range.is_some() && !matches!(scope, Scope::Rrd) {
+    if range.is_some() && !matches!(scope, Scope::Rrd | Scope::Alerts) {
         return Err(Code::BAD_REQUEST);
     }
     let dates = match (from, through) {
@@ -757,6 +764,12 @@ pub async fn download(
         }
         _ => return Err(Code::BAD_REQUEST),
     };
+    let alert_range = range
+        .filter(|_| matches!(scope, Scope::Alerts))
+        .map(ReportRange::window);
+    if alert_range.is_some_and(|(seconds, _)| dates.is_some() || seconds > 2_592_000) {
+        return Err(Code::BAD_REQUEST);
+    }
     let group_allowed = matches!(scope, Scope::Full) && host.is_none() && services.is_none();
     if hosts.is_some() && !group_allowed {
         return Err(Code::BAD_REQUEST);
@@ -862,11 +875,12 @@ pub async fn download(
             true,
         ),
         Scope::Alerts => {
-            let rows = if let Some((from, through)) = &dates {
-                dated_alerts(&site, host.as_deref(), from, through).await?
+            let rows = if dates.is_some() || alert_range.is_some() {
+                let seconds = alert_range.map_or(86_400, |(seconds, _)| seconds);
+                custom_alerts(&site, host.as_deref(), dates.as_ref(), seconds).await?
             } else {
                 let absent: Option<&str> = None;
-                a.db.query(ALERTS, &[&site, &host, &absent, &absent])
+                a.db.query(ALERTS, &[&site, &host, &absent, &absent, &86_400_i32])
                     .await
                     .map_err(db_err)?
             };
@@ -892,6 +906,13 @@ pub async fn download(
                     vec![Text("Mulai (UTC, inklusif)".into()), Text(from)],
                     vec![Text("Sampai (UTC, inklusif)".into()), Text(through)],
                 ],
+            });
+        } else if let Some((_, label)) = alert_range {
+            sheet.name = "Kejadian".into();
+            sheets.push(sheet);
+            sheets.push(Worksheet {
+                name: "Periode".into(),
+                rows: vec![vec![Text("Rentang bergulir".into()), Text(label.into())]],
             });
         } else {
             sheets.push(sheet);

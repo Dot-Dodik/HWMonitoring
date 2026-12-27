@@ -879,8 +879,11 @@ async function test() {
 
   $("bookScope").value = "alerts";
   await $("bookScope").onchange();
-  assert.equal($("metricRangeBox").hidden,true);
-  assert.equal($("metricRange").disabled,true);
+  assert.equal($("metricRangeBox").hidden,false);
+  assert.equal($("metricRange").disabled,false);
+  assert.equal($("metricRange").value,"24h");
+  assert.equal($("metricRange").querySelector('[value="1460d"]').disabled,true);
+  $("metricRange").value = "15m";
   assert.equal($("groupBox").hidden,true);
   assert.equal($("matrixChoices").childElementCount,0);
   assert.equal($("bookHost").required,false);
@@ -890,6 +893,22 @@ async function test() {
   assert.match($("hostError").textContent,/Tidak ada data/);
   assert.equal(filename,"");
   assert.equal($("downloadScope").disabled,false);
+  const occurrenceFetch = w.fetch;
+  const occurrenceQueries = [];
+  w.fetch = (input, ...args) => {
+    const endpoint = new URL(input,url);
+    if (endpoint.pathname === "/api/reports/xlsx") occurrenceQueries.push(endpoint.searchParams);
+    return occurrenceFetch(input,...args);
+  };
+  try {
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(occurrenceQueries[0].get("range"),"15m");
+    $("bookFrom").value = "2020-02-29";
+    $("bookThrough").value = "2020-02-29";
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(occurrenceQueries[1].has("range"),false);
+    assert.equal(occurrenceQueries[1].get("from"),"2020-02-29");
+  } finally { w.fetch = occurrenceFetch; }
   w.HTMLAnchorElement.prototype.click = oldClick;
   console.log("PASS report scope selector, viewer download, anonymous denial and empty host");
   $("modal").close();

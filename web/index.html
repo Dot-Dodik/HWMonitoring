@@ -3225,7 +3225,7 @@
               <label>Mulai<input type="date" id="bookFrom"></label>
               <label>Sampai<input type="date" id="bookThrough"></label>
             </fieldset>
-            <label id="metricRangeBox" hidden>Rentang statistik
+            <label id="metricRangeBox" hidden>Rentang laporan
               <select id="metricRange">
                 <option value="5m">5 menit</option>
                 <option value="15m">15 menit</option>
@@ -3236,11 +3236,11 @@
                 <option value="24h" selected>24 jam</option>
                 <option value="7d">7 hari</option>
                 <option value="30d">30 hari</option>
-                <option value="90d">90 hari</option>
-                <option value="180d">180 hari</option>
-                <option value="365d">365 hari</option>
-                <option value="730d">730 hari</option>
-                <option value="1460d">1460 hari</option>
+                <option value="90d" data-statistics-only>90 hari</option>
+                <option value="180d" data-statistics-only>180 hari</option>
+                <option value="365d" data-statistics-only>365 hari</option>
+                <option value="730d" data-statistics-only>730 hari</option>
+                <option value="1460d" data-statistics-only>1460 hari</option>
               </select>
             </label>
             <fieldset id="matrixBox" hidden><legend id="matrixLegend">Pilih 2–8 layanan dengan satuan sama</legend>
@@ -3410,8 +3410,12 @@
         scope.onchange = () => {
           $("hostError").textContent = "";
           dates.hidden = scope.value !== "alerts";
-          metricRangeBox.hidden = scope.value !== "rrd";
+          metricRangeBox.hidden = scope.value !== "rrd" && scope.value !== "alerts";
           metricRange.disabled = metricRangeBox.hidden;
+          for (const option of metricRange.querySelectorAll("[data-statistics-only]")) {
+            option.hidden = option.disabled = scope.value === "alerts";
+          }
+          if (metricRange.selectedOptions[0]?.disabled) metricRange.value = "24h";
           $("bookHint").textContent = scope.value === "group" ?
             "Pilih 2–50 host dari satu site, termasuk lintas halaman. Untuk grafik pilih 2–8 host dengan layanan numerik aktif bernama dan bersatuan sama. Maksimal 500 layanan dan 10.000 kejadian." :
             scope.value === "full_regex" ?
@@ -3424,7 +3428,7 @@
             scope.value === "host_sla" ? "Maksimal 500 host. Hanya observasi host eksplisit, berlaku hingga 180 detik. DOWN dan UNREACHABLE mengurangi ketersediaan. Tanpa cakupan, persentase kosong." :
             scope.value === "service_sla" ? "Maksimal 500 layanan aktif. Ketersediaan kosong bila cakupan nol." :
             scope.value === "alerts" ?
-            "Kosongkan rentang untuk 24 jam terakhir atau isi kedua tanggal untuk maksimal 31 hari UTC. Discovery dan ACK termasuk. Catatan bebas tidak disertakan." :
+            "Pilih preset hingga 30 hari atau isi kedua tanggal UTC untuk maksimal 31 hari. Tanggal UTC menggantikan preset. Discovery dan ACK termasuk. Catatan bebas tidak disertakan." :
             "Layanan aktif pada host enabled. Status terakhir dipisahkan dari penanda STALE dan VANISHED.";
           return listMetrics();
         };
@@ -3474,7 +3478,7 @@
             query.set("services",picked.map(i=>i.value).join("||"));
           }
           const controls = [button,picker,target,scope,box,groupBox,dates,patternBox];
-          if (kind === "rrd") {
+          if (kind === "rrd" || (kind === "alerts" && !query.has("from"))) {
             query.set("range",metricRange.value);
             controls.push(metricRange);
           }

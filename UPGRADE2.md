@@ -674,4 +674,10 @@ Uji penerimaan memeriksa ketujuh preset, perubahan jumlah dan nilai agregat pada
 
 Statistik XLSX menambahkan `7d`, `30d`, `90d`, `180d`, `365d`, `730d`, dan `1460d`. Keempat belas durasi cocok dengan nilai detik pada [portal AddOn yang dibaca](https://github.com/Dot-Dodik/AddOn-cmk-Rust/blob/80693af45dff45dcd2374df6d56f0301ddc1bc19/crates/cmk-exporter/src/portal.html). Default HWMonitoring tetap 24 jam. Rentang yang lebih panjang menggabungkan sampel mentah dan bucket arsip PostgreSQL yang seluruhnya masuk jendela. Rerata dihitung dari total dibagi jumlah observasi. Workbook mencatat jumlah observasi arsip dan batas UTC. Last mentah tetap kosong apabila hanya tersedia arsip, karena bucket tidak menyimpan nilai observasi terakhir.
 
-Uji memeriksa seluruh durasi, rerata berbobot, pemisahan satuan, arsip tanpa data mentah, pengabaian bucket parsial, dan pemilihan durasi panjang pada form. Cakupan ini untuk statistik satu host. Penyamaan isi dengan arsip RRD, preset pada cakupan lain, grafik dan evaluasi Excel operator tetap terbuka.
+Uji memeriksa seluruh durasi, rerata berbobot, pemisahan satuan, arsip tanpa data mentah, pengabaian bucket parsial, dan pemilihan durasi panjang pada form. [CI e3b4153](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52029608808/job/160872628254) lulus uji statistik pendek dan panjang. Cakupan ini untuk statistik satu host. Penyamaan isi dengan arsip RRD, preset pada cakupan lain, grafik dan evaluasi Excel operator tetap terbuka.
+
+### v18 · Preset riwayat kejadian · 27 Desember 2026
+
+Laporan → Excel → Riwayat kejadian menerima sembilan rentang bergulir dari 5 menit sampai 30 hari, sesuai masa simpan kejadian. API `scope=alerts&range=...` memakai rentang sampai saat kueri berjalan. Workbook menambahkan lembar Periode untuk preset yang dipilih. Pilihan dua tanggal UTC tetap bisa dipakai secara terpisah. API menolak gabungan preset dan tanggal, serta preset yang melebihi 30 hari. Pemanggil lama tanpa parameter menerima format 24 jam sebelumnya.
+
+Uji memeriksa batas waktu, kejadian masa depan, batas retensi preset, parameter yang saling bertentangan, dan pilihan form. Cakupan ini tidak mengubah retensi kejadian atau laporan SLA.
