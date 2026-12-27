@@ -166,3 +166,35 @@ jobs:
           path: target/packages/hwmonitoring-agent-*
           if-no-files-found: error
           retention-days: 14
+
+  isolated-audit-scale:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select expensive audit regression only for relevant tip changes
+        id: scope
+        run: |
+          if ! git rev-parse --verify HEAD^ >/dev/null 2>&1; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif git diff --quiet HEAD^ HEAD -- scripts/test-endurance-scale.py scripts/endurance.py scripts/verify-endurance.py scripts/benchmark.py src/schema.sql src/bin/server.rs Cargo.toml Cargo.lock .github/workflows/ci.yml; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build exact release server for the SQL fixture
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          rustup toolchain install 1.88.0 --profile minimal
+          cargo +1.88.0 build --locked --release --bin server
+      - name: Measure 21.6 million direct-SQL observations in disposable PostgreSQL
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          python3 scripts/test-endurance-scale.py
