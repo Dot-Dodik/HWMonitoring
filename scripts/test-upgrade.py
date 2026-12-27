@@ -1082,7 +1082,7 @@ def comparison_workbooks(port, admin, sql):
             sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
             cpu = sheet.findall(".//{*}row")[1]
             assert [float(v.text) for v in cpu.findall(".//{*}v")] == expected
-    fetch("rrd", host="node", site="statistics", range_="7d", code=400)
+    fetch("rrd", host="node", site="statistics", range_="8d", code=400)
     fetch("rrd", host="node", site="statistics", range_="", code=400)
     fetch("live_services", host="node", site="statistics", range_="5m", code=400)
     print("PASS seven metric statistics presets, window cutoff, sheet titles and validation")
@@ -1092,6 +1092,51 @@ def comparison_workbooks(port, admin, sql):
     fetch("rrd", host="large", site="statistics", code=413)
     fetch("rrd", ["CPU"], host="node", site="statistics", code=400)
     print("PASS 24-hour metric statistics, latest value, units, empty, overflow and site isolation")
+
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host) VALUES ('statistics','archive');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        VALUES ('statistics','archive','CPU',10,'OK','%'),
+               ('statistics','archive','Archive only',10,'OK','%'),
+               ('statistics','archive','Window edge',10,'OK','%');
+        INSERT INTO samples(check_id,ts,value,unit)
+        SELECT id,now()-interval '1 minute',10,'%' FROM checks
+        WHERE site='statistics' AND host='archive' AND service='CPU';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT c.id,'%', 'OK', resolution, now()-age*interval '1 day',2,2*v,v-3,v+3
+        FROM checks c CROSS JOIN (VALUES
+          (2,300,20),(8,300,30),(45,3600,40),(100,3600,50),
+          (200,3600,60),(450,86400,70),(800,86400,80)) AS r(age,resolution,v)
+        WHERE c.site='statistics' AND c.host='archive' AND c.service='CPU';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT id,'%', 'OK',300,now()-interval '2 days',2,100,40,60 FROM checks
+        WHERE site='statistics' AND host='archive' AND service='Archive only';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT id,'%', 'OK',86400,now()-interval '7 days 1 hour',2,100,40,60 FROM checks
+        WHERE site='statistics' AND host='archive' AND service='Window edge';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT id,'ms', 'OK',300,now()-interval '2 days',30,3000,90,110 FROM checks
+        WHERE site='statistics' AND host='archive' AND service='CPU';
+        COMMIT;""")
+    for cohorts, preset in enumerate(["7d", "30d", "90d", "180d", "365d", "730d", "1460d"], 1):
+        with fetch("rrd", host="archive", site="statistics", range_=preset) as workbook:
+            sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+            header, archived, cpu, edge = sheet.findall(".//{*}row")
+            coverage = ElementTree.fromstring(workbook.read("xl/worksheets/sheet2.xml"))
+            labels = [r.findtext(".//{*}t") for r in coverage.findall(".//{*}row")]
+            assert labels == ["Mulai (UTC)", "Akhir (UTC)", "Sampel arsip", "Last mentah"]
+            assert [v.text for v in header.findall(".//{*}t")][-3:] == [
+                "Last mentah", "Last mentah (UTC)", "Sampel arsip"]
+            count = 1 + 2 * cohorts
+            values = [float(v.text) for v in cpu.findall(".//{*}v")]
+            expected_mean = (10 + sum(20 * n for n in range(2, cohorts + 2))) / count
+            assert values[:2] == [count, 10] and abs(values[2] - expected_mean) < 1e-8
+            assert values[3:] == [13 + 10 * cohorts, 10, 2 * cohorts]
+            assert [float(v.text) for v in archived.findall(".//{*}v")] == [2, 40, 50, 60, 2]
+            assert len(archived.findall(".//{*}t")) == 4
+            edge_values = [float(v.text) for v in edge.findall(".//{*}v")]
+            assert edge_values == ([0, 0] if cohorts == 1 else [2, 40, 50, 60, 2])
+    print("PASS seven long metric presets, weighted raw plus archive, unit isolation and partial buckets")
 
 
 def host_history_check(port, admin, sql):

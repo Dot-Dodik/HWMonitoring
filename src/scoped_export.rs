@@ -30,6 +30,20 @@ enum StatisticsRange {
     #[default]
     #[serde(rename = "24h")]
     OneDay,
+    #[serde(rename = "7d")]
+    SevenDays,
+    #[serde(rename = "30d")]
+    ThirtyDays,
+    #[serde(rename = "90d")]
+    NinetyDays,
+    #[serde(rename = "180d")]
+    OneHundredEightyDays,
+    #[serde(rename = "365d")]
+    OneYear,
+    #[serde(rename = "730d")]
+    TwoYears,
+    #[serde(rename = "1460d")]
+    FourYears,
 }
 
 impl StatisticsRange {
@@ -42,6 +56,13 @@ impl StatisticsRange {
             Self::FiveHours => (18_000, "5 jam"),
             Self::TwelveHours => (43_200, "12 jam"),
             Self::OneDay => (86_400, "24 jam"),
+            Self::SevenDays => (604_800, "7 hari"),
+            Self::ThirtyDays => (2_592_000, "30 hari"),
+            Self::NinetyDays => (7_776_000, "90 hari"),
+            Self::OneHundredEightyDays => (15_552_000, "180 hari"),
+            Self::OneYear => (31_536_000, "365 hari"),
+            Self::TwoYears => (63_072_000, "730 hari"),
+            Self::FourYears => (126_144_000, "1460 hari"),
         }
     }
 }
@@ -547,24 +568,39 @@ fn listing(data: Rows, live: bool) -> Worksheet {
     }
 }
 
-const METRIC_STATISTICS: &str = "WITH targets AS MATERIALIZED (
+// Compaction moves observations between tiers transactionally. Full archive
+// buckets can be added to raw observations without counting points twice.
+const METRIC_STATISTICS: &str = "WITH bounds AS (
+    SELECT now()-make_interval(secs => $3::int) AS since,now() AS until
+), targets AS MATERIALIZED (
     SELECT c.id,c.service,c.unit FROM checks c JOIN monitored_hosts h USING(site,host)
     WHERE c.site=$1 AND c.host=$2 AND h.status='enabled'
       AND c.decision='active' AND c.unit<>'state'
     ORDER BY c.service,c.id LIMIT 501
 )
 SELECT t.service,t.unit,stats.points,stats.minimum,stats.mean,stats.maximum,latest.value,
-    to_char(latest.ts AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.MS')
-FROM targets t
+    to_char(latest.ts AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.MS'),stats.archived,
+    to_char(b.since AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.MS'),
+    to_char(b.until AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.MS')
+FROM targets t CROSS JOIN bounds b
 CROSS JOIN LATERAL (
-    SELECT count(*)::float8 AS points,min(s.value) AS minimum,
-        avg(s.value)::float8 AS mean,max(s.value) AS maximum
-    FROM samples s
-    WHERE s.check_id=t.id AND s.unit=t.unit AND s.ts>=now()-make_interval(secs => $3::int) AND s.ts<=now()
+    SELECT coalesce(sum(p.n),0)::float8 AS points,min(p.low) AS minimum,
+        (sum(p.total)/nullif(sum(p.n),0))::float8 AS mean,max(p.high) AS maximum,
+        coalesce(sum(p.n) FILTER (WHERE p.archived),0)::float8 AS archived
+    FROM (
+        SELECT 1::bigint AS n,s.value::numeric AS total,s.value AS low,s.value AS high,false AS archived
+        FROM samples s
+        WHERE s.check_id=t.id AND s.unit=t.unit AND s.ts>=b.since AND s.ts<=b.until
+        UNION ALL
+        SELECT r.observations,r.total,r.low,r.high,true
+        FROM sample_rollups r
+        WHERE $3::int>86400 AND r.check_id=t.id AND r.unit=t.unit AND r.bucket>=b.since
+          AND r.bucket<=b.until-make_interval(secs=>r.resolution)
+    ) p
 ) stats
 LEFT JOIN LATERAL (
     SELECT s.value,s.ts FROM samples s
-    WHERE s.check_id=t.id AND s.unit=t.unit AND s.ts>=now()-make_interval(secs => $3::int) AND s.ts<=now()
+    WHERE s.check_id=t.id AND s.unit=t.unit AND s.ts>=b.since AND s.ts<=b.until
     ORDER BY s.ts DESC,s.value DESC LIMIT 1
 ) latest ON true
 ORDER BY t.service,t.id";
@@ -594,7 +630,13 @@ async fn metric_statistics(site: &str, host: &str, seconds: i32) -> Result<Rows>
     Ok(rows)
 }
 
-fn statistics_workbook(data: Rows, site: String, host: String, label: &str) -> Vec<u8> {
+fn statistics_workbook(
+    data: Rows,
+    site: String,
+    host: String,
+    label: &str,
+    archive: bool,
+) -> Vec<u8> {
     let headings = [
         "Site",
         "Host",
@@ -604,13 +646,39 @@ fn statistics_workbook(data: Rows, site: String, host: String, label: &str) -> V
         "Min",
         "Avg",
         "Peak",
-        "Last",
-        "Last (UTC)",
+        if archive { "Last mentah" } else { "Last" },
+        if archive {
+            "Last mentah (UTC)"
+        } else {
+            "Last (UTC)"
+        },
     ];
-    let mut rows = vec![headings
-        .iter()
-        .map(|heading| StyledText((*heading).into(), 1))
-        .collect()];
+    let mut header: Vec<_> = headings
+        .into_iter()
+        .map(|heading| StyledText(heading.into(), 1))
+        .collect();
+    if archive {
+        header.push(StyledText("Sampel arsip".into(), 1));
+    }
+    let mut sheets = Vec::with_capacity(2);
+    if archive {
+        sheets.push(Worksheet {
+            name: "Cakupan statistik".into(),
+            rows: vec![
+                vec![Text("Mulai (UTC)".into()), Text(data[0].get(9))],
+                vec![Text("Akhir (UTC)".into()), Text(data[0].get(10))],
+                vec![
+                    Text("Sampel arsip".into()),
+                    Text("Hanya bucket yang sepenuhnya berada dalam rentang.".into()),
+                ],
+                vec![
+                    Text("Last mentah".into()),
+                    Text("Kosong jika tidak ada sampel mentah dalam rentang.".into()),
+                ],
+            ],
+        });
+    }
+    let mut rows = vec![header];
     for row in data {
         let mut cells = vec![
             Text(site.clone()),
@@ -623,15 +691,19 @@ fn statistics_workbook(data: Rows, site: String, host: String, label: &str) -> V
             cells.push(row.get::<_, Option<f64>>(index).map_or(Empty, Num));
         }
         cells.push(row.get::<_, Option<String>>(7).map_or(Empty, Text));
+        if archive {
+            cells.push(Num(row.get(8)));
+        }
         rows.push(cells);
     }
-    xlsx::build_xlsx_bytes(
-        &[Worksheet {
+    sheets.insert(
+        0,
+        Worksheet {
             name: format!("Statistik metrik {label}"),
             rows,
-        }],
-        None,
-    )
+        },
+    );
+    xlsx::build_xlsx_bytes(&sheets, None)
 }
 
 async fn dated_alerts(site: &str, host: Option<&str>, from: &str, through: &str) -> Result<Rows> {
@@ -764,7 +836,7 @@ pub async fn download(
             let data = metric_statistics(&site, &host, seconds).await?;
             let bytes = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                statistics_workbook(data, site, host, label)
+                statistics_workbook(data, site, host, label, seconds > 86_400)
             })
             .await
             .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;

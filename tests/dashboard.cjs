@@ -857,7 +857,8 @@ async function test() {
   assert.match($("bookHint").textContent,/Min, Avg, Peak dan Last/);
   assert.equal($("metricRangeBox").hidden,false);
   assert.equal($("metricRange").value,"24h");
-  $("metricRange").value = "5m";
+  assert.equal($("metricRange").options.length,14);
+  $("metricRange").value = "1460d";
   $("bookHost").value = exportedFixtureHost;
   filename = "";
   await $("scopeBook").onsubmit({preventDefault(){}});
@@ -873,7 +874,7 @@ async function test() {
   try {
     await $("scopeBook").onsubmit({preventDefault(){}});
     assert.equal(statsQuery.get("scope"),"rrd");
-    assert.equal(statsQuery.get("range"),"5m");
+    assert.equal(statsQuery.get("range"),"1460d");
   } finally { w.fetch = statsFetch; }
 
   $("bookScope").value = "alerts";
