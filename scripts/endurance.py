@@ -101,25 +101,36 @@ def check_cpu_progress(previous, current, final=False):
 
 
 def final_inventory(sql, hosts, rounds):
-    """Audit all raw sample series in the disposable DB without loading rows in Python."""
+    """Audit raw and archived observations in one consistent disposable DB snapshot."""
     observed = sql("""SET statement_timeout = '120s';
-        WITH per_check AS (
-            SELECT check_id, count(*) AS n FROM samples GROUP BY check_id
+        WITH contributions AS (
+            SELECT check_id, count(*) AS raw_n, 0::bigint AS rollup_n
+            FROM samples GROUP BY check_id
+            UNION ALL
+            SELECT check_id, 0::bigint, sum(observations)::bigint
+            FROM sample_rollups GROUP BY check_id
+        ), per_check AS (
+            SELECT check_id, sum(raw_n) AS raw_n, sum(rollup_n) AS rollup_n
+            FROM contributions GROUP BY check_id
         )
         SELECT count(*), count(DISTINCT c.host),
             count(*) FILTER (WHERE c.site='synthetic' AND c.decision='active'),
-            coalesce(sum(p.n),0), coalesce(min(coalesce(p.n,0)),0),
-            coalesce(max(coalesce(p.n,0)),0)
+            coalesce(sum(p.raw_n+p.rollup_n),0),
+            coalesce(min(coalesce(p.raw_n+p.rollup_n,0)),0),
+            coalesce(max(coalesce(p.raw_n+p.rollup_n,0)),0),
+            coalesce(sum(p.raw_n),0), coalesce(sum(p.rollup_n),0)
         FROM checks c FULL JOIN per_check p ON p.check_id=c.id""")
     expected = (hosts*3, hosts, hosts*3, hosts*3*rounds, rounds, rounds)
     try:
         values = tuple(int(value) for value in observed.split("|"))
     except ValueError as error:
         raise RuntimeError("invalid final inventory result") from error
-    if values != expected:
-        raise RuntimeError(f"final inventory differs: {values}, expected {expected}")
+    if (len(values) != 8 or values[:6] != expected or min(values[6:]) < 0
+            or sum(values[6:]) != expected[3]):
+        raise RuntimeError(f"final inventory differs: {values}, expected {expected} and matching split")
     return dict(zip(("checks", "hosts", "active_checks", "samples",
-                     "min_samples_per_check", "max_samples_per_check"), values))
+                     "min_samples_per_check", "max_samples_per_check",
+                     "raw_samples", "rollup_observations"), values))
 
 
 def test(port, token, admin, sql, server, short):
@@ -194,7 +205,7 @@ def test(port, token, admin, sql, server, short):
          metrics_per_host=3, batch=batch, visibility_probe="cpu-v1",
          telemetry="p99-rss-v1", lab_telemetry="postgres-rss-v1",
          runner_logical_cpus=cpu_count, cpu_telemetry="proc-cpu-v1",
-         cpu_ticks_per_second=hz, final_inventory="raw-series-v1", **initial_cpu)
+         cpu_ticks_per_second=hz, final_inventory="retained-series-v2", **initial_cpu)
     with ThreadPoolExecutor(12) as workers:
         for cycle in range(rounds):
             # Use database time so client clock skew cannot hide missing samples.

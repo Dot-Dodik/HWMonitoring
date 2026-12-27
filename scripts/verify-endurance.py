@@ -65,20 +65,29 @@ def verify_final_inventory(rows, hosts, rounds):
     first, last = rows[0], rows[-1]
     enabled = any("final_inventory" in row or "audit_seconds" in row for row in rows)
     if not enabled:
-        return dict(final_inventory_checked=False, final_inventory=None, audit_seconds=None)
-    require(first.get("final_inventory") == "raw-series-v1"
+        return dict(final_inventory_checked=False, retention_accounted=False,
+                    final_inventory=None, audit_seconds=None)
+    version = first.get("final_inventory")
+    require(version in ("raw-series-v1", "retained-series-v2")
             and "audit_seconds" not in first
             and all("final_inventory" not in row and "audit_seconds" not in row for row in rows[1:-1]),
             "final inventory identity")
     inventory, audit_seconds = last.get("final_inventory"), last.get("audit_seconds")
     expected = dict(checks=hosts*3, hosts=hosts, active_checks=hosts*3, samples=hosts*3*rounds,
                     min_samples_per_check=rounds, max_samples_per_check=rounds)
-    require(isinstance(inventory, dict) and set(inventory) == set(expected)
+    retention = version == "retained-series-v2"
+    fields = set(expected) | ({"raw_samples", "rollup_observations"} if retention else set())
+    require(isinstance(inventory, dict) and set(inventory) == fields
             and all(type(inventory[key]) is int and inventory[key] == value
                     for key, value in expected.items()), "final retained samples per series")
+    if retention:
+        counts = [inventory[key] for key in ("raw_samples", "rollup_observations")]
+        require(all(type(value) is int and value >= 0 for value in counts)
+                and sum(counts) == expected["samples"], "raw and archived observation split")
     require(type(audit_seconds) in (int, float) and math.isfinite(audit_seconds)
             and 0 <= audit_seconds <= 125, "final inventory audit duration")
-    return dict(final_inventory_checked=True, final_inventory=inventory, audit_seconds=audit_seconds)
+    return dict(final_inventory_checked=True, retention_accounted=retention,
+                final_inventory=inventory, audit_seconds=audit_seconds)
 
 
 def verify(path, server=None, *, smoke=False):
@@ -202,7 +211,7 @@ def verify(path, server=None, *, smoke=False):
     cpu = summarize_cpu(rows, last["seconds"], lab)
     if smoke:
         require(runtime_identity and telemetry and lab and cpu["cpu_telemetry_recorded"]
-                and inventory["final_inventory_checked"],
+                and inventory["final_inventory_checked"] and inventory["retention_accounted"],
                 "smoke requires current telemetry and runtime binary identity")
     rank95 = math.ceil(rounds * .95) - 1
     return dict(**cpu, **inventory, mode=mode, endurance_24h=not smoke, hosts=hosts, rounds=rounds,
