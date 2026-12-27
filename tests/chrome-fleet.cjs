@@ -203,6 +203,11 @@ async function measureServiceFleet(prefix, oracle) {
       rowValues(first).join("|") === expected.rows[0].join("|");
   };
   const checkRows = (expected, page) => {
+    if (el("summaryHosts").textContent.split(" / ").at(-1) !== "10000" ||
+        el("summaryProblems").textContent !== "120000" ||
+        !el("rings").textContent.includes("200,000 total")) {
+      throw Error("service site summary changed with filter");
+    }
     if (!ready(expected, page) || !el("bulkBar").hidden || el("prev").disabled !== (page === 0) ||
         el("next").disabled !== ((page + 1) * 50 >= expected.matches)) {
       throw Error("incorrect service pagination or viewer controls");
@@ -469,6 +474,7 @@ async function main() {
           "one-result pagination", "service fleet scope missing", "first service fleet page missing",
           "unexpected service fleet rows", "service response timing missing",
           "incorrect service pagination or viewer controls", "service row did not render",
+          "service site summary changed with filter",
         ];
         const reported = outcome.exceptionDetails.exception?.description?.split("\n")[0];
         const reason = errors.find(value => reported === "Error: " + value);

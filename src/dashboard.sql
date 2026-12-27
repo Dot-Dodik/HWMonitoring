@@ -1,14 +1,20 @@
--- Keep the shared working set narrow. Read notes, thresholds, maintenance
--- and the rest of each service only for the requested page.
-WITH scoped AS (
+-- Aggregate site totals in one scan. Inline the scoped relation so that a
+-- selective service search can filter checks before joining enabled hosts.
+-- Read the full service rows only for the requested page. All totals and
+-- filtered rows still share PostgreSQL's single-statement snapshot.
+WITH scoped AS NOT MATERIALIZED (
  SELECT c.id,c.site,c.host,c.service,c.state,c.seen,c.ack<>'' AS acked
  FROM checks c JOIN monitored_hosts h USING(site,host)
  WHERE h.status='enabled' AND c.decision='active' AND ($1='' OR c.site=$1)
+), summary_groups AS MATERIALIZED (
+ SELECT site,host,state,GROUPING(state) AS by_host,
+   count(*) AS n,max(seen) AS last_seen
+ FROM scoped GROUP BY GROUPING SETS ((site,host),(state))
 ), hosts AS (
- SELECT site,host,max(seen)<now()-interval '180 seconds' AS stale
- FROM scoped GROUP BY site,host
+ SELECT last_seen<now()-interval '180 seconds' AS stale
+ FROM summary_groups WHERE by_host=1
 ), states AS (
- SELECT state,count(*) AS n FROM scoped GROUP BY state
+ SELECT state,n FROM summary_groups WHERE by_host=0
 ), filtered AS (
  SELECT id,site,host,service,
    CASE state WHEN 'CRIT' THEN 0 WHEN 'WARN' THEN 1 WHEN 'UNKNOWN' THEN 2 ELSE 3 END AS priority
