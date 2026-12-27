@@ -336,10 +336,7 @@ fn matrix(
             name: "Cakupan grafik".into(),
             rows: vec![
                 vec![Text("Tanggal mulai (UTC)".into()), Text(from)],
-                vec![
-                    Text("Tanggal akhir (UTC, inklusif)".into()),
-                    Text(through),
-                ],
+                vec![Text("Tanggal akhir (UTC, inklusif)".into()), Text(through)],
                 vec![
                     Text("Resolusi UTC".into()),
                     Text(window.bucket_label().into()),
