@@ -268,9 +268,150 @@ async function measureServiceFleet(prefix, oracle) {
   return timings;
 }
 
+function nocOracle(prefix, start, stop, status, page, serviceQuery = "") {
+  const priority = ["CRIT", "WARN", "UNKNOWN", "OK"];
+  const states = ["CRIT", "WARN", "UNKNOWN", "OK", "OK"];
+  const matches = [];
+  // Density and host-level health determine the card order, not the focus.
+  for (const [lo, hi, total] of [[5000, 10000, 30], [0, 5000, 10]]) {
+    for (let n = Math.max(lo, start); n < Math.min(hi, stop); n++) {
+      const candidates = [];
+      for (let i = 1; i <= total; i++) {
+        const service = "Service " + String(i).padStart(2, "0");
+        const state = states[i % 5];
+        if ((status === "" || state === status || (status === "PROBLEM" && state !== "OK")) &&
+            service.toLowerCase().includes(serviceQuery.toLowerCase())) {
+          candidates.push({ service, state });
+        }
+      }
+      candidates.sort((a,b) => priority.indexOf(a.state) - priority.indexOf(b.state) ||
+        a.service.localeCompare(b.service));
+      if (candidates.length) {
+        const { service, state } = candidates[0];
+        matches.push([prefix + String(n).padStart(5, "0"), "CRIT", "UNCLASSIFIED",
+          total + " layanan · " + total / 5 + " kritis · " + total / 5 +
+          " peringatan · " + total / 5 + " tak diketahui", service + " · " + state + " →"]);
+      }
+    }
+  }
+  return { matches: matches.length, rows: matches.slice(page * 50, (page + 1) * 50) };
+}
+
+async function measureNocFleet(prefix, oracle) {
+  const el = id => document.getElementById(id);
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  const wait = async (predicate, reason) => {
+    const deadline = performance.now() + 10000;
+    while (!predicate()) {
+      if (performance.now() >= deadline) throw Error(reason);
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  };
+  const timings = {
+    page: { api: [], render: [], end_to_end: [], api_windows: [] },
+    filter: { api: [], render: [], end_to_end: [], api_windows: [] },
+  };
+  const set = (id, value, event) => {
+    el(id).value = value;
+    el(id).dispatchEvent(new Event(event));
+  };
+  const cards = () => Array.from(el("cards").children);
+  const cardValues = card => {
+    const button = card.querySelector("button[data-i]");
+    if (!button) return [];
+    const small = Array.from(button.querySelectorAll("small"));
+    const span = Array.from(button.querySelectorAll("span"));
+    return [button.querySelector("strong")?.textContent, span[0]?.textContent,
+      small[1]?.textContent, span[1]?.textContent, small[2]?.textContent];
+  };
+  const response = (q, status, page, started) => performance.getEntriesByType("resource").find(entry => {
+    const url = new URL(entry.name);
+    return entry.startTime >= started && url.pathname === "/api/dashboard" &&
+      url.searchParams.get("site") === "chrome-fleet" && url.searchParams.get("noc") === "true" &&
+      url.searchParams.get("q") === q && url.searchParams.get("status") === status &&
+      Number(url.searchParams.get("page")) === page;
+  });
+  const ready = (expected, page) => {
+    const rows = cards();
+    return !el("monitor").hidden && !el("cards").hidden &&
+      el("matches").textContent === expected.matches + " results · " +
+        (page + 1) + " / " + Math.max(1, Math.ceil(expected.matches / 50)) &&
+      rows.length === expected.rows.length &&
+      (!rows.length || cardValues(rows[0]).join("|") === expected.rows[0].join("|"));
+  };
+  const checkCards = (expected, page) => {
+    if (!ready(expected, page) || !el("bulkBar").hidden || !el("serviceTable").hidden ||
+        el("prev").disabled !== (page === 0) ||
+        el("next").disabled !== ((page + 1) * 50 >= expected.matches) ||
+        el("empty").hidden !== (expected.matches > 0) ||
+        el("summaryHosts").textContent.split(" / ").at(-1) !== "10000" ||
+        el("summaryProblems").textContent !== "120000" ||
+        !el("rings").textContent.includes("200,000 total") ||
+        el("nocHealth").hidden || el("nocHealth").dataset.level !== "neutral" ||
+        !el("nocHealth").textContent.includes("INFRA 0 · ENDPOINT 0 · Belum terklasifikasi 10000")) {
+      throw Error("incorrect NOC pagination, site summary or viewer controls");
+    }
+    cards().forEach((card, i) => {
+      const button = card.querySelector("button[data-i]");
+      if (card.getBoundingClientRect().height <= 0 || card.querySelectorAll("button").length !== 1 ||
+          !/^chrome-fleet · (ACTIVE|STALE)$/.test(button.querySelector("small").textContent) ||
+          !/^[1-9]\d*$/.test(button.dataset.i) ||
+          cardValues(card).join("|") !== expected.rows[i].join("|")) {
+        throw Error("incorrect NOC host card");
+      }
+    });
+  };
+  el("scope").value = "chrome-fleet";
+  el("status").value = "CRIT";
+  el("q").value = prefix;
+  const opened = performance.now();
+  el("goNoc").click();
+  const initial = oracle(prefix, 0, 10000, "CRIT", 0);
+  await wait(() => ready(initial, 0) && response(prefix, "CRIT", 0, opened),
+    "first NOC fleet page missing");
+  checkCards(initial, 0);
+
+  const sample = async (kind, q, status, page, start, stop, action, serviceQuery = "") => {
+    const expected = oracle(prefix, start, stop, status, page, serviceQuery);
+    performance.clearResourceTimings();
+    const started = performance.now();
+    action();
+    await wait(() => ready(expected, page) && response(q, status, page, started),
+      "unexpected NOC fleet cards");
+    await frame();
+    await frame();
+    const rendered = performance.now();
+    const resource = response(q, status, page, started);
+    if (!resource || resource.responseEnd <= 0) throw Error("NOC response timing missing");
+    checkCards(expected, page);
+    timings[kind].api.push(resource.responseEnd - resource.startTime);
+    timings[kind].render.push(rendered - resource.responseEnd);
+    timings[kind].end_to_end.push(rendered - started);
+    timings[kind].api_windows.push([
+      performance.timeOrigin + resource.startTime, performance.timeOrigin + resource.responseEnd,
+    ]);
+  };
+
+  for (let page = 1; page <= 4; page++) {
+    await sample("page", prefix, "CRIT", page, 0, 10000, () => el("next").click());
+  }
+  for (const status of ["WARN", "UNKNOWN", "OK", "PROBLEM"]) {
+    await sample("filter", prefix, status, 0, 0, 10000, () => set("status", status, "change"));
+  }
+  await sample("filter", "Service 30", "PROBLEM", 0, 0, 10000,
+    () => set("q", "Service 30", "input"), "Service 30");
+  for (const n of [9999, 4999]) {
+    const host = prefix + String(n).padStart(5, "0");
+    await sample("filter", host, "PROBLEM", 0, n, n + 1, () => set("q", host, "input"));
+  }
+  await sample("filter", prefix, "PROBLEM", 0, 0, 10000, () => set("q", prefix, "input"));
+  await sample("filter", prefix, "ACK", 0, 0, 10000, () => set("status", "ACK", "change"));
+  return timings;
+}
+
 // A distinct synthetic site keeps the browsed fleet's state counts stable.
 // The hardcoded loopback endpoint and CI guards in main prohibit external targets.
-const ingestSites = new Set(["chrome-load", "chrome-service-load"]);
+const ingestSites = new Set(["chrome-load", "chrome-service-load", "chrome-noc-load"]);
 function queryLabDb(sql) {
   return execFileSync("docker", [
     "compose", "exec", "-T", "db", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
@@ -456,6 +597,11 @@ async function main() {
         expression: "(" + measureServiceFleet.toString() + ")(" + JSON.stringify(prefix) + "," +
           serviceOracle.toString() + ")",
       },
+      {
+        view: "noc", site: "chrome-noc-load", limit: 8000, counts: { page: 4, filter: 9 },
+        expression: "(" + measureNocFleet.toString() + ")(" + JSON.stringify(prefix) + "," +
+          nocOracle.toString() + ")",
+      },
     ];
     for (const probe of probes) {
       const load = startLoad(agentToken, probe.site, probe.limit);
@@ -475,6 +621,8 @@ async function main() {
           "unexpected service fleet rows", "service response timing missing",
           "incorrect service pagination or viewer controls", "service row did not render",
           "service site summary changed with filter",
+          "first NOC fleet page missing", "unexpected NOC fleet cards", "NOC response timing missing",
+          "incorrect NOC pagination, site summary or viewer controls", "incorrect NOC host card",
         ];
         const reported = outcome.exceptionDetails.exception?.description?.split("\n")[0];
         const reason = errors.find(value => reported === "Error: " + value);
@@ -498,7 +646,7 @@ async function main() {
         }
       }
     }
-    console.log("PASS Chromium 200k fleet, host and service rows, mixed states, API and render budgets");
+    console.log("PASS Chromium 200k fleet, host and service rows, NOC cards, mixed states, API and render budgets");
   } finally {
     if (chrome.pid && chrome.exitCode === null && chrome.signalCode === null) {
       const exited = new Promise(resolve => chrome.once("exit", resolve));
