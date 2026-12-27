@@ -485,6 +485,8 @@ Jejak POST terautentikasi perlu memuat aktor, peran, jalur dan hasil tanpa menyi
 
 Pemulihan tujuh tabel belum membuktikan pemulihan semua volume, konfigurasi, rahasia, seluruh antrean atau lampiran. Uji terpisah harus mencakup pembatasan akses setelah restore dan pencegahan pengiriman ulang ke penerima nyata.
 
+Untuk failover PostgreSQL fisik di lab, `scripts/test-db-failover.sh` harus membuktikan replay hingga WAL LSN yang ditargetkan, penolakan node read-only sebelum promosi, kesamaan jumlah dan digest SHA-256 seluruh baris sampel sebelum dan sesudah promosi, serta keutuhan sampel lama setelah ingest berikutnya. Gunakan port loopback sementara, periksa direktori data cluster, dan tampilkan tahap serta log diagnostik yang menyamarkan kredensial fixture jika gagal. Ini bukan bukti RPO nol untuk semua pola gangguan, failover otomatis produksi atau pemulihan VM.
+
 ## 15. Pengujian dan bukti
 
 | Pengujian | Data dan kriteria utama |
@@ -550,3 +552,4 @@ Lanjutkan dari versi 0.3.0 setelah PR #35. [Roadmap mTLS](AGENT-MTLS-ROADMAP.md)
 ### Bukti kandidat autentikasi · 25 Desember 2026
 
 PR #36 membuktikan callback Google OIDC dengan penyedia TLS tiruan di loopback, empat kombinasi toggle, registrasi TOTP, autentikasi ulang Admin, kontrol daftar izin dan pencabutan sesi di lab. Uji salinan PostgreSQL membuktikan bahwa kode pemulihan terpakai tetap ditolak dan kode tersisa memulihkan akses Admin saat kunci penyimpanan TOTP absen. Toggle default OFF dan versi paket tetap 0.3.0. Gerbang kapasitas kontinu, pemulihan mesin Ubuntu/OMV, dan uji penerimaan Ultimate mengikuti dokumen upgrade. [Roadmap](AGENT-MTLS-ROADMAP.md) · [Bukti CI](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/51709437804/job/159849817257)
+
