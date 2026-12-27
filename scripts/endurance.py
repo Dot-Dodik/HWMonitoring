@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from http.client import HTTPConnection
 import json
+import os
 from pathlib import Path
 import secrets
 import shutil
@@ -41,6 +42,36 @@ def running_digest(expected, running, signature):
     return digest.hexdigest()
 
 
+def memory_fields(path):
+    return {line.split(":", 1)[0]: int(line.split()[1])
+            for line in path.read_text().splitlines()
+            if line.startswith(("VmRSS:", "MemTotal:", "MemAvailable:"))}
+
+
+def lab_resources(sql, data_dir, proc=Path("/proc")):
+    # The SQL callback belongs to benchmark.run's disposable loopback cluster.
+    # Summed RSS can count shared pages repeatedly and is not physical RAM usage.
+    pids = {int(pid) for pid in sql(
+        "SELECT pid FROM pg_stat_activity WHERE pid<>pg_backend_pid()").splitlines()}
+    total, sampled = 0, 0
+    for pid in pids:
+        try:
+            rss = memory_fields(proc / str(pid) / "status")["VmRSS"]
+        except (FileNotFoundError, PermissionError, KeyError):
+            # A backend can exit between the query and the process snapshot.
+            continue
+        if rss > 0:
+            total += rss
+            sampled += 1
+    system = memory_fields(proc / "meminfo")
+    if not sampled or not 0 <= system["MemAvailable"] <= system["MemTotal"] or system["MemTotal"] <= 0:
+        raise RuntimeError("missing or inconsistent lab resource measurement")
+    return dict(postgres_backend_rss_kib_sum=total, postgres_backends_sampled=sampled,
+                postgres_backends_observed=len(pids), runner_ram_kib=system["MemTotal"],
+                runner_available_kib=system["MemAvailable"],
+                free_bytes=shutil.disk_usage(data_dir).free)
+
+
 def test(port, token, admin, sql, server, short):
     hosts, interval, rounds = (100, 4, 3) if short else (10_000, 120, 720)
     batch = 100
@@ -52,6 +83,10 @@ def test(port, token, admin, sql, server, short):
     running = Path(f"/proc/{server.pid}/exe")
     signature = binary_signature(SERVER)
     digest = running_digest(SERVER, running, signature)
+    data_dir = Path(sql("SHOW data_directory"))
+    cpu_count = os.cpu_count()
+    if not cpu_count:
+        raise RuntimeError("missing runner CPU count")
     start = time.monotonic()
 
     # Use full-width host suffixes so substring searches match one host.
@@ -103,7 +138,8 @@ def test(port, token, admin, sql, server, short):
     emit("start", run_id=run_id, mode=mode, hosts=hosts, interval=interval, rounds=rounds,
          server_sha256=digest, binary_identity="proc-exe-v1", running_server_sha256=digest,
          metrics_per_host=3, batch=batch, visibility_probe="cpu-v1",
-         telemetry="p99-rss-v1")
+         telemetry="p99-rss-v1", lab_telemetry="postgres-rss-v1",
+         runner_logical_cpus=cpu_count)
     with ThreadPoolExecutor(12) as workers:
         for cycle in range(rounds):
             # Use database time so client clock skew cannot hide missing samples.
@@ -137,14 +173,14 @@ def test(port, token, admin, sql, server, short):
                 res = conn.getresponse()
                 if res.status != 200 or json.load(res)["matches"] != hosts * 3:
                     raise RuntimeError("dashboard mismatch")
-            free = shutil.disk_usage(tempfile.gettempdir()).free
-            if free < 1024 ** 3:
+            resources = lab_resources(sql, data_dir)
+            if resources["free_bytes"] < 1024 ** 3:
                 raise RuntimeError("low space on disposable volume")
             status = Path(f"/proc/{server.pid}/status").read_text().splitlines()
             peak = int(next(line.split()[1] for line in status if line.startswith("VmHWM:")))
             rss = int(next(line.split()[1] for line in status if line.startswith("VmRSS:")))
             check_binary_identity(SERVER, running, signature)
-            emit("round", server_rss_kib=rss, p99_ms=round(times[hosts*99//100-1], 2), run_id=run_id, probe=probes[0], verified_samples=accepted*3, server_peak_kib=peak, free_bytes=free, mode=mode, number=cycle+1, accepted=accepted,
+            emit("round", server_rss_kib=rss, p99_ms=round(times[hosts*99//100-1], 2), run_id=run_id, probe=probes[0], verified_samples=accepted*3, server_peak_kib=peak, **resources, mode=mode, number=cycle+1, accepted=accepted,
                  elapsed=round(time.monotonic()-start, 3), p95_ms=round(times[hosts*95//100-1], 2),
                  max_ms=round(times[-1], 2), database_bytes=int(sql("SELECT pg_database_size(current_database())")))
     wait(start + interval * rounds)

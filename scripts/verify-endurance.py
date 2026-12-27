@@ -64,6 +64,15 @@ def verify(path, server=None):
     telemetry = "telemetry" in first or any("p99_ms" in r or "server_rss_kib" in r for r in rows)
     if telemetry:
         require(first.get("telemetry") == "p99-rss-v1" and has_probes, "telemetry identity")
+    lab_fields = ("postgres_backend_rss_kib_sum", "postgres_backends_sampled",
+                  "postgres_backends_observed", "runner_ram_kib", "runner_available_kib")
+    lab = "lab_telemetry" in first or "runner_logical_cpus" in first or any(
+        any(field in row for field in lab_fields) for row in rows)
+    if lab:
+        require(first.get("lab_telemetry") == "postgres-rss-v1" and telemetry
+                and type(first.get("runner_logical_cpus")) is int
+                and first["runner_logical_cpus"] > 0, "lab resource identity")
+    postgres_rss, available, missing, ram = [], [], [], []
     p99, rss = [], []
     p95, visible, search = [], [], []
     for i, row in enumerate(rows[1:-1], 1):
@@ -89,6 +98,16 @@ def verify(path, server=None):
             require(type(resident) is int and 0 < resident <= peak, f"rss {i}")
             p99.append(tail)
             rss.append(resident)
+        if lab:
+            values = [row.get(field) for field in lab_fields]
+            require(all(type(value) is int for value in values), f"lab resource types {i}")
+            pg, sampled, observed, total, avail = values
+            require(pg > 0 and 0 < sampled <= observed and total > 0
+                    and 0 <= avail <= total, f"lab resource values {i}")
+            postgres_rss.append(pg)
+            available.append(avail)
+            missing.append(observed - sampled)
+            ram.append(total)
         peak_db = max(peak_db, row["database_bytes"])
         p95.append(row["p95_ms"])
         if has_probes:
@@ -114,6 +133,13 @@ def verify(path, server=None):
                 run_id=run_id, verified_samples=last.get("verified_samples"),
                 server_sha256=digest, binary_checked=server is not None,
                 runtime_identity_recorded=runtime_identity,
+                lab_telemetry_recorded=lab,
+                runner_logical_cpus=first.get("runner_logical_cpus") if lab else None,
+                runner_ram_min_kib=min(ram) if lab else None,
+                runner_ram_max_kib=max(ram) if lab else None,
+                runner_available_min_kib=min(available) if lab else None,
+                postgres_backend_rss_max_sample_kib_sum=max(postgres_rss) if lab else None,
+                postgres_partial_sample_rounds=sum(n > 0 for n in missing) if lab else None,
                 server_peak_kib=peak or None, minimum_free_bytes=minimum_free,
                 peak_database_bytes=peak_db, reports=last["accepted"], round_p95_percentile95_ms=sorted(p95)[683],
                 worst_round_p99_ms=max(p99) if p99 else None,

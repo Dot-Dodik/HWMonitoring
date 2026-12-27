@@ -164,6 +164,64 @@ class Evidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
+    def test_lab_resource_evidence(self):
+        self.add_probes()
+        self.rows[0]["telemetry"] = "p99-rss-v1"
+        for row in self.rows[1:-1]:
+            row.update(p99_ms=1.5, server_rss_kib=80)
+        self.assertFalse(self.check()["lab_telemetry_recorded"])
+        self.rows[0].update(lab_telemetry="postgres-rss-v1", runner_logical_cpus=4)
+        for i, row in enumerate(self.rows[1:-1], 1):
+            row.update(postgres_backend_rss_kib_sum=1000+i, postgres_backends_sampled=3,
+                       postgres_backends_observed=4 if i == 1 else 3,
+                       runner_ram_kib=8192, runner_available_kib=4096-i)
+        result = self.check()
+        self.assertTrue(result["lab_telemetry_recorded"])
+        self.assertEqual(result["runner_logical_cpus"], 4)
+        self.assertEqual(result["runner_available_min_kib"], 3376)
+        self.assertEqual(result["postgres_backend_rss_max_sample_kib_sum"], 1720)
+        self.assertEqual(result["postgres_partial_sample_rounds"], 1)
+        for key, value in [("postgres_backends_sampled", 0), ("postgres_backends_sampled", 5),
+                           ("postgres_backend_rss_kib_sum", -1), ("runner_ram_kib", True),
+                           ("runner_available_kib", 8193), ("runner_available_kib", -1)]:
+            with self.subTest(key=key):
+                old = self.rows[10][key]
+                self.rows[10][key] = value
+                with self.assertRaises(ValueError):
+                    self.check()
+                self.rows[10][key] = old
+        del self.rows[10]["postgres_backends_observed"]
+        with self.assertRaises(ValueError):
+            self.check()
+        del self.rows[0]["lab_telemetry"]
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_lab_resource_sampler(self):
+        import sys
+        sys.path.insert(0, str(Path("scripts").resolve()))
+        try:
+            from endurance import lab_resources
+        finally:
+            sys.path.pop(0)
+        proc = self.path.parent / "proc"
+        proc.mkdir()
+        (proc / "123").mkdir()
+        (proc / "123" / "status").write_text("VmRSS: 100 kB\n")
+        (proc / "meminfo").write_text("MemTotal: 8192 kB\nMemAvailable: 4096 kB\n")
+
+        def sql(query):
+            self.assertEqual(query, "SELECT pid FROM pg_stat_activity WHERE pid<>pg_backend_pid()")
+            return "123\n456"
+
+        result = lab_resources(sql, self.path.parent, proc)
+        self.assertEqual(result["postgres_backend_rss_kib_sum"], 100)
+        self.assertEqual(result["postgres_backends_sampled"], 1)
+        self.assertEqual(result["postgres_backends_observed"], 2)
+        self.assertGreater(result["free_bytes"], 0)
+        with self.assertRaises(RuntimeError):
+            lab_resources(lambda _: "456", self.path.parent, proc)
+
     def test_visibility(self):
         self.assertIsNone(self.check()["probe_to_dashboard_p95_ms"])
         self.add_probes()
