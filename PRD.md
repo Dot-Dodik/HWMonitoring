@@ -637,3 +637,7 @@ Setup worker lab harus memeriksa kepemilikan cluster, kesiapan migrasi schema, A
 ### Audit schema dan izin pemulihan v20 (28 Desember 2026)
 
 Cadangan basis data lab harus menyertakan fingerprint pg_dump schema-only lengkap dengan definisi tabel, constraint, indeks, trigger, fungsi, owner dan ACL dalam lingkup database. Normalisasi hanya pasangan nonce pg_dump yang valid; tolak output terpotong, hash harus identik sebelum/sesudah restart, restore, tulis salinan dan sumber akhir. Deteksi perubahan indeks sintetis pada salinan disposable kemudian kembalikan schema asli, catat waktu probe tanpa membocorkan isi dump. Fingerprint database tidak membuktikan pemulihan role/password global PostgreSQL, hak akun OS, VM Ubuntu/OMV, penerimaan operator atau endurance 24 jam.
+
+### Profil storage 10.000 host v19 (28 Desember 2026)
+
+Selain profil 1.000, jalankan storage 10.000 laporan pada cluster loopback terpisah dengan 5.000 host lama/5.000 host baru dan delapan client. Wajib menolak seluruh 10.000 laporan saat SQLSTATE 53100, dashboard committed tetap tersedia, kemudian menerima 10.000 laporan terbaru dan dua replay per host; tepat 75.000 sampel unik dari baseline serta dua gelombang berikutnya. Cek hash seluruh baris host, checks, events, notifications, kedua antrean dan histori committed, serta nilai/timestamp/ACK. Catat SHA executable hidup, ukuran DB dan p95; tidak menurunkan gerbang, tidak menafsirkan SQL fault sebagai disk fisik penuh atau uji kontinu 24 jam.
