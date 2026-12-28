@@ -345,3 +345,7 @@ Koreksi [CI 0413ee3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/5217
 ## Koreksi pencatatan peak RSS v9/v19 · 28 Desember 2026
 
 [CI b776971](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52223890755) benchmark exact_search 697,510 ms, semua lima gerbang kapasitas lulus; NOC 13/13 overlap dan restore skala 41,747 detik lulus. Verifier smoke gagal karena VmHWM 9.972→9.960 KiB, 4/5 workflow. Producer mencatat raw VmHWM/VmRSS dan peak kumulatif observasi, verifier wajib menghitung ulang persis untuk marker observed-peak-v1. 18 unit test lokal lulus; smoke baru menunggu CI. Tidak mengedit log gagal atau melonggarkan gerbang kontinuitas, binary, storage, jumlah sampel, 24 jam.
+
+## Pemulihan autentikasi TOTP aktif v20 · 28 Desember 2026
+
+[CI c2aee6a](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52225669097) lulus lima workflow; restore Compose skala fixture 10.000 host hingga tulis/audit 44,985 detik, exact_search p95 812,598 ms, NOC 652,6 ms dan 13 overlap; smoke memverifikasi binary tetapi bukan endurance. Tambah uji enrollment TOTP melalui HTTPS lab, toggle TOTP ON/Google OFF, sesi terikat revisi, restore faktor terenkripsi dengan storage key arsip, kode TOTP dan recovery sekali pakai, penolakan replay/token statis, dan digest autentikasi sumber tidak berubah. Sintaks dan enam vektor TOTP RFC 6238 lulus lokal; integrasi menunggu CI. Bukan aktivasi produksi, Google nyata, VM/operator, paritas atau endurance 24 jam.

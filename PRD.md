@@ -617,3 +617,7 @@ Jika pencarian persis melebihi batas p95 1.000 ms, kurangi biaya ringkasan tanpa
 ### Peak RSS observasi v9/v19 (28 Desember 2026)
 
 Pembacaan procfs sendiri dapat berfluktuasi. Simpan VmHWM dan VmRSS asli per putaran dengan marker observed-peak-v1; peak yang dilaporkan harus persis maksimum kumulatif kedua observasi dari proses yang identitasnya terkunci. Verifier menghitung ulang, menolak peak palsu/kekurangan raw, mencatat frekuensi penurunan raw HWM. Bukti lama tetap tunduk pada validasi lama; jangan mengubah log. Peak ini bukan RAM fisik. Tidak mengubah jumlah putaran, identitas binary, CPU, timing, storage, sampel atau persyaratan endurance.
+
+### Pemulihan kebijakan TOTP aktif v20 (28 Desember 2026)
+
+Uji pemulihan Compose harus mencakup faktor TOTP yang telah aktif pada lab sintetis, sementara Google tetap OFF. Enroll dan konfirmasi via HTTPS terverifikasi, arsipkan storage key bersama data/kebijakan, dan buktikan salinan menerima kode TOTP baru tetapi menolak kode replay, recovery code yang sudah digunakan, login password saja dan token statis. Recovery code baru wajib sekali pakai; sesi salinan dapat dicabut, sesi dan faktor sumber tidak berubah. Bandingkan digest kebijakan/faktor/kode/sesi dan last_step tanpa mempublikasikan rahasia. Pertahankan pemulihan fleet 10.000 host serta seluruh gerbang sebelumnya; bukan pengganti uji VM/operator, provider Google nyata maupun endurance 24 jam.

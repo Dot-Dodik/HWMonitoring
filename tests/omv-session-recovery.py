@@ -1,4 +1,6 @@
 """Disposable OMV Compose HTTPS acceptance, never a production client."""
+import base64
+import hmac
 import http.client
 import json
 import os
@@ -6,12 +8,26 @@ import re
 import secrets
 import ssl
 import sys
+import struct
+import time
 from contextlib import closing
 from pathlib import Path
 
 DASHBOARD = "/api/dashboard?site=lab&q=demo-omv"
 LOGIN = "/api/local-admin"
 LOGOUT = "/api/logout"
+ENROLL = "/api/auth/totp/enroll"
+CONFIRM = "/api/auth/totp/confirm"
+POLICY = "/api/auth-policy"
+OPTIONS = "/api/auth/options"
+
+
+def totp_code(secret, step):
+    raw = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    signed = hmac.digest(raw, struct.pack(">Q", step), "sha1")
+    start = signed[-1] & 15
+    value = int.from_bytes(signed[start:start + 4], "big") & 0x7FFFFFFF
+    return f"{value % 1000000:06d}"
 
 
 def private_read(path):
@@ -26,7 +42,7 @@ class Lab:
         assert self.tls.check_hostname and self.tls.verify_mode == ssl.CERT_REQUIRED
 
     def request(self, method, path, expected, token=None, payload=None):
-        assert path in (DASHBOARD, LOGIN, LOGOUT), "fixed lab endpoints only"
+        assert path in (DASHBOARD, LOGIN, LOGOUT, ENROLL, CONFIRM, POLICY, OPTIONS), "fixed lab endpoints only"
         headers = {}
         if token is not None:
             headers["Authorization"] = "Bearer " + token
@@ -45,10 +61,12 @@ class Lab:
             )
             return json.loads(data) if expected == 200 else None
 
-    def login(self, password, admin=None):
+    def login(self, password, admin=None, factor=None):
         payload = {"username": "hwadmin", "password": password}
         if admin is not None:
             payload["confirmation"] = password
+        if factor is not None:
+            payload["second_factor"] = factor
         response = self.request("POST", LOGIN, 200, admin, payload)
         assert response["role"] == "admin"
         token = response["token"]
@@ -72,8 +90,14 @@ class Lab:
 
 def check_active(lab, state):
     assert lab.request("GET", LOGIN, 200) == {"setup": False}
+    assert lab.request("GET", OPTIONS, 200) == {"totp_enabled": True}
     lab.dashboard(state["active"])
     lab.dashboard(state["revoked"], 401)
+    lab.dashboard(state["pre_policy"], 401)
+    assert lab.request("GET", ENROLL, 200, state["active"]) == {
+        "configured": True, "enabled": True, "enrolled": True}
+    assert lab.request("GET", POLICY, 200, state["active"]) == {
+        "revision": 2, "google_oidc_enabled": False, "totp_enabled": True}
 
 
 def run(phase, lab, env, statefile):
@@ -88,18 +112,44 @@ def run(phase, lab, env, statefile):
         assert re.fullmatch(r"[0-9a-f]{64}", keys["ADMIN_TOKEN"])
         assert lab.request("GET", LOGIN, 200) == {"setup": True}
         password = secrets.token_urlsafe(32)
-        active = lab.login(password, keys["ADMIN_TOKEN"])
-        revoked = lab.login(password)
+        initial = lab.login(password, keys["ADMIN_TOKEN"])
+        pre_policy = lab.login(password)
+        assert initial != pre_policy
+        lab.dashboard(initial)
+        lab.dashboard(pre_policy)
+        lab.logout(pre_policy)
+        assert lab.request("GET", OPTIONS, 200) == {"totp_enabled": False}
+        assert lab.request("GET", ENROLL, 200, initial) == {
+            "configured": True, "enabled": False, "enrolled": False}
+        enrollment = lab.request("POST", ENROLL, 200, initial, {})
+        step = int(time.time()) // 30
+        secret = enrollment["secret"]
+        codes = lab.request("POST", CONFIRM, 200, initial,
+                            {"enrollment": enrollment["enrollment"],
+                             "code": totp_code(secret, step)})["recovery_codes"]
+        assert len(set(codes)) == 8 and all(len(code) == 26 for code in codes)
+        assert lab.request("POST", POLICY, 200, initial, {
+            "revision": 1, "google_oidc_enabled": False, "totp_enabled": True,
+            "password": password}) == {
+                "revision": 2, "google_oidc_enabled": False, "totp_enabled": True}
+        lab.dashboard(initial, 401)
+        lab.request("GET", DASHBOARD, 401, keys["ADMIN_TOKEN"])
+        lab.request("POST", LOGIN, 428, payload={"username": "hwadmin", "password": password})
+        active = lab.login(password, factor=codes[0])
+        revoked = lab.login(password, factor=codes[1])
         assert active != revoked
         lab.dashboard(active)
         lab.dashboard(revoked)
         lab.logout(revoked)
-        state = {"password": password, "active": active, "revoked": revoked}
+        state = {"password": password, "active": active, "revoked": revoked,
+                 "pre_policy": initial, "secret": secret, "enroll_step": step,
+                 "used_recovery": codes[0], "copy_recovery": codes[2],
+                 "write_recovery": codes[3]}
         check_active(lab, state)
         with statefile.open("x") as stream:
             json.dump(state, stream)
         assert statefile.stat().st_mode & 0o077 == 0
-        print("PASS source local admin initialized over HTTPS; two sessions, one revoked before backup")
+        print("PASS source local admin, default-off TOTP enrollment, policy enable and two recovery sessions; one revoked")
         return
 
     state = json.loads(private_read(statefile))
@@ -107,19 +157,36 @@ def run(phase, lab, env, statefile):
     if phase in ("restart", "source-after-copy"):
         print("PASS " + phase + " active session retained and previously revoked session rejected")
     elif phase == "restore":
-        # Restoring a backup preserves the session state at that point. Exercise
-        # explicit revocation on the isolated copy before any operator use.
+        # The archived enabled policy must require MFA, and previously used
+        # recovery proofs must remain consumed in the independent database.
+        primary = {"username": "hwadmin", "password": state["password"]}
         lab.request("POST", LOGIN, 401, payload={
             "username": "hwadmin", "password": "incorrect-" + secrets.token_urlsafe(32)
         })
+        lab.request("POST", LOGIN, 428, payload=primary)
+        lab.request("POST", LOGIN, 401, payload=dict(primary, second_factor=state["used_recovery"]))
         lab.logout(state["active"])
-        new = lab.login(state["password"])
-        assert new not in (state["active"], state["revoked"])
+
+        # A real TOTP code proves decryption of the archived factor with the
+        # archived storage key; avoid the already consumed enrollment step.
+        deadline = time.monotonic() + 35
+        while int(time.time()) // 30 <= state["enroll_step"]:
+            assert time.monotonic() < deadline, "lab TOTP clock did not advance"
+            time.sleep(.2)
+        current = totp_code(state["secret"], int(time.time()) // 30)
+        factor_session = lab.login(state["password"], factor=current)
+        lab.dashboard(factor_session)
+        lab.logout(factor_session)
+        lab.request("POST", LOGIN, 401, payload=dict(primary, second_factor=current))
+
+        new = lab.login(state["password"], factor=state["copy_recovery"])
+        assert len({state["active"], state["revoked"], factor_session, new}) == 4
         lab.dashboard(new)
         lab.logout(new)
-        for old in (state["active"], state["revoked"], new):
+        lab.request("POST", LOGIN, 401, payload=dict(primary, second_factor=state["copy_recovery"]))
+        for old in (state["active"], state["revoked"], state["pre_policy"], factor_session, new):
             lab.dashboard(old, 401)
-        print("PASS restored HTTPS local credential, wrong password rejected, archived and new sessions revoked")
+        print("PASS restored enabled TOTP, archived key decrypts factor, password-only and used proofs rejected; all tested sessions revoked")
     else:
         raise AssertionError("unknown fixture phase")
 

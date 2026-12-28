@@ -34,8 +34,9 @@ def validate(data):
 
 
 def request(tls, method, path, token, expected, payload=None):
-    assert path in ("/api/ingest", "/api/dashboard?site=restore-write&q=new-after-restore")
-    headers = {"Authorization": "Bearer " + token}
+    assert path in ("/api/ingest", "/api/dashboard?site=restore-write&q=new-after-restore",
+                    "/api/local-admin", "/api/logout")
+    headers = {"Authorization": "Bearer " + token} if token is not None else {}
     if payload is not None:
         headers["Content-Type"] = "application/json"
     with closing(http.client.HTTPSConnection("127.0.0.1",18444,timeout=12,context=tls)) as conn:
@@ -47,19 +48,33 @@ def request(tls, method, path, token, expected, payload=None):
         return json.loads(body) if expected == 200 else None
 
 
-def run(ca, env):
+def run(ca, env, statefile):
     admin, agent = read_credentials(env)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     tls.load_verify_locations(cafile=ca)
     assert tls.check_hostname and tls.verify_mode == ssl.CERT_REQUIRED
     payload = dict(site=SITE,host=HOST,cpu=99,memory=81,disk=21)
     request(tls,"POST","/api/ingest",agent,204,payload)
-    validate(request(tls,"GET","/api/dashboard?site=restore-write&q=new-after-restore",admin,200))
-    print("PASS fresh report via restored HTTPS, three exact values")
+    assert statefile.is_file() and statefile.stat().st_mode & 0o077 == 0
+    state = json.loads(statefile.read_text())
+    path = "/api/dashboard?site=restore-write&q=new-after-restore"
+    request(tls,"GET",path,admin,401)
+    response = request(tls,"POST","/api/local-admin",None,200,
+                       dict(username="hwadmin",password=state["password"],
+                            second_factor=state["write_recovery"]))
+    assert response["role"] == "admin"
+    token = response["token"]
+    assert re.fullmatch(r"s\.[0-9a-f]{64}", token)
+    try:
+        validate(request(tls,"GET",path,token,200))
+    finally:
+        request(tls,"POST","/api/logout",token,204)
+    request(tls,"GET",path,token,401)
+    print("PASS fresh report via restored HTTPS, three exact values through MFA session, session revoked")
 
 
 if __name__ == "__main__":
     assert os.environ.get("GITHUB_ACTIONS") == "true"
     assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-    ca, env = map(Path, sys.argv[1:])
-    run(ca, env)
+    ca, env, statefile = map(Path, sys.argv[1:])
+    run(ca, env, statefile)

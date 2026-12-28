@@ -58,16 +58,20 @@ running_image() {
 
 # Read exact values without sending another ingest report.
 check_dashboard() {
-    "$1" exec -T server sh -eu <<'SH' | python3 -c '
+    # Before account initialization the static token is valid. After TOTP
+    # activation use only the archived authenticated session via private stdin.
+    if test -f "$tmp/session.json"; then
+        python3 -c 'import json,pathlib,sys; p=pathlib.Path(sys.argv[1]); assert p.stat().st_mode & 0o077 == 0; print(json.loads(p.read_text())["active"])' "$tmp/session.json" |
+            "$1" exec -T server sh -eu -c 'IFS= read -r token; curl -fsS -H "Authorization: Bearer $token" "http://127.0.0.1:8080/api/dashboard?site=lab&q=demo-omv"'
+    else
+        "$1" exec -T server sh -eu -c 'curl -fsS -H "Authorization: Bearer $ADMIN_TOKEN" "http://127.0.0.1:8080/api/dashboard?site=lab&q=demo-omv"'
+    fi | python3 -c '
 import json,sys
 data=json.load(sys.stdin)
 assert data["matches"] == 3 and len(data["rows"]) == 3
 assert all(r["site"] == "lab" and r["host"] == "demo-omv" for r in data["rows"])
 assert {r["service"]:r["value"] for r in data["rows"]} == {"CPU":96,"Memory":81,"Filesystem /":21}
 '
-curl -fsS -H "Authorization: Bearer $ADMIN_TOKEN" \
-    'http://127.0.0.1:8080/api/dashboard?site=lab&q=demo-omv'
-SH
 }
 # Verify actual published host ports, rather than trusting YAML alone.
 check_published_ports() {
@@ -92,11 +96,11 @@ check_https() {
     case "$1" in source|restart|restored) ;; *) return 1 ;; esac
     curl -fsS --retry 15 --retry-all-errors --retry-delay 1 --max-time 10 \
         --noproxy '*' --cacert "$tmp/root.crt" https://127.0.0.1:18444/healthz >/dev/null
-    python3 - "$tmp/root.crt" "$tmp/lab.env" "$1" <<'PYHTTPS'
+    python3 - "$tmp/root.crt" "$tmp/lab.env" "$tmp/session.json" "$1" <<'PYHTTPS'
 import http.client,json,re,secrets,ssl,sys
 from contextlib import closing
 from pathlib import Path
-ca,env,phase=sys.argv[1:]
+ca,env,sessionfile,phase=sys.argv[1:]
 path=Path(env)
 assert path.stat().st_mode & 0o077 == 0, "lab credential copy is not private"
 keys={}
@@ -134,32 +138,42 @@ def request(token=None,path="/api/dashboard?site=lab&q=demo-omv"):
         assert len(body) <= 262144, "lab dashboard response exceeds bound"
         return response.status,body
 
-for token in (None,invalid,agent):
+session=admin
+actor="token/admin"
+denied=(None,invalid,agent)
+if phase != "source":
+    private=Path(sessionfile)
+    assert private.stat().st_mode & 0o077 == 0
+    session=json.loads(private.read_text())["active"]
+    assert re.fullmatch(r"s\.[0-9a-f]{64}", session)
+    actor="local/hwadmin"
+    denied+=(admin,)
+for token in denied:
     status,_=request(token)
     assert status == 401, f"unexpected unauthorized lab status: {status}"
-status,body=request(admin)
-assert status == 200, f"archived admin credential rejected: {status}"
+status,body=request(session)
+assert status == 200, f"archived credential rejected: {status}"
 data=json.loads(body)
-assert data["role"] == "admin" and data["actor"] == "token/admin"
+assert data["role"] == "admin" and data["actor"] == actor
 assert data["matches"] == 3 and len(data["rows"]) == 3
 assert all(r["site"] == "lab" and r["host"] == "demo-omv" for r in data["rows"])
 assert {r["service"]:r["value"] for r in data["rows"]} == {"CPU":96,"Memory":81,"Filesystem /":21}
 if phase in ("restart","restored"):
     # The fleet already exists on both restart and restored copy. The source
     # phase deliberately runs before seeding, so never confuse a resend with recovery.
-    status,body=request(admin,"/api/dashboard?site=restore-fleet")
+    status,body=request(session,"/api/dashboard?site=restore-fleet")
     fleet=json.loads(body)
     assert status==200 and fleet["hosts"]==10000 and fleet["matches"]==100000
     for i in (0,9999):
         host=f"fleet-{i:05d}"
-        status,body=request(admin,"/api/dashboard?site=restore-fleet&q="+host)
+        status,body=request(session,"/api/dashboard?site=restore-fleet&q="+host)
         data=json.loads(body)
         assert status==200 and data["matches"]==10 and len(data["rows"])==10
         assert all(r["site"]=="restore-fleet" and r["host"]==host for r in data["rows"])
         assert {r["service"]:r["value"] for r in data["rows"]}=={
             f"Service {j:02d}":(i%10)*5+j+2 for j in range(1,11)}
     print("PASS HTTPS fleet 10000 hosts/100000 services, boundary host values, phase="+phase)
-print("PASS HTTPS lab phase="+phase+" archived CA/admin; untrusted CA and missing/invalid/agent credentials rejected")
+print("PASS HTTPS lab phase="+phase+" archived CA/credential; untrusted CA and unauthorized tokens rejected")
 PYHTTPS
 }
 # Hash only authentication state; never print password verifiers or digests.
@@ -170,14 +184,40 @@ SELECT 'local_admin',count(*),sha256(convert_to(coalesce(string_agg(to_jsonb(a):
     chr(10) ORDER BY to_jsonb(a)::text COLLATE "C"),''),'UTF8')) FROM local_admin a;
 SELECT 'sessions',count(*),sha256(convert_to(coalesce(string_agg(to_jsonb(s)::text,
     chr(10) ORDER BY to_jsonb(s)::text COLLATE "C"),''),'UTF8')) FROM directory_sessions s;
+SELECT format(
+    'SELECT %L,count(*),sha256(convert_to(coalesce(string_agg(payload,chr(10) ORDER BY payload COLLATE "C"),''''),''UTF8'')) FROM (SELECT to_jsonb(t)::text AS payload FROM %I.%I t) rows_to_hash',
+    tablename,schemaname,tablename)
+FROM pg_tables WHERE schemaname='public'
+ AND tablename IN ('authentication_policy','totp_factors','totp_recovery_codes','totp_enrollment_requests','totp_login_limits')
+ORDER BY tablename
+\gexec
 SQL
 }
 session_count() {
     "$1" exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon \
-        -c 'SELECT count(*) FROM directory_sessions'
+        -c 'SELECT count(*) FROM directory_sessions s JOIN authentication_policy p ON p.singleton AND s.policy_revision=p.revision WHERE s.expires>now()'
 }
 check_sessions() {
     python3 tests/omv-session-recovery.py "$1" "$tmp/root.crt" "$tmp/lab.env" "$tmp/session.json"
+}
+# The factor ciphertext, recovery digests and policy are covered by auth_snapshot.
+# Assert only counts/metadata here; never print the sealed bytes or proofs.
+check_totp() {
+    expected_codes=$2
+    state=$("$1" exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon <<'SQL'
+SELECT revision,google_oidc_enabled,totp_enabled,
+    (SELECT count(*) FROM totp_factors WHERE provider='local' AND subject='hwadmin'
+        AND octet_length(sealed)=48 AND last_step IS NOT NULL),
+    (SELECT count(*) FROM totp_recovery_codes),
+    (SELECT count(*) FROM totp_enrollment_requests)
+FROM authentication_policy WHERE singleton;
+SQL
+)
+    test "$state" = "2|f|t|1|$expected_codes|0"
+}
+factor_step() {
+    "$1" exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon \
+        -c "SELECT last_step FROM totp_factors WHERE provider='local' AND subject='hwadmin'"
 }
 # No delivery worker may become enabled in either stack, even if queued
 # synthetic work is overdue. Inspect flags and actual container environment.
@@ -278,6 +318,9 @@ check_delivery_disabled source_lab
 check_https source
 check_sessions seed
 test "$(session_count source_lab)" = 1
+check_totp source_lab 6
+original_step=$(factor_step source_lab)
+case "$original_step" in ''|*[!0-9]*) exit 1 ;; esac
 auth_snapshot source_lab > "$tmp/auth-original"
 source_lab stop gateway server
 fleet_ms=$(source_lab exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon \
@@ -329,6 +372,8 @@ queue_snapshot source_lab > "$tmp/queues-restart"
 cmp "$tmp/queues-original" "$tmp/queues-restart"
 check_https restart
 check_sessions restart
+check_totp source_lab 6
+test "$(factor_step source_lab)" = "$original_step"
 auth_snapshot source_lab > "$tmp/auth-restart"
 cmp "$tmp/auth-original" "$tmp/auth-restart"
 check_fleet source_lab > "$tmp/fleet-restart"
@@ -375,14 +420,20 @@ test "$(check_samples recovered)" = "$sample_digest"
 https_verified=$(monotonic_ns)
 auth_snapshot recovered > "$tmp/auth-restored"
 cmp "$tmp/auth-original" "$tmp/auth-restored"
+check_totp recovered 6
+test "$(factor_step recovered)" = "$original_step"
 check_sessions restore
 test "$(session_count recovered)" = 0
+check_totp recovered 5
+test "$(factor_step recovered)" -gt "$original_step"
 test "$(check_samples recovered)" = "$sample_digest"
 sessions_verified=$(monotonic_ns)
 check_queue_states recovered
 queue_snapshot recovered > "$tmp/queues-before-write"
 cmp "$tmp/queues-original" "$tmp/queues-before-write"
-python3 tests/omv-restore-write.py "$tmp/root.crt" "$tmp/lab.env"
+python3 tests/omv-restore-write.py "$tmp/root.crt" "$tmp/lab.env" "$tmp/session.json"
+test "$(session_count recovered)" = 0
+check_totp recovered 4
 verify_new_ids
 test "$(recovered exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon \
     -c "SELECT count(*),count(DISTINCT s.check_id),count(*) FILTER(WHERE s.value=c.value AND s.state=c.state)
@@ -401,6 +452,8 @@ recovered down -v
 source_lab up -d --no-build --wait --wait-timeout 180
 check_https restart
 check_sessions source-after-copy
+check_totp source_lab 6
+test "$(factor_step source_lab)" = "$original_step"
 check_delivery_disabled source_lab
 check_queue_states source_lab
 queue_snapshot source_lab > "$tmp/queues-source-after-copy"
@@ -434,6 +487,9 @@ print(json.dumps(dict(profile="compose-fresh-volume-restore", db_verified_second
     new_ids_above_backup_highwater=True, copy_new_samples=3, source_copy_write_absent=True,
     local_admin_password_restored=True, pre_revoked_session_rejected=True,
     copy_sessions_revoked=True, source_session_state_unchanged=True,
+    totp_enabled_restored=True, archived_totp_factor_decrypted=True, totp_replay_rejected=True,
+    recovery_code_replay_rejected=True, source_totp_state_unchanged=True,
+    source_recovery_codes_remaining=6, copy_recovery_codes_remaining=4,
     pre_restore_samples=3, recovered_samples=3, sample_digest_matches=True, actual_image_matches=True,
     damaged_backup_rejected=True, no_resend=True, full_vm_restore=False,
     https_dashboard_verified=True, untrusted_ca_rejected=True,
