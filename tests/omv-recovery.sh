@@ -64,6 +64,67 @@ check_schema() {
     schema_digest "$1" > "$tmp/schema-current" || return 1
     cmp "$tmp/schema-original" "$tmp/schema-current"
 }
+# Capture the stable public catalog and sentinel in the separate probe DB.
+# Never operate on the source database or reuse the failed target for recovery.
+abort_probe_catalog() {
+    recovered exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d lab_restore_abort <<'SQL'
+SELECT 'class',c.relname,c.relkind,pg_get_userbyid(c.relowner),coalesce(c.relacl::text,''),
+    CASE WHEN c.relkind='i' THEN pg_get_indexdef(c.oid) ELSE '' END
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname='public' ORDER BY c.relname;
+SELECT 'proc',count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public';
+SELECT 'type',count(*) FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname='public';
+SELECT 'constraint',count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='public';
+SELECT 'trigger',count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+    JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public';
+SELECT 'sentinel',id,note FROM public.lab_restore_conflict ORDER BY id;
+SQL
+}
+abort_probe() {
+    recovered exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d postgres \
+        -c 'CREATE DATABASE lab_restore_abort TEMPLATE template0'
+    recovered exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d lab_restore_abort <<'SQL'
+CREATE TABLE public.lab_restore_conflict(id integer PRIMARY KEY, note text NOT NULL);
+INSERT INTO public.lab_restore_conflict VALUES (734,'restore-abort-sentinel');
+-- This name is an index in the backup, created in its post-data section.
+CREATE INDEX samples_recent ON public.lab_restore_conflict(id);
+SQL
+    abort_probe_catalog > "$tmp/abort-before"
+    test "$(wc -l < "$tmp/abort-before")" -eq 8
+    # The archive is intact and data must have been processed before the
+    # intentional post-data conflict. Keep verbose/error logs private.
+    if recovered exec -T db pg_restore --single-transaction --exit-on-error --verbose \
+           -U rustmon -d lab_restore_abort < "$tmp/backup" > "$tmp/abort-log" 2>&1; then
+        echo 'FAIL intentional late restore conflict was accepted' >&2
+        return 1
+    fi
+    python3 - "$tmp/abort-log" <<'PYABORT'
+import sys
+from pathlib import Path
+path=Path(sys.argv[1])
+assert 0 < path.stat().st_size <= 2*1024*1024
+lines=path.read_text().splitlines()
+data=[i for i,line in enumerate(lines) if 'processing data for table "public.samples"' in line]
+conflict=[i for i,line in enumerate(lines) if 'relation "samples_recent" already exists' in line]
+late=[i for i,line in enumerate(lines) if 'creating INDEX "public.samples_recent"' in line]
+assert len(data)==len(conflict)==len(late)==1 and data[0]<late[0]<conflict[0], (
+    "expected post-data conflict not observed", len(data),len(late),len(conflict))
+PYABORT
+    abort_probe_catalog > "$tmp/abort-after"
+    cmp "$tmp/abort-before" "$tmp/abort-after"
+    test "$(recovered exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d lab_restore_abort \
+        -c "SELECT (to_regclass('public.samples') IS NULL AND to_regclass('public.checks') IS NULL)")" = t
+    # Even sequence state and global OID allocation are not promised to be
+    # reusable: discard the failed DB rather than restoring over it.
+    recovered exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d postgres \
+        -c 'DROP DATABASE lab_restore_abort'
+    test "$(recovered exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d postgres \
+        -c "SELECT count(*) FROM pg_database WHERE datname='lab_restore_abort'")" = 0
+    test "$(recovered exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon \
+        -c "SELECT count(*) FROM pg_tables WHERE schemaname='public'")" = 0
+    echo 'PASS post-data restore conflict rolled back all probe objects and preserved sentinel; failed database discarded'
+}
+
 # Verify the actual running image, not just the image tag in Compose.
 running_image() {
     cid=$("$1" ps -q server)
@@ -406,6 +467,10 @@ restore_started=$(monotonic_ns)
 unset LAB_IP LAB_REV DB_PASSWORD ADMIN_TOKEN AGENT_TOKEN TOTP_STORAGE_KEY
 recovered config --quiet
 recovered up -d --wait --wait-timeout 180 db
+restore_abort_start=$(monotonic_ns)
+abort_probe
+restore_abort_end=$(monotonic_ns)
+(cd "$tmp" && sha256sum --status -c checksum)
 recovered exec -T db pg_restore --single-transaction --exit-on-error -U rustmon -d rustmon < "$tmp/backup"
 snapshot recovered > "$tmp/restored"
 cmp "$tmp/original" "$tmp/restored"
@@ -549,11 +614,11 @@ cmp "$tmp/fleet-original" "$tmp/fleet-source-after-copy"
 check_schema source_lab
 echo 'PASS fleet oracle and full stored identities after restart, restore, copy write and source restart'
 test "$(check_samples source_lab)" = "$sample_digest"
-python3 - "$restore_started" "$db_verified" "$tls_verified" "$api_verified" "$https_verified" "$sessions_verified" "$write_verified" "$backup_started" "$backup_finished" "$backup_bytes" "$key_fault_start" "$key_fault_end" "$schema_probe_start" "$schema_probe_end" <<'PYTIMING'
+python3 - "$restore_started" "$db_verified" "$tls_verified" "$api_verified" "$https_verified" "$sessions_verified" "$write_verified" "$backup_started" "$backup_finished" "$backup_bytes" "$key_fault_start" "$key_fault_end" "$schema_probe_start" "$schema_probe_end" "$restore_abort_start" "$restore_abort_end" <<'PYTIMING'
 import json,sys
-start,db,tls,api,https,sessions,write,backup_start,backup_end,backup_bytes,key_fault_start,key_fault_end,schema_probe_start,schema_probe_end=map(int,sys.argv[1:])
+start,db,tls,api,https,sessions,write,backup_start,backup_end,backup_bytes,key_fault_start,key_fault_end,schema_probe_start,schema_probe_end,abort_start,abort_end=map(int,sys.argv[1:])
 assert backup_start <= backup_end <= start and backup_bytes > 0
-assert start <= schema_probe_start <= schema_probe_end <= db <= tls <= api <= https <= key_fault_start <= key_fault_end <= sessions <= write
+assert start <= abort_start <= abort_end <= schema_probe_start <= schema_probe_end <= db <= tls <= api <= https <= key_fault_start <= key_fault_end <= sessions <= write
 print("restore_compose_seconds=" + str(round((api-start)/1e9,3)))
 print(json.dumps(dict(profile="compose-fresh-volume-restore", db_verified_seconds=round((db-start)/1e9,3),
     tls_verified_seconds=round((tls-start)/1e9,3), http_read_verified_seconds=round((api-start)/1e9,3),
@@ -577,6 +642,10 @@ print(json.dumps(dict(profile="compose-fresh-volume-restore", db_verified_second
     archived_key_reapplied=True, wrong_key_other_auth_state_unchanged=True,
     key_fault_seconds=round((key_fault_end-key_fault_start)/1e9,3),
     restored_write_verified_seconds_excluding_key_fault=round((write-start-key_fault_end+key_fault_start)/1e9,3),
+    post_data_restore_conflict_verified=True, failed_restore_catalog_rolled_back=True,
+    failed_restore_database_discarded=True, restore_abort_probe_seconds=round((abort_end-abort_start)/1e9,3),
+    restored_write_verified_seconds_excluding_key_and_abort_probe=round(
+        (write-start-key_fault_end+key_fault_start-abort_end+abort_start)/1e9,3),
     pre_restore_samples=3, recovered_samples=3, sample_digest_matches=True, actual_image_matches=True,
     damaged_backup_rejected=True, no_resend=True, full_vm_restore=False,
     https_dashboard_verified=True, untrusted_ca_rejected=True,
