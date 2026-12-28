@@ -962,12 +962,31 @@ async fn candidate_server(
     receiver: Option<&serde_json::Value>,
     embedded: bool,
 ) -> (tokio::process::Child, SocketAddr) {
+    candidate_server_at(
+        "/input/server",
+        directory,
+        target,
+        config,
+        receiver,
+        embedded,
+    )
+    .await
+}
+
+async fn candidate_server_at(
+    binary: &str,
+    directory: &std::path::Path,
+    target: &str,
+    config: &serde_json::Value,
+    receiver: Option<&serde_json::Value>,
+    embedded: bool,
+) -> (tokio::process::Child, SocketAddr) {
     use std::{process::Stdio, time::Duration};
     use tokio::io::AsyncBufReadExt;
 
     let reserve = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = reserve.local_addr().unwrap();
-    let mut command = tokio::process::Command::new("/input/server");
+    let mut command = tokio::process::Command::new(binary);
     command
         .env_clear()
         .env("BIND_ADDR", address.to_string())
@@ -1512,4 +1531,445 @@ async fn server_issues_enrollment_only_to_admin_and_audits_without_token() {
     server.kill().await.unwrap();
     drop(db);
     db_task.await.unwrap().unwrap();
+}
+
+fn copy_recovery_leaf(source: &std::path::Path, destination: &std::path::Path) {
+    DirBuilder::new().mode(0o700).create(destination).unwrap();
+    for name in ["leaf.der", "leaf.pkcs8"] {
+        fs::copy(source.join(name), destination.join(name)).unwrap();
+    }
+}
+
+async fn recovery_server(
+    lab: &Lab,
+    target: SocketAddr,
+    ca_pin: Fingerprint,
+    receiver_pin: Fingerprint,
+    poller_pin: Fingerprint,
+) -> (tokio::process::Child, SocketAddr, SocketAddr) {
+    let reserve = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let receiver = reserve.local_addr().unwrap();
+    let target = ["lab-node", "old-node", "pending-node"]
+        .map(|host| format!("site-a/{host}=cmkagent-mtls:{target}"))
+        .join(",");
+    let ca = lab.dir.join("recovery-ca");
+    let config = json!({
+        "site":"site-a", "ca":ca, "poller":lab.dir.join("recovery-poller"),
+        "ca_pin":data_encoding::HEXLOWER.encode(&ca_pin),
+        "poller_pin":data_encoding::HEXLOWER.encode(&poller_pin)
+    });
+    let receiver_config = json!({
+        "bind":receiver.to_string(), "site":"site-a", "ca":ca,
+        "leaf":lab.dir.join("recovery-receiver"),
+        "ca_pin":data_encoding::HEXLOWER.encode(&ca_pin),
+        "leaf_pin":data_encoding::HEXLOWER.encode(&receiver_pin)
+    });
+    drop(reserve);
+    let (server, api) = candidate_server_at(
+        env!("CARGO_BIN_EXE_server"),
+        &lab.dir,
+        &target,
+        &config,
+        Some(&receiver_config),
+        false,
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while TcpStream::connect(receiver).await.is_err() {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("restored receiver startup deadline");
+    (server, api, receiver)
+}
+
+// Real candidate pull code and certificate verification, with a synthetic
+// protocol peer. No upstream binary, external network or persistent agent key.
+async fn recovery_pull(
+    listener: &TcpListener,
+    tls: Arc<rustls::ServerConfig>,
+    poller_pin: Fingerprint,
+    api: SocketAddr,
+    path: &str,
+    value: u32,
+) {
+    use std::time::Duration;
+
+    let peer = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.write_all(b"16").await.unwrap();
+        let mut stream = tokio_rustls::TlsAcceptor::from(tls)
+            .accept(socket)
+            .await
+            .unwrap();
+        let client = &stream.get_ref().1.peer_certificates().unwrap()[0];
+        assert_eq!(digest(&SHA256, client.as_ref()).as_ref(), &poller_pin);
+        let body = format!(
+            "<<<check_mk>>>\nHostname: lab-node\n<<<local:sep(0)>>>\n0 \"Recovery metric\" value={value}% synthetic\n"
+        );
+        let mut frame = vec![0, 0, 1];
+        frame.extend(miniz_oxide::deflate::compress_to_vec_zlib(
+            body.as_bytes(),
+            1,
+        ));
+        stream.write_all(&frame).await.unwrap();
+        stream.shutdown().await.unwrap();
+    };
+    let ((), response) = tokio::time::timeout(Duration::from_secs(12), async {
+        tokio::join!(peer, admin_api(api, path, LAB_ADMIN, Some("{}")))
+    })
+    .await
+    .expect("mutually authenticated pull deadline");
+    assert_eq!(response.0, StatusCode::NO_CONTENT);
+}
+
+async fn recovery_inventory(db: &Client) -> String {
+    db.query_one(
+        "SELECT jsonb_build_object(
+            'registrations',(SELECT jsonb_agg(to_jsonb(r) ORDER BY host_id) FROM agent_registrations r),
+            'hosts',(SELECT jsonb_agg(to_jsonb(h) ORDER BY id) FROM monitored_hosts h),
+            'checks',(SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM checks c),
+            'samples',(SELECT jsonb_agg(to_jsonb(s) ORDER BY check_id,ts) FROM samples s)
+         )::text",
+        &[],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
+#[tokio::test]
+#[ignore = "requires openssl, pg_dump, pg_restore and two disposable PostgreSQL clusters"]
+async fn m_tls_registry_and_pki_restore_preserves_pull_and_revocation() {
+    use rustls::{
+        pki_types::{CertificateDer, PrivatePkcs8KeyDer},
+        server::WebPkiClientVerifier,
+        ServerConfig,
+    };
+    use std::{process::Stdio, time::Duration};
+
+    const ACTIVE_UUID: &str = "12345678-1234-4234-8234-123456789abd";
+    const PENDING_UUID: &str = "12345678-1234-4234-8234-123456789abe";
+    let source = Lab::new();
+    let (db, db_task) = source.connect().await;
+    let ca = source.dir.join("recovery-ca");
+    let leaf = source.dir.join("recovery-receiver");
+    let poller = source.dir.join("recovery-poller");
+    let ca_pin = provision(&ca, "site-a").unwrap();
+    let receiver_pin =
+        issue_local(&ca, &leaf, "site-a", ca_pin, LocalRole::Receiver("127.0.0.1")).unwrap();
+    let poller_pin = issue_local(&ca, &poller, "site-a", ca_pin, LocalRole::Poller).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = listener.local_addr().unwrap();
+    let (mut server, api, receiver) =
+        recovery_server(&source, target, ca_pin, receiver_pin, poller_pin).await;
+    let mut ids = Vec::new();
+    for host in ["lab-node", "old-node", "pending-node"] {
+        let input = json!({
+            "site":"site-a","host":host,"mode":"pull","status":"enabled","alias":"Recovery lab"
+        })
+        .to_string();
+        let (status, data, _) = admin_api(api, "/api/hosts", LAB_ADMIN, Some(&input)).await;
+        assert_eq!(status, StatusCode::OK);
+        ids.push(data["id"].as_i64().unwrap());
+    }
+
+    // Generate the peer's key inside the private disposable directory; the
+    // RSA-4096 CSR uses the same production issuance policy as the real agent.
+    let key = source.dir.join("synthetic-agent.pem");
+    let csr = source.dir.join("synthetic-agent.csr");
+    let der = source.dir.join("synthetic-agent.pkcs8");
+    let pending_csr = source.dir.join("pending-agent.csr");
+    assert!(Command::new("openssl")
+        .args([
+            "req",
+            "-new",
+            "-newkey",
+            "rsa:4096",
+            "-nodes",
+            "-sha256",
+            "-subj"
+        ])
+        .arg(format!("/CN={ACTIVE_UUID}"))
+        .arg("-keyout")
+        .arg(&key)
+        .arg("-out")
+        .arg(&csr)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("openssl")
+        .args(["pkcs8", "-topk8", "-nocrypt", "-outform", "DER", "-in"])
+        .arg(&key)
+        .arg("-out")
+        .arg(&der)
+        .status()
+        .unwrap()
+        .success());
+
+    assert!(Command::new("openssl")
+        .args(["req", "-new", "-sha256", "-subj"])
+        .arg(format!("/CN={PENDING_UUID}"))
+        .arg("-key")
+        .arg(&key)
+        .arg("-out")
+        .arg(&pending_csr)
+        .status()
+        .unwrap()
+        .success());
+    let pending_body = serde_json::to_vec(&json!({
+        "uuid":PENDING_UUID, "host_name":"pending-node",
+        "csr":fs::read_to_string(pending_csr).unwrap()
+    }))
+    .unwrap();
+
+    let active_token = stage(&db, "site-a", "lab-node", ca_pin).await;
+    let active_body = serde_json::to_vec(&json!({
+        "uuid":ACTIVE_UUID, "host_name":"lab-node", "csr":fs::read_to_string(csr).unwrap()
+    }))
+    .unwrap();
+    let root = fs::read(ca.join("ca.der")).unwrap();
+    let tls = client_tls(root.clone());
+    assert_eq!(
+        request(
+            receiver,
+            tls.clone(),
+            REGISTER_PATH,
+            &active_token,
+            active_body.clone()
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let old_token = stage(&db, "site-a", "old-node", ca_pin).await;
+    assert_eq!(
+        request(
+            receiver,
+            tls.clone(),
+            REGISTER_PATH,
+            &old_token,
+            body("old-node", CSR)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let pending_token = stage(&db, "site-a", "pending-node", ca_pin).await;
+    let registered: Vec<u8> = db
+        .query_one(
+            "SELECT certificate_der FROM agent_registrations WHERE host_id=$1",
+            &[&ids[0]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let mut roots = RootCertStore::empty();
+    roots.add(root.into()).unwrap();
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+        .build()
+        .unwrap();
+    let peer_tls = Arc::new(
+        ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(
+                vec![CertificateDer::from(registered)],
+                PrivatePkcs8KeyDer::from(fs::read(der).unwrap()).into(),
+            )
+            .unwrap(),
+    );
+    let old_pin: String = db
+        .query_one(
+            "SELECT encode(leaf_pin,'hex') FROM agent_registrations WHERE host_id=$1",
+            &[&ids[1]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let revoke_old = format!("/api/hosts/{}/agent-enrollment/revoke", ids[1]);
+    let revoke = json!({"revision":1,"leaf_pin":old_pin}).to_string();
+    assert_eq!(
+        admin_api(api, &revoke_old, LAB_ADMIN, Some(&revoke))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+
+    let poll = format!("/api/hosts/{}/poll", ids[0]);
+    recovery_pull(&listener, peer_tls.clone(), poller_pin, api, &poll, 17).await;
+    // Activate the discovered check in this fixture before recording history.
+    assert_eq!(
+        db.execute(
+            "UPDATE checks SET decision='active' WHERE host='lab-node'",
+            &[]
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    recovery_pull(&listener, peer_tls.clone(), poller_pin, api, &poll, 17).await;
+    server.kill().await.unwrap();
+    let source_inventory = recovery_inventory(&db).await;
+    let enrollment_query = "SELECT to_jsonb(e)::text FROM agent_enrollments e";
+    let pending_digest: String = db.query_one(enrollment_query, &[]).await.unwrap().get(0);
+    let source_count: i64 = db
+        .query_one("SELECT count(*) FROM samples WHERE value=17", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(source_count, 1);
+
+    let backup_ca = source.dir.join("backup-ca");
+    let backup_leaf = source.dir.join("backup-receiver");
+    let backup_poller = source.dir.join("backup-poller");
+    rustmon::agent_pki::restore(&ca, &backup_ca, "site-a", ca_pin).unwrap();
+    copy_recovery_leaf(&leaf, &backup_leaf);
+    copy_recovery_leaf(&poller, &backup_poller);
+    let dump = source.dir.join("recovery.dump");
+    assert!(Command::new("pg_dump")
+        .args(["-Fc", "-U", "postgres", "-h"])
+        .arg(&source.dir)
+        .args(["-p", "5432", "-f"])
+        .arg(&dump)
+        .arg("postgres")
+        .status()
+        .unwrap()
+        .success());
+
+    let copy = Lab::new();
+    let copy_ca = copy.dir.join("recovery-ca");
+    let mut wrong_pin = ca_pin;
+    wrong_pin[0] ^= 1;
+    assert!(rustmon::agent_pki::restore(&backup_ca, &copy_ca, "site-a", wrong_pin).is_err());
+    assert!(!copy_ca.exists());
+    rustmon::agent_pki::restore(&backup_ca, &copy_ca, "site-a", ca_pin).unwrap();
+    copy_recovery_leaf(&backup_leaf, &copy.dir.join("recovery-receiver"));
+    copy_recovery_leaf(&backup_poller, &copy.dir.join("recovery-poller"));
+    assert!(Command::new("pg_restore")
+        .args([
+            "--single-transaction",
+            "--exit-on-error",
+            "-U",
+            "postgres",
+            "-h"
+        ])
+        .arg(&copy.dir)
+        .args(["-p", "5432", "-d", "postgres"])
+        .arg(&dump)
+        .status()
+        .unwrap()
+        .success());
+    let (restored, restored_task) = copy.connect().await;
+    assert_eq!(recovery_inventory(&restored).await, source_inventory);
+    assert_eq!(
+        restored
+            .query_one(enrollment_query, &[])
+            .await
+            .unwrap()
+            .get::<_, String>(0),
+        pending_digest
+    );
+    assert_eq!(
+        restored
+            .execute("DELETE FROM agent_enrollments", &[])
+            .await
+            .unwrap(),
+        1
+    );
+
+    let (mut copy_server, copy_api, copy_receiver) =
+        recovery_server(&copy, target, ca_pin, receiver_pin, poller_pin).await;
+    for (id, expected) in [
+        (ids[0], "registered"),
+        (ids[1], "revoked"),
+        (ids[2], "unregistered"),
+    ] {
+        let path = format!("/api/hosts/{id}/agent-enrollment");
+        let (status, data, _) = admin_api(copy_api, &path, LAB_ADMIN, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(data["status"], expected);
+    }
+    // A previously consumed enrollment and a pending source token may not
+    // authorize enrollment on the restored listener.
+    for (token, payload) in [
+        (&active_token, active_body),
+        (&pending_token, pending_body),
+    ] {
+        assert_eq!(
+            request(copy_receiver, tls.clone(), REGISTER_PATH, token, payload)
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    let old_poll = format!("/api/hosts/{}/poll", ids[1]);
+    assert_eq!(
+        admin_api(copy_api, &old_poll, LAB_ADMIN, Some("{}")).await.0,
+        StatusCode::CONFLICT
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), listener.accept())
+            .await
+            .is_err()
+    );
+    recovery_pull(&listener, peer_tls, poller_pin, copy_api, &poll, 47).await;
+    let values: Vec<f64> = restored
+        .query("SELECT value FROM samples ORDER BY value", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(values, vec![17.0, 47.0]);
+
+    let active_pin: String = restored
+        .query_one(
+            "SELECT encode(leaf_pin,'hex') FROM agent_registrations WHERE host_id=$1",
+            &[&ids[0]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let revoke_path = format!("/api/hosts/{}/agent-enrollment/revoke", ids[0]);
+    let revoke_body = json!({"revision":1,"leaf_pin":active_pin}).to_string();
+    assert_eq!(
+        admin_api(copy_api, &revoke_path, LAB_ADMIN, Some(&revoke_body))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let after = recovery_inventory(&restored).await;
+    assert_eq!(
+        admin_api(copy_api, &poll, LAB_ADMIN, Some("{}")).await.0,
+        StatusCode::CONFLICT
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), listener.accept())
+            .await
+            .is_err()
+    );
+    assert_eq!(recovery_inventory(&restored).await, after);
+    assert_eq!(recovery_inventory(&db).await, source_inventory);
+    assert_eq!(
+        db.query_one(enrollment_query, &[])
+            .await
+            .unwrap()
+            .get::<_, String>(0),
+        pending_digest
+    );
+    copy_server.kill().await.unwrap();
+    drop(restored);
+    restored_task.await.unwrap().unwrap();
+    drop(db);
+    db_task.await.unwrap().unwrap();
+    println!("PASS restored CA, receiver, poller and registry authorize mTLS pull; revoked / pending source credentials rejected; source unchanged");
 }
