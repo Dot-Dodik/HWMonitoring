@@ -124,18 +124,34 @@ def missing_wal_probe(folder, base, archive, cutoff, post, env, restored_env):
     bad_env = dict(env, PGPORT=str(blocked_port))
     log = folder / "missing-wal.log"
     try:
-        result = sp.run(ctl(bad, "-l", log, "-o", f"-k '' -h {LOCAL} -p {blocked_port}", "start"),
-                        env=bad_env, stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=75)
-        assert result.returncode != 0, "missing-WAL recovery unexpectedly started"
-        lines = log.read_text().splitlines()
-        assert any("recovery ended before configured recovery target was reached" in line for line in lines), (
-            "expected named-target recovery failure not found")
-        assert any(cutoff in line and "No such file" in line for line in lines), (
-            "expected missing archived segment not found")
-        assert not any('recovery stopping at restore point "hwmon_cutoff"' in line for line in lines)
-        assert not (bad / "postmaster.pid").exists()
-        assert sp.run(["pg_isready", "-q", "-h", LOCAL, "-p", str(blocked_port)],
-                      env=bad_env, timeout=5).returncode == 2
+        # pg_ctl startup status is not a reliable oracle for the final
+        # outcome of archive recovery. Start one process without waiting
+        # and observe it until the specific fatal target error and exit.
+        sp.run(["pg_ctl", "-D", bad, "-s", "-W", "-l", log,
+                "-o", f"-k '' -h {LOCAL} -p {blocked_port}", "start"],
+               env=bad_env, stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=15, check=True)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            ready = sp.run(["pg_isready", "-q", "-t", "1", "-h", LOCAL, "-p", str(blocked_port)],
+                           env=bad_env, timeout=5).returncode
+            assert ready in (1, 2), "missing-WAL instance accepted connections"
+            lines = log.read_text().splitlines() if log.exists() else []
+            assert not any("database system is ready to accept" in line
+                           or "selected new timeline" in line
+                           or "archive recovery complete" in line
+                           or 'recovery stopping at restore point "hwmon_cutoff"' in line
+                           for line in lines), "missing-WAL instance reached readiness or promotion"
+            fatal = any("recovery ended before configured recovery target was reached" in line
+                        for line in lines)
+            if fatal and not (bad / "postmaster.pid").exists():
+                assert sp.run(["pg_isready", "-q", "-t", "1", "-h", LOCAL, "-p", str(blocked_port)],
+                              env=bad_env, timeout=5).returncode == 2
+                assert any(cutoff in line and "No such file" in line for line in lines), (
+                    "expected missing archived segment not found")
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError("missing WAL did not produce the required fatal target error and orderly process exit")
     finally:
         stop(bad, bad_env)
     shutil.rmtree(bad)
