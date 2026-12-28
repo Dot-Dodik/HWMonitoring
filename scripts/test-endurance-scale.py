@@ -145,6 +145,25 @@ def mixed_http(port, token, admin, sql, server, data_dir):
     return inventory
 
 
+def publish_inventory(sql):
+    """Refresh fixture checks before making enabled hosts visible to the stale worker."""
+    require(sql("SELECT count(*) FROM monitored_hosts") == "0",
+            "scale fixture inventory was published prematurely")
+    # The worker must not see a stale, enabled host between these operations.
+    # Rollback on any error; no retry or modification of the production worker.
+    sql("""BEGIN;
+        UPDATE checks SET seen=now() WHERE site='synthetic';
+        INSERT INTO monitored_hosts(site,host,last_seen)
+            SELECT DISTINCT site,host,now() FROM checks WHERE site='synthetic';
+        COMMIT;""")
+    require(sql("SELECT count(*) FROM monitored_hosts WHERE site='synthetic' AND status='enabled'") == str(HOSTS),
+            "scale fixture enabled inventory mismatch")
+    require(sql("""SELECT count(*) FROM checks WHERE site='synthetic'
+        AND (seen<now()-interval '180 seconds' OR state IS DISTINCT FROM 'OK')""") == "0",
+            "scale fixture freshness or initial state mismatch")
+    sql("ANALYZE monitored_hosts; ANALYZE checks")
+
+
 def exercise(port, token, admin, sql, server):
     data_dir = Path(sql("SHOW data_directory"))
     initial_free = shutil.disk_usage(data_dir).free
@@ -194,10 +213,7 @@ def exercise(port, token, admin, sql, server):
     db_bytes = int(sql("SELECT pg_database_size(current_database())"))
     # Populate enabled inventory after the direct SQL history is in place.
     # This is fixture setup, not measured HTTP ingestion.
-    sql("""INSERT INTO monitored_hosts(site,host,last_seen)
-        SELECT DISTINCT site,host,now() FROM checks
-        WHERE site='synthetic'""")
-    sql("UPDATE checks SET seen=now() WHERE site='synthetic'; ANALYZE monitored_hosts; ANALYZE checks")
+    publish_inventory(sql)
     mixed_http(port, token, admin, sql, server, data_dir)
     # Total observations remains unchanged, but one series loses one
     # observation and another gains one. The per-series audit must reject it.
