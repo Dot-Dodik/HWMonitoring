@@ -1657,8 +1657,14 @@ async fn m_tls_registry_and_pki_restore_preserves_pull_and_revocation() {
     let leaf = source.dir.join("recovery-receiver");
     let poller = source.dir.join("recovery-poller");
     let ca_pin = provision(&ca, "site-a").unwrap();
-    let receiver_pin =
-        issue_local(&ca, &leaf, "site-a", ca_pin, LocalRole::Receiver("127.0.0.1")).unwrap();
+    let receiver_pin = issue_local(
+        &ca,
+        &leaf,
+        "site-a",
+        ca_pin,
+        LocalRole::Receiver("127.0.0.1"),
+    )
+    .unwrap();
     let poller_pin = issue_local(&ca, &poller, "site-a", ca_pin, LocalRole::Poller).unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1683,15 +1689,7 @@ async fn m_tls_registry_and_pki_restore_preserves_pull_and_revocation() {
     let der = source.dir.join("synthetic-agent.pkcs8");
     let pending_csr = source.dir.join("pending-agent.csr");
     assert!(Command::new("openssl")
-        .args([
-            "req",
-            "-new",
-            "-newkey",
-            "rsa:4096",
-            "-nodes",
-            "-sha256",
-            "-subj"
-        ])
+        .args(["req", "-new", "-newkey", "rsa:4096", "-nodes", "-sha256", "-subj"])
         .arg(format!("/CN={ACTIVE_UUID}"))
         .arg("-keyout")
         .arg(&key)
@@ -1899,10 +1897,7 @@ async fn m_tls_registry_and_pki_restore_preserves_pull_and_revocation() {
     }
     // A previously consumed enrollment and a pending source token may not
     // authorize enrollment on the restored listener.
-    for (token, payload) in [
-        (&active_token, active_body),
-        (&pending_token, pending_body),
-    ] {
+    for (token, payload) in [(&active_token, active_body), (&pending_token, pending_body)] {
         assert_eq!(
             request(copy_receiver, tls.clone(), REGISTER_PATH, token, payload)
                 .await
@@ -1913,7 +1908,9 @@ async fn m_tls_registry_and_pki_restore_preserves_pull_and_revocation() {
 
     let old_poll = format!("/api/hosts/{}/poll", ids[1]);
     assert_eq!(
-        admin_api(copy_api, &old_poll, LAB_ADMIN, Some("{}")).await.0,
+        admin_api(copy_api, &old_poll, LAB_ADMIN, Some("{}"))
+            .await
+            .0,
         StatusCode::CONFLICT
     );
     assert!(
