@@ -13,6 +13,10 @@ recovered() {
     docker compose --project-directory "$PWD" --env-file "$tmp/lab.env" \
         -p "restore-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -f "$tmp/compose.omv-lab.yaml" "$@"
 }
+recovered_wrong_key() {
+    docker compose --project-directory "$PWD" --env-file "$tmp/wrong-key.env" \
+        -p "restore-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -f "$tmp/compose.omv-lab.yaml" "$@"
+}
 cleanup() {
     if test -f "$tmp/lab.env" && test -f "$tmp/compose.omv-lab.yaml"; then
         recovered down -v || true
@@ -422,9 +426,52 @@ auth_snapshot recovered > "$tmp/auth-restored"
 cmp "$tmp/auth-original" "$tmp/auth-restored"
 check_totp recovered 6
 test "$(factor_step recovered)" = "$original_step"
+
+# Fault injection is restricted to the disposable restored project. Keep the
+# original env and CA unchanged; use a separately generated key in a private
+# env file and recreate only server/gateway, never the source or its database.
+key_fault_start=$(monotonic_ns)
+python3 - "$tmp/lab.env" "$tmp/wrong-key.env" <<'PYKEY'
+import base64,re,secrets,sys
+from pathlib import Path
+src,dst=map(Path,sys.argv[1:])
+assert src.stat().st_mode & 0o077 == 0
+lines=src.read_text().splitlines()
+keys=[line for line in lines if line.startswith("TOTP_STORAGE_KEY=")]
+assert len(keys)==1
+old=keys[0].split("=",1)[1]
+assert re.fullmatch(r"[A-Za-z0-9_-]{43}",old)
+wrong=base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+assert wrong!=old
+with dst.open("x") as f:
+    f.write("\n".join("TOTP_STORAGE_KEY="+wrong if line==keys[0] else line for line in lines)+"\n")
+assert dst.stat().st_mode & 0o077 == 0
+PYKEY
+recovered_wrong_key up -d --no-build --force-recreate --no-deps --wait --wait-timeout 180 server gateway
+test "$(running_image recovered)" = "$source_image"
+check_https restored
+check_sessions wrong-key
+test "$(session_count recovered)" = 1
+check_totp recovered 5
+test "$(factor_step recovered)" = "$original_step"
+# Verify the expected single recovery-code consumption and the rate limiter
+# separately. Everything else in the authentication snapshot must match.
+auth_snapshot recovered > "$tmp/auth-wrong-key"
+grep -vE '^totp_(recovery_codes|login_limits)\|' "$tmp/auth-original" > "$tmp/auth-original-stable"
+grep -vE '^totp_(recovery_codes|login_limits)\|' "$tmp/auth-wrong-key" > "$tmp/auth-wrong-key-stable"
+cmp "$tmp/auth-original-stable" "$tmp/auth-wrong-key-stable"
+test "$(recovered exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon \
+    -c "SELECT attempts FROM totp_login_limits WHERE provider='local' AND subject='hwadmin'")" = 1
+recovered up -d --no-build --force-recreate --no-deps --wait --wait-timeout 180 server gateway
+test "$(running_image recovered)" = "$source_image"
+check_https restored
+auth_snapshot recovered > "$tmp/auth-key-corrected"
+cmp "$tmp/auth-wrong-key" "$tmp/auth-key-corrected"
+key_fault_end=$(monotonic_ns)
+
 check_sessions restore
 test "$(session_count recovered)" = 0
-check_totp recovered 5
+check_totp recovered 4
 test "$(factor_step recovered)" -gt "$original_step"
 test "$(check_samples recovered)" = "$sample_digest"
 sessions_verified=$(monotonic_ns)
@@ -433,7 +480,7 @@ queue_snapshot recovered > "$tmp/queues-before-write"
 cmp "$tmp/queues-original" "$tmp/queues-before-write"
 python3 tests/omv-restore-write.py "$tmp/root.crt" "$tmp/lab.env" "$tmp/session.json"
 test "$(session_count recovered)" = 0
-check_totp recovered 4
+check_totp recovered 3
 verify_new_ids
 test "$(recovered exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon \
     -c "SELECT count(*),count(DISTINCT s.check_id),count(*) FILTER(WHERE s.value=c.value AND s.state=c.state)
@@ -468,11 +515,11 @@ check_fleet source_lab > "$tmp/fleet-source-after-copy"
 cmp "$tmp/fleet-original" "$tmp/fleet-source-after-copy"
 echo 'PASS fleet oracle and full stored identities after restart, restore, copy write and source restart'
 test "$(check_samples source_lab)" = "$sample_digest"
-python3 - "$restore_started" "$db_verified" "$tls_verified" "$api_verified" "$https_verified" "$sessions_verified" "$write_verified" "$backup_started" "$backup_finished" "$backup_bytes" <<'PYTIMING'
+python3 - "$restore_started" "$db_verified" "$tls_verified" "$api_verified" "$https_verified" "$sessions_verified" "$write_verified" "$backup_started" "$backup_finished" "$backup_bytes" "$key_fault_start" "$key_fault_end" <<'PYTIMING'
 import json,sys
-start,db,tls,api,https,sessions,write,backup_start,backup_end,backup_bytes=map(int,sys.argv[1:])
+start,db,tls,api,https,sessions,write,backup_start,backup_end,backup_bytes,key_fault_start,key_fault_end=map(int,sys.argv[1:])
 assert backup_start <= backup_end <= start and backup_bytes > 0
-assert start <= db <= tls <= api <= https <= sessions <= write
+assert start <= db <= tls <= api <= https <= key_fault_start <= key_fault_end <= sessions <= write
 print("restore_compose_seconds=" + str(round((api-start)/1e9,3)))
 print(json.dumps(dict(profile="compose-fresh-volume-restore", db_verified_seconds=round((db-start)/1e9,3),
     tls_verified_seconds=round((tls-start)/1e9,3), http_read_verified_seconds=round((api-start)/1e9,3),
@@ -489,7 +536,11 @@ print(json.dumps(dict(profile="compose-fresh-volume-restore", db_verified_second
     copy_sessions_revoked=True, source_session_state_unchanged=True,
     totp_enabled_restored=True, archived_totp_factor_decrypted=True, totp_replay_rejected=True,
     recovery_code_replay_rejected=True, source_totp_state_unchanged=True,
-    source_recovery_codes_remaining=6, copy_recovery_codes_remaining=4,
+    source_recovery_codes_remaining=6, copy_recovery_codes_remaining=3,
+    wrong_totp_storage_key_rejected=True, wrong_key_recovery_once=True,
+    archived_key_reapplied=True, wrong_key_other_auth_state_unchanged=True,
+    key_fault_seconds=round((key_fault_end-key_fault_start)/1e9,3),
+    restored_write_verified_seconds_excluding_key_fault=round((write-start-key_fault_end+key_fault_start)/1e9,3),
     pre_restore_samples=3, recovered_samples=3, sample_digest_matches=True, actual_image_matches=True,
     damaged_backup_rejected=True, no_resend=True, full_vm_restore=False,
     https_dashboard_verified=True, untrusted_ca_rejected=True,

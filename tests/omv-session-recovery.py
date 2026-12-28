@@ -144,7 +144,7 @@ def run(phase, lab, env, statefile):
         state = {"password": password, "active": active, "revoked": revoked,
                  "pre_policy": initial, "secret": secret, "enroll_step": step,
                  "used_recovery": codes[0], "copy_recovery": codes[2],
-                 "write_recovery": codes[3]}
+                 "write_recovery": codes[3], "wrong_key_recovery": codes[4]}
         check_active(lab, state)
         with statefile.open("x") as stream:
             json.dump(state, stream)
@@ -156,6 +156,22 @@ def run(phase, lab, env, statefile):
     check_active(lab, state)
     if phase in ("restart", "source-after-copy"):
         print("PASS " + phase + " active session retained and previously revoked session rejected")
+    elif phase == "wrong-key":
+        # A syntactically valid but different storage key must not allow a
+        # six-digit TOTP proof or make password/static-token access possible.
+        # Recovery codes are independent one-time proofs by design.
+        primary = {"username": "hwadmin", "password": state["password"]}
+        lab.request("POST", LOGIN, 428, payload=primary)
+        code = totp_code(state["secret"], int(time.time()) // 30)
+        lab.request("POST", LOGIN, 503, payload=dict(primary, second_factor=code))
+        lab.request("POST", LOGIN, 401, payload=dict(primary, second_factor=state["used_recovery"]))
+        emergency = lab.login(state["password"], factor=state["wrong_key_recovery"])
+        assert emergency not in (state["active"], state["revoked"], state["pre_policy"])
+        lab.dashboard(emergency)
+        lab.logout(emergency)
+        lab.request("POST", LOGIN, 401, payload=dict(primary, second_factor=state["wrong_key_recovery"]))
+        check_active(lab, state)
+        print("PASS wrong TOTP storage key returns 503; password-only/used recovery rejected; one-time recovery still usable")
     elif phase == "restore":
         # The archived enabled policy must require MFA, and previously used
         # recovery proofs must remain consumed in the independent database.
@@ -165,6 +181,7 @@ def run(phase, lab, env, statefile):
         })
         lab.request("POST", LOGIN, 428, payload=primary)
         lab.request("POST", LOGIN, 401, payload=dict(primary, second_factor=state["used_recovery"]))
+        lab.request("POST", LOGIN, 401, payload=dict(primary, second_factor=state["wrong_key_recovery"]))
         lab.logout(state["active"])
 
         # A real TOTP code proves decryption of the archived factor with the
@@ -196,6 +213,6 @@ if __name__ == "__main__":
     assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
     os.umask(0o077)
     phase, ca, env, statefile = sys.argv[1:]
-    assert phase in ("seed", "restart", "restore", "source-after-copy")
+    assert phase in ("seed", "restart", "wrong-key", "restore", "source-after-copy")
     # Every phase uses the same archived loopback CA, never system trust.
     run(phase, Lab(ca), Path(env), Path(statefile))
