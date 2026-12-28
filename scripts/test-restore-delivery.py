@@ -75,7 +75,10 @@ def channels_disabled(sql):
        AND (SELECT cardinality(enabled)=0 FROM delivery_channels)""") == "t"
 
 
-def exercise(folder, env, _port, _agent, _admin, sql, server, *, ack_loss=False):
+def exercise(folder, env, _port, _agent, _admin, sql, server, *, ack_loss=None):
+    assert ack_loss in (None, "webhook", "smtp")
+    webhook_loss = ack_loss == "webhook"
+    smtp_loss = ack_loss == "smtp"
     assert env["PGHOST"] == LOCAL and env["PGDATABASE"] == "postgres"
     assert channels_disabled(sql)
     server_sha = binary_digest(server)
@@ -108,6 +111,7 @@ def exercise(folder, env, _port, _agent, _admin, sql, server, *, ack_loss=False)
     close_first = threading.Event()
     effects = {}
     event_times = []
+    smtp_times = []
     fault = {}
 
     class Receiver(BaseHTTPRequestHandler):
@@ -131,9 +135,9 @@ def exercise(folder, env, _port, _agent, _admin, sql, server, *, ack_loss=False)
                 calls.append((self.path, key, payload))
                 if self.path == "/events":
                     event_times.append(time.time())
-                    if first:
+                    if webhook_loss and first:
                         fault["accepted_monotonic"] = time.monotonic()
-            if ack_loss and self.path == "/events" and first:
+            if webhook_loss and self.path == "/events" and first:
                 # Model one provider effect accepted before the sender receives an ACK.
                 # A killed sender never gets the response; the second identical key
                 # is accepted by this idempotent simulator without a second effect.
@@ -164,6 +168,17 @@ def exercise(folder, env, _port, _agent, _admin, sql, server, *, ack_loss=False)
                         assert len(body) < 100
                     with calls_lock:
                         calls.append(("smtp", recipient, b"".join(body)))
+                        smtp_times.append(time.time())
+                        first = len(smtp_times) == 1
+                        if smtp_loss and first:
+                            fault["accepted_monotonic"] = time.monotonic()
+                    if smtp_loss and first:
+                        # SMTP has no provider idempotency guarantee. A receiver can
+                        # accept DATA but lose its final 250 response; both accepts
+                        # are counted as effects in this lab fixture.
+                        committed.set()
+                        assert close_first.wait(10), "lab sender was not stopped"
+                        return
                 self.wfile.write(b"250 OK\r\n")
 
     def count_calls():
@@ -177,20 +192,24 @@ def exercise(folder, env, _port, _agent, _admin, sql, server, *, ack_loss=False)
         assert count_calls() == 0 and queue_snapshot(restored) == before
 
     expected_calls = 5 if ack_loss else 4
-    expected_attempt = 4 if ack_loss else 3
+    expected_attempt = 4 if webhook_loss else 3
+    target_times = smtp_times if smtp_loss else event_times
 
     def crash_after_accept(_p, _a, _ad, _q, copy_server):
         assert binary_digest(copy_server) == server_sha
-        assert committed.wait(5), "webhook did not reach the local simulator"
-        # Finish the other three deliveries before killing the sender. The webhook
+        assert committed.wait(5), "delivery did not reach the local simulator"
+        # Finish the other three deliveries before killing the sender. The target
         # has not received its response and is still in its original 30s lease.
         deadline = fault["accepted_monotonic"] + 5
-        while queue_counts(restored)[0] != "12|0|6|3|3":
+        leased_counts = ("12|0|5|3|4", "4|0|2|1|1") if smtp_loss else ("12|0|6|3|3", "4|0|1|1|2")
+        while queue_counts(restored) != leased_counts:
             assert copy_server.poll() is None and time.monotonic() < deadline
             time.sleep(.1)
-        attempts, due, delivered = restored("""SELECT q.attempts,extract(epoch FROM q.due),
-            q.delivered IS NOT NULL FROM webhook_queue q JOIN notifications n ON n.id=q.notification
-            WHERE n.state='CRIT'""").split("|")
+        table = "contact_queue" if smtp_loss else "webhook_queue"
+        channel = "AND q.channel='email'" if smtp_loss else ""
+        attempts, due, delivered = restored(f"""SELECT q.attempts,extract(epoch FROM q.due),
+            q.delivered IS NOT NULL FROM {table} q JOIN notifications n ON n.id=q.notification
+            WHERE n.state='CRIT' {channel}""").split("|")
         assert attempts == "3" and delivered == "f"
         fault["lease"] = float(due)
         assert 20 < fault["lease"]-time.time() <= 30
@@ -215,14 +234,16 @@ def exercise(folder, env, _port, _agent, _admin, sql, server, *, ack_loss=False)
             time.sleep(.1)
         assert queue_counts(restored) == ("12|0|6|3|3", "4|0|2|1|1")
         assert queue_snapshot(restored, immutable=True) == immutable
-        assert restored("""SELECT count(*) FROM contact_queue q JOIN notifications n ON n.id=q.notification
-            WHERE n.state='CRIT' AND q.attempts=3 AND q.due IS NULL AND q.delivered IS NOT NULL""") == "3"
+        email_attempt = 4 if smtp_loss else 3
+        assert restored(f"""SELECT count(*) FROM contact_queue q JOIN notifications n ON n.id=q.notification
+            WHERE n.state='CRIT' AND q.attempts=CASE WHEN q.channel='email' THEN {email_attempt} ELSE 3 END
+            AND q.due IS NULL AND q.delivered IS NOT NULL""") == "3"
         assert restored(f"""SELECT count(*) FROM webhook_queue q JOIN notifications n ON n.id=q.notification
             WHERE n.state='CRIT' AND q.attempts={expected_attempt} AND q.due IS NULL AND q.delivered IS NOT NULL
             AND q.response=204""") == "1"
         assert count_calls() == expected_calls
         if ack_loss:
-            assert len(event_times) == 2 and event_times[1] >= fault["lease"]
+            assert len(target_times) == 2 and target_times[1] >= fault["lease"]
 
     started = time.monotonic()
     with ThreadingHTTPServer((LOCAL, 0), Receiver) as http, socketserver.TCPServer((LOCAL, 0), MailReceiver) as smtp:
@@ -255,10 +276,10 @@ def exercise(folder, env, _port, _agent, _admin, sql, server, *, ack_loss=False)
                 assert not worker.is_alive()
 
     assert Counter(x[0] for x in calls) == Counter(
-        {"/events": 2 if ack_loss else 1, "/wa": 1, "/tg": 1, "smtp": 1})
+        {"/events": 2 if webhook_loss else 1, "/wa": 1, "/tg": 1, "smtp": 2 if smtp_loss else 1})
     assert len(effects) == 3  # One simulated effect per distinct HTTP path/key.
     if ack_loss:
-        first, second = (x for x in calls if x[0] == "/events")
+        first, second = (x for x in calls if x[0] == ("smtp" if smtp_loss else "/events"))
         assert first == second
     for path, key, payload in calls:
         if path == "/events":
@@ -279,13 +300,16 @@ def exercise(folder, env, _port, _agent, _admin, sql, server, *, ack_loss=False)
     assert binary_digest(server) == server_sha
     with archive.open("rb") as f:
         assert hashlib.file_digest(f, "sha256").hexdigest() == archive_sha
-    print(json.dumps(dict(profile="restore-delivery-ack-loss" if ack_loss else
-        "restore-delivery-explicit-loopback-activation",
-        sender_killed_after_provider_accept=ack_loss, natural_lease_preserved=ack_loss,
-        webhook_requests=2 if ack_loss else 1, simulated_webhook_effects=1,
-        retry_after_natural_lease=ack_loss, archive_unchanged=True,
+    profile = ("restore-delivery-smtp-ack-loss" if smtp_loss else
+               "restore-delivery-ack-loss" if webhook_loss else "restore-delivery-explicit-loopback-activation")
+    print(json.dumps(dict(profile=profile,
+        sender_killed_after_provider_accept=bool(ack_loss), natural_lease_preserved=bool(ack_loss),
+        webhook_requests=2 if webhook_loss else 1, simulated_webhook_effects=1,
+        smtp_requests=2 if smtp_loss else 1, simulated_smtp_acceptances=2 if smtp_loss else 1,
+        smtp_duplicate_acceptance_expected=smtp_loss,
+        retry_after_natural_lease=bool(ack_loss), archive_unchanged=True,
         lease_seconds=30 if ack_loss else None,
-        retry_after_accept_seconds=round(event_times[1]-event_times[0], 3) if ack_loss else None,
+        retry_after_accept_seconds=round(target_times[1]-target_times[0], 3) if ack_loss else None,
         archived_contact_rows=12, archived_webhook_rows=4,
         disabled_copy_no_calls=True, explicit_pending_delivered=4,
         previously_delivered_unchanged=4, terminal_failed_unchanged=4,
@@ -299,8 +323,8 @@ def exercise(folder, env, _port, _agent, _admin, sql, server, *, ack_loss=False)
 
 
 if __name__ == "__main__":
-    assert sys.argv[1:] in ([], ["--ack-loss"])
-    ack_loss = bool(sys.argv[1:])
+    assert sys.argv[1:] in ([], ["--ack-loss"], ["--smtp-ack-loss"])
+    ack_loss = {"--ack-loss": "webhook", "--smtp-ack-loss": "smtp"}.get(sys.argv[1] if len(sys.argv) > 1 else "")
     if ack_loss:
         assert os.environ.get("GITHUB_ACTIONS") == "true"
         assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"

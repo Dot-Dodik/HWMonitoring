@@ -157,6 +157,7 @@ jobs:
           python3 scripts/test-online-backup.py
           python3 scripts/test-restore-delivery.py
           python3 scripts/test-restore-delivery.py --ack-loss
+          python3 scripts/test-restore-delivery.py --smtp-ack-loss
           python3 scripts/test-pitr.py
           python3 scripts/test-retention-restore.py
           python3 scripts/benchmark.py
