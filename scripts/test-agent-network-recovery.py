@@ -202,6 +202,7 @@ def fleet_exercise(port, agent, _admin, sql, server):
 
         expected = {}
         latest = {}
+        pending = set()
         for host, records in forwarded.items():
             paths = [r[0] for r in records]
             expected_paths = ["/api/ingest", "/api/replay", "/api/ingest", "/api/replay", "/api/replay"] if host in lost_hosts else ["/api/ingest", "/api/replay", "/api/replay"]
@@ -215,6 +216,13 @@ def fleet_exercise(port, agent, _admin, sql, server):
             latest[host] = fresh[-1][1]
             for path, stamp, body, _ in records:
                 data = json.loads(body)
+                if path == "/api/ingest":
+                    # Native Linux reports CPU.iowait and, if present, Swap.
+                    # They are discovered as pending until the operator accepts them.
+                    extras = data["services"]
+                    assert "CPU.iowait" in extras and set(extras) <= {"CPU.iowait", "Swap"}
+                    assert all(math.isfinite(v) and 0 <= v <= 100 for v in extras.values())
+                    pending.update((host, service) for service in extras)
                 for service, field in (("CPU", "cpu"), ("Memory", "memory"), ("Filesystem /", "disk")):
                     value = float(data[field])
                     assert math.isfinite(value) and 0 <= value <= 100
@@ -252,7 +260,18 @@ def fleet_exercise(port, agent, _admin, sql, server):
                 JOIN samples s ON s.check_id=c.id AND s.sample_ms=e.stamp
                 WHERE c.site='spoollab' AND c.value IS NOT DISTINCT FROM s.value
                  AND c.state=s.state AND c.decision='active'""") == "300"
-            assert sql("SELECT count(*) FROM checks") == "300"
+            inventory = {(h, svc, "active") for h in hosts
+                         for svc in ("CPU", "Memory", "Filesystem /")}
+            inventory.update((h, svc, "new") for h, svc in pending)
+            fixtures = ",".join(f"('{h}','{svc}','{decision}')"
+                               for h, svc, decision in sorted(inventory))
+            assert sql(f"""WITH expected(host,service,decision) AS (VALUES {fixtures}),
+                actual AS (SELECT host,service,decision FROM checks WHERE site='spoollab')
+                SELECT count(*) FROM expected e FULL JOIN actual a USING(host,service)
+                WHERE e.host IS NULL OR a.host IS NULL OR a.decision IS DISTINCT FROM e.decision""") == "0"
+            assert sql("SELECT count(*) FROM checks") == str(len(inventory))
+            assert sql("""SELECT count(*) FROM samples s JOIN checks c ON c.id=s.check_id
+                WHERE c.decision<>'active'""") == "0"
             assert sql("SELECT count(*) FROM monitored_hosts") == "100"
 
         audit()
@@ -274,7 +293,8 @@ def fleet_exercise(port, agent, _admin, sql, server):
             agent_processes=350, connection_refused=200, offline_files=200,
             replay_ack_lost=len(lost), fresh_reports=150, historical_reports=200,
             replay_requests_including_lost_and_retry=250, explicit_duplicate_replay_requests=200, replay_ack_retry_duplicates=50,
-            unique_samples=1050, current_samples=450, backlog_drained=True,
+            unique_samples=1050, current_samples=450, active_services=300,
+            pending_discovered_services=len(pending), pending_samples=0, backlog_drained=True,
             exact_values_and_timestamps=True, sample_and_live_state_unchanged=True,
             agent_executable_sha256=agent_sha, server_binary_sha256=server_sha,
             offline_seconds=round(refused_seconds,3),
