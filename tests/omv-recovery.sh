@@ -164,6 +164,79 @@ session_count() {
 check_sessions() {
     python3 tests/omv-session-recovery.py "$1" "$tmp/root.crt" "$tmp/lab.env" "$tmp/session.json"
 }
+# No delivery worker may become enabled in either stack, even if queued
+# synthetic work is overdue. Inspect flags and actual container environment.
+check_delivery_disabled() {
+    cid=$("$1" ps -q server)
+    test -n "$cid"
+    docker inspect "$cid" --format '{{json .Config.Env}}' | python3 -c '
+import json,sys
+blocked={"WHATSAPP_URL","TELEGRAM_URL","SMTP_URL","WEBHOOK_URL","WEBHOOK_ID"}
+assert not any(k in blocked and v for k,_,v in (entry.partition("=") for entry in json.load(sys.stdin)))
+'
+    flags=$("$1" exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon \
+        -c "SELECT (SELECT enabled='{}'::text[] FROM delivery_channels WHERE singleton)
+            AND (SELECT channel IS NULL FROM webhook_config WHERE singleton)")
+    test "$flags" = t
+}
+queue_snapshot() {
+    "$1" exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon <<'SQL'
+SET timezone = 'UTC';
+SELECT format(
+    'SELECT %L,count(*),sha256(convert_to(coalesce(string_agg(payload,chr(10) ORDER BY payload COLLATE "C"),''''),''UTF8'')) FROM (SELECT to_jsonb(t)::text AS payload FROM %I.%I t) rows_to_hash',
+    tablename,schemaname,tablename)
+FROM pg_tables WHERE schemaname='public'
+ AND tablename IN ('contact_queue','webhook_queue','host_cardbook')
+ORDER BY tablename
+\gexec
+SQL
+}
+check_queue_states() {
+    states=$("$1" exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon <<'SQL'
+SELECT count(*),count(*) FILTER(WHERE due<=now() AND delivered IS NULL AND attempts=2),
+       count(*) FILTER(WHERE due IS NULL AND delivered IS NOT NULL AND attempts=3),
+       count(*) FILTER(WHERE due IS NULL AND delivered IS NULL AND attempts=5)
+FROM contact_queue;
+SELECT count(*),count(*) FILTER(WHERE due<=now() AND delivered IS NULL AND attempts=2),
+       count(*) FILTER(WHERE due IS NULL AND delivered IS NOT NULL AND attempts=3 AND response=204),
+       count(*) FILTER(WHERE due IS NULL AND delivered IS NULL AND attempts=5 AND response=503)
+FROM webhook_queue;
+SQL
+)
+    test "$states" = '3|1|1|1
+3|1|1|1'
+}
+sequences() {
+    "$1" exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon <<'SQL'
+SELECT format('SELECT %L,last_value,is_called FROM %I.%I',
+       sequencename,schemaname,sequencename)
+FROM pg_sequences WHERE schemaname='public' ORDER BY sequencename
+\gexec
+SQL
+}
+verify_new_ids() {
+    recovered exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon <<'SQL' |
+SELECT 'monitored_hosts_id_seq',count(*),min(id) FROM monitored_hosts WHERE site='restore-write';
+SELECT 'checks_id_seq',count(*),min(id) FROM checks WHERE site='restore-write';
+SELECT 'events_id_seq',count(*),min(e.id) FROM events e JOIN checks c ON c.id=e.check_id WHERE c.site='restore-write';
+SELECT 'notifications_id_seq',count(*),min(n.id) FROM notifications n JOIN checks c ON c.id=n.check_id WHERE c.site='restore-write';
+SQL
+    python3 -c '
+import sys
+limits={}
+for line in open(sys.argv[1]):
+    name,value,called=line.strip().split("|")
+    limits[name]=(int(value),called)
+expected={"monitored_hosts_id_seq":1,"checks_id_seq":3,"events_id_seq":3,"notifications_id_seq":2}
+seen=set()
+for line in sys.stdin:
+    name,count,first=line.strip().split("|")
+    assert name not in seen and int(count)==expected[name]
+    assert limits[name][1]=="t" and int(first)>limits[name][0], "restored sequence reused pre-backup ID"
+    seen.add(name)
+assert seen==expected.keys()
+' "$tmp/sequences-original"
+}
 monotonic_ns() { python3 -c 'import time; print(time.monotonic_ns())'; }
 
 cp .git/omv-lab-root.crt "$tmp/root.crt"
@@ -174,11 +247,18 @@ source_image=$(running_image source_lab)
 test -n "$source_image"
 check_dashboard source_lab
 check_published_ports source_lab
+check_delivery_disabled source_lab
 check_https source
 check_sessions seed
 test "$(session_count source_lab)" = 1
 auth_snapshot source_lab > "$tmp/auth-original"
 source_lab stop gateway server
+source_lab exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon \
+    < tests/omv-recovery-queues.sql >/dev/null
+check_queue_states source_lab
+queue_snapshot source_lab > "$tmp/queues-original"
+sequences source_lab > "$tmp/sequences-original"
+test -s "$tmp/sequences-original"
 sample_digest=$(check_samples source_lab)
 test "${#sample_digest}" -eq 64
 snapshot source_lab > "$tmp/original"
@@ -208,6 +288,10 @@ test "$(check_samples source_lab)" = "$sample_digest"
 source_lab exec -T gateway cat /data/caddy/pki/authorities/local/root.crt > "$tmp/restarted.crt"
 cmp "$tmp/root.crt" "$tmp/restarted.crt"
 check_published_ports source_lab
+check_delivery_disabled source_lab
+check_queue_states source_lab
+queue_snapshot source_lab > "$tmp/queues-restart"
+cmp "$tmp/queues-original" "$tmp/queues-restart"
 check_https restart
 check_sessions restart
 auth_snapshot source_lab > "$tmp/auth-restart"
@@ -224,6 +308,11 @@ recovered up -d --wait --wait-timeout 180 db
 recovered exec -T db pg_restore --single-transaction --exit-on-error -U rustmon -d rustmon < "$tmp/backup"
 snapshot recovered > "$tmp/restored"
 cmp "$tmp/original" "$tmp/restored"
+sequences recovered > "$tmp/sequences-restored"
+cmp "$tmp/sequences-original" "$tmp/sequences-restored"
+check_queue_states recovered
+queue_snapshot recovered > "$tmp/queues-restored"
+cmp "$tmp/queues-original" "$tmp/queues-restored"
 test "$(check_samples recovered)" = "$sample_digest"
 db_verified=$(monotonic_ns)
 recovered run --rm --no-deps -T --entrypoint tar gateway -C /data -xf - < "$tmp/tlsdata.tar"
@@ -237,6 +326,7 @@ curl -fsS --retry 15 --retry-all-errors --retry-delay 1 --max-time 10 \
     --noproxy '*' --cacert "$tmp/root.crt" https://127.0.0.1:18444/healthz >/dev/null
 tls_verified=$(monotonic_ns)
 check_published_ports recovered
+check_delivery_disabled recovered
 test "$(check_samples recovered)" = "$sample_digest"
 check_dashboard recovered
 test "$(check_samples recovered)" = "$sample_digest"
@@ -250,23 +340,49 @@ check_sessions restore
 test "$(session_count recovered)" = 0
 test "$(check_samples recovered)" = "$sample_digest"
 sessions_verified=$(monotonic_ns)
+check_queue_states recovered
+queue_snapshot recovered > "$tmp/queues-before-write"
+cmp "$tmp/queues-original" "$tmp/queues-before-write"
+python3 tests/omv-restore-write.py "$tmp/root.crt" "$tmp/lab.env"
+verify_new_ids
+test "$(recovered exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon \
+    -c "SELECT count(*),count(DISTINCT s.check_id),count(*) FILTER(WHERE s.value=c.value AND s.state=c.state)
+        FROM samples s JOIN checks c ON c.id=s.check_id
+        WHERE c.site='restore-write'")" = '3|3|3'
+test "$(check_samples recovered)" = "$sample_digest"
+check_queue_states recovered
+queue_snapshot recovered > "$tmp/queues-after-write"
+cmp "$tmp/queues-original" "$tmp/queues-after-write"
+check_delivery_disabled recovered
+write_verified=$(monotonic_ns)
 # Stop the copy before restarting the source: both bind the same loopback port.
 recovered down -v
 source_lab up -d --no-build --wait --wait-timeout 180
 check_https restart
 check_sessions source-after-copy
+check_delivery_disabled source_lab
+check_queue_states source_lab
+queue_snapshot source_lab > "$tmp/queues-source-after-copy"
+cmp "$tmp/queues-original" "$tmp/queues-source-after-copy"
+sequences source_lab > "$tmp/sequences-source-after-copy"
+cmp "$tmp/sequences-original" "$tmp/sequences-source-after-copy"
+test "$(source_lab exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon \
+    -c "SELECT count(*) FROM monitored_hosts WHERE site='restore-write'")" = 0
 auth_snapshot source_lab > "$tmp/auth-source-after-copy"
 cmp "$tmp/auth-original" "$tmp/auth-source-after-copy"
 test "$(check_samples source_lab)" = "$sample_digest"
-python3 - "$restore_started" "$db_verified" "$tls_verified" "$api_verified" "$https_verified" "$sessions_verified" <<'PYTIMING'
+python3 - "$restore_started" "$db_verified" "$tls_verified" "$api_verified" "$https_verified" "$sessions_verified" "$write_verified" <<'PYTIMING'
 import json,sys
-start,db,tls,api,https,sessions=map(int,sys.argv[1:])
-assert start <= db <= tls <= api <= https <= sessions
+start,db,tls,api,https,sessions,write=map(int,sys.argv[1:])
+assert start <= db <= tls <= api <= https <= sessions <= write
 print("restore_compose_seconds=" + str(round((api-start)/1e9,3)))
 print(json.dumps(dict(profile="compose-fresh-volume-restore", db_verified_seconds=round((db-start)/1e9,3),
     tls_verified_seconds=round((tls-start)/1e9,3), http_read_verified_seconds=round((api-start)/1e9,3),
     https_security_verified_seconds=round((https-start)/1e9,3),
     restored_session_revocation_verified_seconds=round((sessions-start)/1e9,3),
+    restored_write_verified_seconds=round((write-start)/1e9,3),
+    queued_records_preserved=6, delivery_disabled=True, sequence_state_matches=True,
+    new_ids_above_backup_highwater=True, copy_new_samples=3, source_copy_write_absent=True,
     local_admin_password_restored=True, pre_revoked_session_rejected=True,
     copy_sessions_revoked=True, source_session_state_unchanged=True,
     pre_restore_samples=3, recovered_samples=3, sample_digest_matches=True, actual_image_matches=True,

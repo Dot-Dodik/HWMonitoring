@@ -321,3 +321,7 @@ Koreksi [CI 0413ee3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/5217
 ## Audit XLSX saat ingest v19 · 28 Desember 2026
 
 [CI 833af18](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52192059719) lulus lima workflow, termasuk restore/pencabutan sesi salinan 14,201 detik dan digest sumber tetap. Perluasan benchmark memilih host dari setiap gelombang aktif; profil terakhir 5×10 + 15×30 = 500 layanan tepat, uji HTTP 413 di 510. Oracle memeriksa identitas/nilai/status/unit, metadata cakupan, lembar SLA dan konsistensi penyebut/durasi serta cakupan kejadian. Semua 20 jendela XLSX per profil harus overlap dengan ingest 204; ambang lama tetap, XLSX dilaporkan. Dua unit test lokal (sembilan mutasi negatif) lulus, benchmark nyata menunggu CI. Bukan bukti paritas, visual Excel, VM atau endurance.
+
+## Antrean dan sequence pemulihan Compose v20 · 28 Desember 2026
+
+[CI a249885](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52199428795) lulus lima workflow, 80/80 workbook overlap ingest, 22.000 baris layanan, p95 ekspor 500 layanan 779,380 ms. v20 menambahkan enam pekerjaan antrean sintetis (overdue/delivered/failed), digest antrean dan Cardbook, perbandingan last_value/is_called sequence dengan gap ID, ingest 204 lewat HTTPS salinan dan tiga sampel baru dengan ID melampaui high-water, serta pembuktian sumber tidak berubah. Pengiriman dinonaktifkan. Sintaks dan oracle lokal lulus, integrasi menunggu CI. VM/operator, v9 kontinu dan paritas tetap terbuka.
