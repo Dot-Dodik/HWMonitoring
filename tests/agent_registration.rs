@@ -2046,7 +2046,8 @@ async fn restore_dual_site(
     // The original agent continues running; only the two source pollers are
     // stopped before the backup. All database traffic uses private Unix sockets.
     let source_inventory = recovery_inventory(source).await;
-    let source_history_sql = "SELECT jsonb_agg(to_jsonb(s) ORDER BY check_id,ts)::text FROM samples s";
+    let source_history_sql =
+        "SELECT jsonb_agg(to_jsonb(s) ORDER BY check_id,ts)::text FROM samples s";
     let source_history: String = source
         .query_one(source_history_sql, &[])
         .await
@@ -2143,12 +2144,16 @@ async fn restore_dual_site(
     let poll_b = format!("/api/hosts/{}/poll", copy_b.id);
     let before = recovery_inventory(&restored).await;
     assert_eq!(
-        admin_api(copy_a.api, &poll_a, LAB_ADMIN, Some("{}")).await.0,
+        admin_api(copy_a.api, &poll_a, LAB_ADMIN, Some("{}"))
+            .await
+            .0,
         StatusCode::CONFLICT
     );
     assert_eq!(recovery_inventory(&restored).await, before);
     assert_eq!(
-        admin_api(copy_b.api, &poll_b, LAB_ADMIN, Some("{}")).await.0,
+        admin_api(copy_b.api, &poll_b, LAB_ADMIN, Some("{}"))
+            .await
+            .0,
         StatusCode::NO_CONTENT
     );
     // Each accepted check contributes one new sample. The restored old
