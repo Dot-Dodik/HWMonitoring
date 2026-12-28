@@ -633,3 +633,7 @@ Uji storage terisolasi SQLSTATE 53100 berskala 1.000 laporan dengan 500 host lam
 ### Kesiapan fixture worker v19 (28 Desember 2026)
 
 Setup worker lab harus memeriksa kepemilikan cluster, kesiapan migrasi schema, API dan listener pull sebelum fixture ditulis, dengan port loopback sementara. Registrasi, polling dan failover memakai batas waktu serta pemeriksaan jumlah sampel/hasil aktual, bukan tidur tetap; duplikasi dan kegagalan tetap gagal. CI yang berhenti sebelum benchmark tidak boleh diklaim sebagai kelulusan storage atau kapasitas.
+
+### Audit schema dan izin pemulihan v20 (28 Desember 2026)
+
+Cadangan basis data lab harus menyertakan fingerprint pg_dump schema-only lengkap dengan definisi tabel, constraint, indeks, trigger, fungsi, owner dan ACL dalam lingkup database. Normalisasi hanya pasangan nonce pg_dump yang valid; tolak output terpotong, hash harus identik sebelum/sesudah restart, restore, tulis salinan dan sumber akhir. Deteksi perubahan indeks sintetis pada salinan disposable kemudian kembalikan schema asli, catat waktu probe tanpa membocorkan isi dump. Fingerprint database tidak membuktikan pemulihan role/password global PostgreSQL, hak akun OS, VM Ubuntu/OMV, penerimaan operator atau endurance 24 jam.

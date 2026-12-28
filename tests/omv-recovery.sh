@@ -53,6 +53,17 @@ WHERE c.site='lab' AND c.host='demo-omv';
 SQL
 }
 
+# Compare database-scoped DDL, constraints/indexes/functions/triggers,
+# object owners and ACLs. pg_dump's randomized restrict nonce is the only
+# normalized content. Do not emit the schema text or confuse it with data.
+schema_digest() {
+    "$1" exec -T db pg_dump --schema-only -U rustmon rustmon > "$tmp/schema.sql" || return 1
+    python3 tests/omv-schema-audit.py "$tmp/schema.sql"
+}
+check_schema() {
+    schema_digest "$1" > "$tmp/schema-current" || return 1
+    cmp "$tmp/schema-original" "$tmp/schema-current"
+}
 # Verify the actual running image, not just the image tag in Compose.
 running_image() {
     cid=$("$1" ps -q server)
@@ -342,13 +353,16 @@ sample_digest=$(check_samples source_lab)
 test "${#sample_digest}" -eq 64
 snapshot source_lab > "$tmp/original"
 test -s "$tmp/original"
+python3 tests/omv-schema-audit.py --self-test
+schema_digest source_lab > "$tmp/schema-original"
+test "$(wc -c < "$tmp/schema-original")" -eq 65
 backup_started=$(monotonic_ns)
 source_lab exec -T db pg_dump -Fc -U rustmon rustmon > "$tmp/backup"
 backup_finished=$(monotonic_ns)
 backup_bytes=$(wc -c < "$tmp/backup")
 source_lab run --rm --no-deps -T --entrypoint tar gateway -C /data -cf - . > "$tmp/tlsdata.tar"
 source_lab run --rm --no-deps -T --entrypoint tar gateway -C /config -cf - . > "$tmp/tlsconfig.tar"
-(cd "$tmp" && sha256sum backup lab.env compose.omv-lab.yaml root.crt tlsdata.tar tlsconfig.tar > checksum)
+(cd "$tmp" && sha256sum backup lab.env compose.omv-lab.yaml root.crt tlsdata.tar tlsconfig.tar schema-original > checksum)
 # Prove the checksum gate rejects damage without changing the original backup.
 mkdir "$tmp/corrupt"
 cp "$tmp/backup" "$tmp/corrupt/backup"
@@ -382,6 +396,7 @@ auth_snapshot source_lab > "$tmp/auth-restart"
 cmp "$tmp/auth-original" "$tmp/auth-restart"
 check_fleet source_lab > "$tmp/fleet-restart"
 cmp "$tmp/fleet-original" "$tmp/fleet-restart"
+check_schema source_lab
 test "$(check_samples source_lab)" = "$sample_digest"
 source_lab down
 
@@ -394,6 +409,22 @@ recovered up -d --wait --wait-timeout 180 db
 recovered exec -T db pg_restore --single-transaction --exit-on-error -U rustmon -d rustmon < "$tmp/backup"
 snapshot recovered > "$tmp/restored"
 cmp "$tmp/original" "$tmp/restored"
+check_schema recovered
+schema_probe_start=$(monotonic_ns)
+# Deliberately introduce one harmless index on the restored copy only.
+# The verifier has to reject the drift, then accept the exact schema again.
+recovered exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon \
+    -c 'CREATE INDEX lab_schema_probe ON public.totp_factors(last_step)'
+schema_digest recovered > "$tmp/schema-drift"
+if cmp -s "$tmp/schema-original" "$tmp/schema-drift"; then
+    echo 'FAIL schema drift not detected' >&2
+    exit 1
+fi
+recovered exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon \
+    -c 'DROP INDEX public.lab_schema_probe'
+check_schema recovered
+schema_probe_end=$(monotonic_ns)
+echo 'PASS restored schema/owner/ACL digest, extra index rejected and removed on disposable copy'
 check_fleet recovered > "$tmp/fleet-db-restored"
 cmp "$tmp/fleet-original" "$tmp/fleet-db-restored"
 sequences recovered > "$tmp/sequences-restored"
@@ -424,6 +455,7 @@ test "$(check_samples recovered)" = "$sample_digest"
 https_verified=$(monotonic_ns)
 auth_snapshot recovered > "$tmp/auth-restored"
 cmp "$tmp/auth-original" "$tmp/auth-restored"
+check_schema recovered
 check_totp recovered 6
 test "$(factor_step recovered)" = "$original_step"
 
@@ -492,6 +524,7 @@ queue_snapshot recovered > "$tmp/queues-after-write"
 cmp "$tmp/queues-original" "$tmp/queues-after-write"
 check_fleet recovered > "$tmp/fleet-copy-after-write"
 cmp "$tmp/fleet-original" "$tmp/fleet-copy-after-write"
+check_schema recovered
 check_delivery_disabled recovered
 write_verified=$(monotonic_ns)
 # Stop the copy before restarting the source: both bind the same loopback port.
@@ -513,13 +546,14 @@ auth_snapshot source_lab > "$tmp/auth-source-after-copy"
 cmp "$tmp/auth-original" "$tmp/auth-source-after-copy"
 check_fleet source_lab > "$tmp/fleet-source-after-copy"
 cmp "$tmp/fleet-original" "$tmp/fleet-source-after-copy"
+check_schema source_lab
 echo 'PASS fleet oracle and full stored identities after restart, restore, copy write and source restart'
 test "$(check_samples source_lab)" = "$sample_digest"
-python3 - "$restore_started" "$db_verified" "$tls_verified" "$api_verified" "$https_verified" "$sessions_verified" "$write_verified" "$backup_started" "$backup_finished" "$backup_bytes" "$key_fault_start" "$key_fault_end" <<'PYTIMING'
+python3 - "$restore_started" "$db_verified" "$tls_verified" "$api_verified" "$https_verified" "$sessions_verified" "$write_verified" "$backup_started" "$backup_finished" "$backup_bytes" "$key_fault_start" "$key_fault_end" "$schema_probe_start" "$schema_probe_end" <<'PYTIMING'
 import json,sys
-start,db,tls,api,https,sessions,write,backup_start,backup_end,backup_bytes,key_fault_start,key_fault_end=map(int,sys.argv[1:])
+start,db,tls,api,https,sessions,write,backup_start,backup_end,backup_bytes,key_fault_start,key_fault_end,schema_probe_start,schema_probe_end=map(int,sys.argv[1:])
 assert backup_start <= backup_end <= start and backup_bytes > 0
-assert start <= db <= tls <= api <= https <= key_fault_start <= key_fault_end <= sessions <= write
+assert start <= schema_probe_start <= schema_probe_end <= db <= tls <= api <= https <= key_fault_start <= key_fault_end <= sessions <= write
 print("restore_compose_seconds=" + str(round((api-start)/1e9,3)))
 print(json.dumps(dict(profile="compose-fresh-volume-restore", db_verified_seconds=round((db-start)/1e9,3),
     tls_verified_seconds=round((tls-start)/1e9,3), http_read_verified_seconds=round((api-start)/1e9,3),
@@ -527,6 +561,8 @@ print(json.dumps(dict(profile="compose-fresh-volume-restore", db_verified_second
     restored_session_revocation_verified_seconds=round((sessions-start)/1e9,3),
     restored_write_verified_seconds=round((write-start)/1e9,3),
     queued_records_preserved=6, delivery_disabled=True, sequence_state_matches=True,
+    schema_owner_acl_digest_matches=True, schema_extra_index_detected=True,
+    schema_source_unchanged=True, schema_probe_seconds=round((schema_probe_end-schema_probe_start)/1e9,3),
     fleet_hosts=10000, fleet_services=100000, fleet_samples=300000,
     fleet_exact_oracle_and_identity_digest=True, fleet_https_boundary_values_verified=True,
     fleet_seed="sql-fixture", db_backup_seconds=round((backup_end-backup_start)/1e9,3),
