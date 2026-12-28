@@ -37,12 +37,15 @@ def payload(n):
 
 
 class Agents:
-    def __init__(self, hosts):
+    def __init__(self, hosts, network_fault=False):
         assert hosts in (1000, 10000)
         self.total_listeners = hosts + 3
         self.token = secrets.token_hex(24)
         self.lock = Lock()
-        self.hold = True
+        self.hold = not network_fault
+        self.network_fault = network_fault
+        self.dropped = set()
+        self.unavailable = set()
         self.held = set()
         self.abandoned = set()
         self.requests = [0] * self.total_listeners
@@ -92,6 +95,7 @@ class Agents:
                 self.requests[n] += 1
                 self.arrivals[n].append(time.time())
                 hold = self.hold
+                fault = self.network_fault and n < CLAIMS and self.requests[n] == 1
                 if hold:
                     assert n not in self.held
                     self.held.add(n)
@@ -105,6 +109,19 @@ class Agents:
                     pass
                 with self.lock:
                     self.abandoned.add(n)
+                return
+            if fault:
+                # A distinct transport-only profile: no process is killed.
+                # Half close before a response; half return an HTTP error.
+                if n < CLAIMS // 2:
+                    with self.lock:
+                        self.dropped.add(n)
+                else:
+                    writer.write(b"HTTP/1.1 503 Service Unavailable\r\n"
+                                 b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+                    await writer.drain()
+                    with self.lock:
+                        self.unavailable.add(n)
                 return
             body = payload(n)
             writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
@@ -127,6 +144,11 @@ class Agents:
         with self.lock:
             assert not self.errors, self.errors
             return set(self.held), set(self.abandoned), list(self.requests), list(self.sent)
+
+    def fault_snapshot(self):
+        with self.lock:
+            assert not self.errors, self.errors
+            return set(self.dropped), set(self.unavailable)
 
     def retry_arrivals(self):
         with self.lock:
@@ -219,6 +241,17 @@ def audit(sql, hosts):
     assert sql("SELECT count(*) FROM (SELECT check_id FROM samples GROUP BY check_id HAVING count(*)<>1) d") == "0"
 
 
+def seed_inventory(sql, hosts):
+    sql(f"""INSERT INTO monitored_hosts(site,host,mode,next_poll)
+        SELECT '{SITE}','pull-'||lpad(n::text,4,'0'),'pull',now()-interval '1 second'
+        FROM generate_series(0,{hosts-1}) n ORDER BY n;
+        INSERT INTO monitored_hosts(site,host,mode,status,next_poll,last_seen) VALUES
+        ('{SITE}','{hostname(hosts)}','pull','paused',now(),NULL),
+        ('{SITE}','{hostname(hosts+1)}','push','enabled',now(),NULL),
+        ('{SITE}','{hostname(hosts+2)}','hybrid','enabled',now(),now()),
+        ('{SITE}','{hostname(hosts+3)}','pull','enabled',now(),NULL);""")
+
+
 def exercise(folder, env, port, _agent, admin, _sql, central, hosts):
     assert hosts in (1000, 10000)
     shard_size = 1000 if hosts == 1000 else 2000
@@ -232,14 +265,7 @@ def exercise(folder, env, port, _agent, admin, _sql, central, hosts):
         return query(env, statement)
 
     server_sha = binary_digest(central)
-    sql(f"""INSERT INTO monitored_hosts(site,host,mode,next_poll)
-        SELECT '{SITE}','pull-'||lpad(n::text,4,'0'),'pull',now()-interval '1 second'
-        FROM generate_series(0,{hosts-1}) n ORDER BY n;
-        INSERT INTO monitored_hosts(site,host,mode,status,next_poll,last_seen) VALUES
-        ('{SITE}','{hostname(hosts)}','pull','paused',now(),NULL),
-        ('{SITE}','{hostname(hosts+1)}','push','enabled',now(),NULL),
-        ('{SITE}','{hostname(hosts+2)}','hybrid','enabled',now(),now()),
-        ('{SITE}','{hostname(hosts+3)}','pull','enabled',now(),NULL);""")
+    seed_inventory(sql, hosts)
     blocked_names = ",".join(f"'{hostname(n)}'" for n in range(CLAIMS))
     claim_sql = f"""SELECT host,extract(epoch FROM next_poll) FROM monitored_hosts
         WHERE host IN ({blocked_names}) ORDER BY host"""
@@ -338,6 +364,107 @@ def exercise(folder, env, port, _agent, admin, _sql, central, hosts):
         external_network=False, endurance_24h=False)), flush=True)
 
 
+def exercise_network(folder, env, port, _agent, admin, _sql, central):
+    """Separate 10k transport fault: disconnected/503 endpoints, live workers."""
+    hosts = 10000
+    shards = [range(n, n+2000+(3 if n==8000 else 0))
+              for n in range(0, hosts, 2000)]
+    assert [i for shard in shards for i in shard] == list(range(hosts+3))
+    names = [f"network-{n}" for n in range(len(shards))]
+
+    def sql(statement):
+        return query(env, statement)
+
+    server_sha = binary_digest(central)
+    seed_inventory(sql, hosts)
+    blocked_names = ",".join(f"'{hostname(n)}'" for n in range(CLAIMS))
+    claim_sql = f"""SELECT host,extract(epoch FROM next_poll) FROM monitored_hosts
+        WHERE host IN ({blocked_names}) ORDER BY host"""
+    with Agents(hosts, network_fault=True) as agents, ExitStack() as stack:
+        start = time.monotonic()
+        workers = tuple(stack.enter_context(worker(folder, env, agents, name, shard))
+                        for name, shard in zip(names, shards))
+        wait_until(lambda: agents.fault_snapshot() ==
+                   (set(range(CLAIMS//2)), set(range(CLAIMS//2, CLAIMS))),
+                   10, "transport faults did not reach 32 distinct endpoints", workers)
+        claims = sql(claim_sql)
+        deadlines = {name: float(stamp) for name, stamp in
+                     (row.split("|") for row in claims.splitlines())}
+        assert len(deadlines) == CLAIMS
+        expiry = min(deadlines.values())
+        assert 45 < expiry-time.time() <= 60
+        assert all(binary_digest(proc) == server_sha for proc in workers)
+        wait_until(lambda: sql("SELECT count(*) FROM samples") == str((hosts-CLAIMS)*3),
+                   35, "unaffected hosts incomplete", workers)
+        assert expiry-time.time() > 8
+        assert sql(claim_sql) == claims
+        assert agents.snapshot()[2][:CLAIMS] == [1]*CLAIMS
+        assert sql(f"""SELECT count(*) FROM monitored_hosts
+            WHERE host IN ({blocked_names}) AND last_seen IS NULL""") == str(CLAIMS)
+        # Only isolate the next regular cycle of already completed hosts.
+        sql(f"""UPDATE monitored_hosts SET next_poll=now()+interval '10 minutes'
+            WHERE site='{SITE}' AND mode='pull' AND status='enabled'
+              AND last_seen IS NOT NULL AND host NOT IN ({blocked_names})""")
+        assert sql(claim_sql) == claims
+        ready_seconds = time.monotonic()-start
+
+        def counters_complete():
+            rows = api_workers(port, admin)
+            assert set(rows) <= set(names)
+            assert all(row["online"] and row["sites"] == [SITE] for row in rows.values())
+            assert sum(row["failed"] for row in rows.values()) <= CLAIMS
+            if set(rows) == set(names) and sum(row["failed"] for row in rows.values()) == CLAIMS:
+                assert rows[names[0]]["failed"] == CLAIMS
+                assert all(rows[n]["failed"] == 0 for n in names[1:])
+                return rows
+            return None
+
+        wait_until(counters_complete, 8, "worker counters did not record all faults", workers)
+        assert time.time() < expiry
+        assert agents.snapshot()[2][:CLAIMS] == [1]*CLAIMS
+
+        def recovered():
+            requests = agents.snapshot()[2]
+            if time.time() < expiry:
+                assert requests[:CLAIMS] == [1]*CLAIMS
+            assert sum(requests) <= hosts+CLAIMS
+            return sql("SELECT count(*) FROM samples") == str(hosts*3)
+
+        wait_until(recovered, 80, "transport lease recovery timeout", workers)
+        recovered_seconds = time.monotonic()-start
+        audit(sql, hosts)
+        held, abandoned, requests, sent = agents.snapshot()
+        assert not held and not abandoned
+        assert requests == [2]*CLAIMS + [1]*(hosts-CLAIMS) + [0]*3
+        assert sent == [1]*hosts + [0]*3
+        assert all(len(stamps) == 2 and stamps[1] >= deadlines[hostname(n)]
+                   for n, stamps in enumerate(agents.retry_arrivals()))
+
+        def final_counters():
+            rows = counters_complete()
+            if rows and sum(row["succeeded"] for row in rows.values()) == hosts:
+                assert all(rows[n]["succeeded"] == 2000 for n in names)
+                return rows
+            return None
+
+        rows = wait_until(final_counters, 10, "worker recovery counters incomplete", workers)
+        audit(sql, hosts)
+        assert all(binary_digest(proc) == server_sha for proc in workers)
+        assert binary_digest(central) == server_sha
+    print(json.dumps(dict(profile="pull-transport-recovery-10k", hosts=hosts,
+        excluded_hosts=4, disconnected_before_response=CLAIMS//2, http_503=CLAIMS//2,
+        worker_processes_survived=len(workers), failed_worker_polls=CLAIMS,
+        natural_lease_preserved=True, lease_seconds=60,
+        unaffected_recovery_seconds=round(ready_seconds,3),
+        total_recovery_seconds=round(recovered_seconds,3),
+        successful_workers={n: rows[n]["succeeded"] for n in names},
+        unique_samples=hosts*3, acknowledged_reports=hosts,
+        agent_http_requests=hosts+CLAIMS, duplicate_samples=0,
+        exact_value_and_state_oracle=True, completed_cycle_postponed_by_fixture=True,
+        server_binary_sha256=server_sha, simulated_http_agent=True,
+        external_network=False, endurance_24h=False)), flush=True)
+
+
 if __name__ == "__main__":
     assert os.environ.get("GITHUB_ACTIONS") == "true"
     assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
@@ -347,3 +474,5 @@ if __name__ == "__main__":
                 return exercise(folder, env, port, agent, admin, sql, server, hosts)
 
             run(Path(directory), exercise_with_env=profile)
+    with tempfile.TemporaryDirectory(prefix="hwmon-pull-network-") as directory:
+        run(Path(directory), exercise_with_env=exercise_network)
