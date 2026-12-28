@@ -151,6 +151,7 @@ jobs:
           python3 scripts/test-storage-enospc.py
           python3 scripts/test-online-backup.py
           python3 scripts/test-restore-delivery.py
+          python3 scripts/test-pitr.py
           python3 scripts/benchmark.py
           python3 scripts/endurance.py smoke | tee "$RUNNER_TEMP/endurance-smoke.jsonl"
           python3 scripts/verify-endurance.py --smoke "$RUNNER_TEMP/endurance-smoke.jsonl" target/release/server

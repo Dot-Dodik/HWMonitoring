@@ -1,0 +1,254 @@
+"""Named restore-point recovery from archived WAL in a throwaway hosted lab.
+
+All PostgreSQL and Rust processes bind loopback. No external server, volume,
+credentials, or delivery endpoints are accepted. The base backup predates
+the named target; both target and post-target WAL segments must be archived.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess as sp
+import tempfile
+import time
+
+from backup_lab import query, manifest, stamp_ms, wave, inventory, audit
+from benchmark import LOCAL, free_port, launch
+from benchmark_storage import binary_digest
+
+LSN = re.compile(r"[0-9A-F]+/[0-9A-F]+")
+SEGMENT = re.compile(r"[0-9A-F]{24}")
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def ctl(data, *args):
+    return ["pg_ctl", "-D", data, "-s", "-w", "-t", "60", *args]
+
+
+def start(data, log, env):
+    assert env["PGHOST"] == LOCAL and env["PGPORT"].isdigit()
+    sp.run(ctl(data, "-l", log, "-o", f"-k '' -h {LOCAL} -p {env['PGPORT']}", "start"),
+           env=env, check=True, timeout=75)
+
+
+def stop(data, env):
+    if not (data / "postmaster.pid").exists():
+        return
+    sp.run(ctl(data, "-m", "fast", "stop"), env=env, check=True, timeout=75)
+
+
+def wait_archive(folder, names, segment_size):
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        if all((folder / name).is_file() and (folder / name).stat().st_size == segment_size
+               for name in names):
+            return {name: digest(folder / name) for name in names}
+        time.sleep(.1)
+    raise AssertionError("named target and post-target WAL did not archive")
+
+
+def named_point(sql, name):
+    assert name in ("hwmon_cutoff", "hwmon_after_cutoff")
+    lsn = sql(f"SELECT pg_create_restore_point('{name}')")
+    assert LSN.fullmatch(lsn)
+    segment = sql(f"SELECT pg_walfile_name('{lsn}'::pg_lsn)")
+    assert SEGMENT.fullmatch(segment)
+    return lsn, segment
+
+
+def recover(folder, env, restored_env, port, agent, sql, server):
+    restored = folder / "restored"
+    archive = folder / "archive"
+    server_sha = binary_digest(server)
+    system_id = sql("SELECT system_identifier FROM pg_control_system()")
+    assert system_id.isdigit()
+    source_timeline = int(sql("SELECT timeline_id FROM pg_control_checkpoint()"))
+    assert source_timeline == 1
+    pre = stamp_ms()
+    wave(port, agent, range(100), pre, 21)
+    pre_waves = [(0, 99, pre, 21)]
+    assert inventory(sql) == "100|300|300|300"
+    audit(sql, pre_waves)
+
+    # Backup must finish before any cutoff or post-cutoff reports are sent.
+    base_start = time.monotonic()
+    sp.run(["pg_basebackup", "--no-password", "--checkpoint=fast", "--wal-method=stream",
+            "-D", restored], env=env, check=True, timeout=90, stdout=sp.DEVNULL)
+    sp.run(["pg_verifybackup", restored], env=env, check=True, timeout=60,
+           stdout=sp.DEVNULL)
+    base_seconds = time.monotonic() - base_start
+    backup_manifest_sha = digest(restored / "backup_manifest")
+    assert sql("SELECT pg_is_in_recovery()") == "f"
+    sql("SELECT pg_create_restore_point('hwmon_backup_boundary')")
+    sql("SELECT pg_switch_wal()")  # next named target must require archive WAL.
+    cutoff_stamp = stamp_ms()
+    assert cutoff_stamp > pre
+    wave(port, agent, range(500), cutoff_stamp, 66)
+    cutoff_waves = pre_waves + [(0, 499, cutoff_stamp, 66)]
+    assert inventory(sql) == "500|1500|1800|1800"
+    audit(sql, cutoff_waves)
+    expected = manifest(env)
+    cutoff_lsn, cutoff_segment = named_point(sql, "hwmon_cutoff")
+    assert not (restored / "pg_wal" / cutoff_segment).exists(), "cutoff WAL present in base backup"
+    sql("SELECT pg_switch_wal()")  # post-target data goes in a different archived segment.
+    post_stamp = stamp_ms()
+    assert post_stamp > cutoff_stamp
+    wave(port, agent, range(1000), post_stamp, 12)
+    source_waves = cutoff_waves + [(0, 999, post_stamp, 12)]
+    assert inventory(sql) == "1000|3000|4800|4800"
+    audit(sql, source_waves)
+    post_lsn, post_segment = named_point(sql, "hwmon_after_cutoff")
+    assert post_segment != cutoff_segment
+    assert sql(f"SELECT '{post_lsn}'::pg_lsn > '{cutoff_lsn}'::pg_lsn") == "t"
+    sql("SELECT pg_switch_wal()")
+    segment_size = int(sql("SELECT pg_size_bytes(current_setting('wal_segment_size'))"))
+    assert 1024*1024 <= segment_size <= 64*1024*1024
+    wal = wait_archive(archive, (cutoff_segment, post_segment), segment_size)
+    source_manifest = manifest(env)
+    assert source_manifest != expected
+
+    # Base config is copied by pg_basebackup. Override only the isolated
+    # recovery instance, turn its archive writes OFF, and create a new timeline.
+    # All paths originate in our own freshly created temporary directory.
+    assert not (restored / "standby.signal").exists()
+    assert not (restored / "recovery.signal").exists()
+    with (restored / "postgresql.auto.conf").open("a") as conf:
+        conf.write(f"""
+archive_mode = off
+restore_command = 'cp "{archive}/%f" "%p"'
+recovery_target_name = 'hwmon_cutoff'
+recovery_target_timeline = 'current'
+recovery_target_action = 'promote'
+""")
+    (restored / "recovery.signal").touch(mode=0o600)
+    log = folder / "recovery.log"
+    restore_start = time.monotonic()
+    start(restored, log, restored_env)
+
+    def restored_sql(statement):
+        return query(restored_env, statement)
+
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        try:
+            if restored_sql("SELECT pg_is_in_recovery()") == "f":
+                break
+        except sp.CalledProcessError:
+            pass
+        time.sleep(.2)
+    else:
+        raise AssertionError("PITR did not promote at named target")
+    assert restored_sql("SELECT system_identifier FROM pg_control_system()") == system_id
+    assert restored_sql("SELECT current_setting('archive_mode')") == "off"
+    assert restored_sql(f"""SELECT pg_last_wal_replay_lsn() >= '{cutoff_lsn}'::pg_lsn
+        AND pg_last_wal_replay_lsn() < '{post_lsn}'::pg_lsn""") == "t"
+    restored_sql("CHECKPOINT")
+    assert int(restored_sql("SELECT timeline_id FROM pg_control_checkpoint()")) > source_timeline
+    assert sql("SELECT timeline_id FROM pg_control_checkpoint()") == str(source_timeline)
+    # The recovery log must prove the needed archived segment was restored.
+    # Never print raw log rows, which could expose unrelated fixture content.
+    lines = log.read_text().splitlines()
+    assert any(f'restored log file "{cutoff_segment}" from archive' in line for line in lines)
+    assert any('recovery stopping at restore point "hwmon_cutoff"' in line for line in lines)
+    assert manifest(restored_env) == expected
+    assert inventory(restored_sql) == "500|1500|1800|1800"
+    audit(restored_sql, cutoff_waves)
+    assert restored_sql(f"SELECT count(*) FROM samples WHERE sample_ms={post_stamp}") == "0"
+    recovered_read_seconds = time.monotonic() - restore_start
+    old_max = int(restored_sql("SELECT max(id) FROM checks"))
+
+    def write_probe(copy_port, copy_agent, _ad, _q, copy_server):
+        assert binary_digest(copy_server) == server_sha
+        stamp = stamp_ms()
+        assert stamp > post_stamp
+        wave(copy_port, copy_agent, (0, 1000), stamp, 78)
+        assert inventory(restored_sql) == "501|1503|1806|1806"
+        audit(restored_sql, cutoff_waves + [(0, 0, stamp, 78), (1000, 1000, stamp, 78)])
+        assert int(restored_sql("SELECT min(id) FROM checks WHERE host='host-1000'")) > old_max
+
+    launch(restored_env, restored_sql, write_probe)
+    assert manifest(env) == source_manifest
+    assert inventory(sql) == "1000|3000|4800|4800"
+    audit(sql, source_waves)
+    assert sql("SELECT count(*) FROM checks WHERE host='host-1000'") == "0"
+    assert binary_digest(server) == server_sha
+    assert all(digest(archive / name) == sha for name, sha in wal.items())
+    print(json.dumps(dict(profile="postgresql-named-restore-point",
+        baseline_hosts=100, baseline_samples=300, cutoff_hosts=500,
+        cutoff_samples=1800, source_hosts=1000, source_samples=4800,
+        post_cutoff_samples_excluded=3000, restored_new_timeline=True,
+        basebackup_verified=True, basebackup_manifest_sha256=backup_manifest_sha,
+        cutoff_wal_not_in_basebackup=True, cutoff_wal_archive_read_verified=True,
+        post_cutoff_wal_archived=True, wal_segment_bytes=segment_size,
+        cutoff_wal_sha256=wal[cutoff_segment], post_cutoff_wal_sha256=wal[post_segment],
+        source_exact_oracle=True, restored_exact_oracle=True,
+        snapshot_all_public_tables_match=True, source_unchanged=True,
+        new_ids_safe=True, basebackup_seconds=round(base_seconds, 3),
+        recovery_verify_seconds=round(recovered_read_seconds, 3),
+        recovery_write_seconds=round(time.monotonic()-restore_start, 3),
+        server_binary_sha256=server_sha, physical_power_loss=False,
+        full_vm_restore=False, endurance_24h=False)), flush=True)
+
+
+def main():
+    assert os.environ.get("GITHUB_ACTIONS") == "true"
+    assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    folder = Path(tempfile.mkdtemp(prefix="hwmon-pitr-")).resolve()
+    # The temporary path is embedded in PostgreSQL shell commands.
+    assert re.fullmatch(r"/[a-zA-Z0-9_./-]+", str(folder))
+    source, restored, archive = (folder / name for name in ("source", "restored", "archive"))
+    archive.mkdir(mode=0o700)
+    first_port, second_port = free_port(), free_port()
+    while second_port == first_port:
+        second_port = free_port()
+    env = dict(PATH=os.environ["PATH"], LC_ALL="C", PGHOST=LOCAL, PGUSER="postgres",
+               PGDATABASE="postgres", PGPORT=str(first_port), PGPASSWORD=secrets.token_hex(24))
+    restored_env = dict(env, PGPORT=str(second_port))
+    try:
+        password = folder / "pw"
+        with password.open("x") as f:
+            password.chmod(0o600)
+            f.write(env["PGPASSWORD"] + "\n")
+        sp.run(["initdb", "-D", source, "-U", "postgres", "-A", "scram-sha-256",
+                "--pwfile", password, "-E", "UTF8"], env=env, check=True,
+               stdout=sp.DEVNULL, timeout=60)
+        password.unlink()
+        with (source / "postgresql.conf").open("a") as conf:
+            conf.write(f"""
+wal_level = replica
+archive_mode = on
+archive_command = 'test ! -f "{archive}/%f" && cp "%p" "{archive}/%f.partial" && mv "{archive}/%f.partial" "{archive}/%f" || cmp -s "%p" "{archive}/%f"'
+max_wal_senders = 4
+""")
+        start(source, folder / "source.log", env)
+
+        def sql(statement):
+            return query(env, statement)
+
+        assert sql("SELECT current_setting('archive_mode')") == "on"
+        def exercise(port, agent, _ad, _sql, server):
+            recover(folder, env, restored_env, port, agent, sql, server)
+
+        launch(env, sql, exercise)
+    finally:
+        # Refuse to remove a live cluster's directory if cleanup fails.
+        failed = False
+        for data, settings in ((restored, restored_env), (source, env)):
+            try:
+                stop(data, settings)
+            except (sp.SubprocessError, OSError):
+                failed = True
+        if failed:
+            raise RuntimeError("disposable cluster stop failed; directory retained")
+        shutil.rmtree(folder)
+
+
+if __name__ == "__main__":
+    main()
