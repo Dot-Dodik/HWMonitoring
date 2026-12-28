@@ -104,8 +104,6 @@ def fleet_exercise(port, agent, _admin, sql, server):
     lost_hosts = set(hosts[::2])
     site = "spoollab"
     executable = Path("target/debug/agent").resolve(strict=True)
-    with executable.open("rb") as f:
-        agent_sha = hashlib.file_digest(f, "sha256").hexdigest()
     server_sha = binary_digest(server)
     forwarded = {host: [] for host in hosts}
     lost = set()
@@ -147,10 +145,19 @@ def fleet_exercise(port, agent, _admin, sql, server):
     class FleetRelay(ThreadingHTTPServer):
         request_queue_size = 32
 
-    with tempfile.TemporaryDirectory() as folder, FleetRelay(
+    with executable.open("rb") as agent_file, tempfile.TemporaryDirectory() as folder, FleetRelay(
         (LOCAL, 0), Relay, bind_and_activate=False
     ) as relay, ThreadPoolExecutor(max_workers=10) as pool:
         relay.server_bind()
+        # A short-lived process can exit (or be observed while exec is still
+        # completing) before a parent-side /proc/<pid>/exe lookup. Instead
+        # execute the exact open ELF descriptor; keep it alive across the
+        # fleet, and verify its bytes again before closing it.
+        agent_fd = agent_file.fileno()
+        assert agent_file.read(4) == b"\x7fELF"
+        agent_file.seek(0)
+        agent_sha = hashlib.file_digest(agent_file, "sha256").hexdigest()
+        pinned_executable = f"/proc/self/fd/{agent_fd}"
 
         def buffer(host):
             return Path(folder) / f"site-{site}" / f"host-{host}"
@@ -164,10 +171,10 @@ def fleet_exercise(port, agent, _admin, sql, server):
             env = dict(PATH=os.environ["PATH"], AGENT_PROTOCOL="1", SITE=site,
                        MONITOR_HOST=host, AGENT_TOKEN=agent, BUFFER_DIR=folder,
                        SERVER_ADDR=f"{LOCAL}:{relay.server_port}")
-            with subprocess.Popen([executable, "--once"], env=env,
+            with subprocess.Popen([executable, "--once"], executable=pinned_executable,
+                                  pass_fds=(agent_fd,), env=env,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
                 try:
-                    assert Path(f"/proc/{proc.pid}/exe").resolve(strict=True) == executable
                     result = proc.wait(timeout=30)
                     assert (result == 0) == expected_success, (host, result)
                 finally:
@@ -287,6 +294,8 @@ def fleet_exercise(port, agent, _admin, sql, server):
         assert sql("""SELECT encode(sha256(convert_to(string_agg(to_jsonb(s)::text,chr(10)
             ORDER BY check_id,sample_ms),'UTF8')),'hex') FROM samples s""") == sample_hash
         assert binary_digest(server) == server_sha
+        agent_file.seek(0)
+        assert hashlib.file_digest(agent_file, "sha256").hexdigest() == agent_sha
         with executable.open("rb") as f:
             assert hashlib.file_digest(f, "sha256").hexdigest() == agent_sha
         print(json.dumps(dict(profile="native-agent-spool-fleet", hosts=len(hosts),
@@ -296,7 +305,8 @@ def fleet_exercise(port, agent, _admin, sql, server):
             unique_samples=1050, current_samples=450, active_services=300,
             pending_discovered_services=len(pending), pending_samples=0, backlog_drained=True,
             exact_values_and_timestamps=True, sample_and_live_state_unchanged=True,
-            agent_executable_sha256=agent_sha, server_binary_sha256=server_sha,
+            agent_executable_sha256=agent_sha, agent_executed_pinned_elf_fd=True,
+            server_binary_sha256=server_sha,
             offline_seconds=round(refused_seconds,3),
             recovery_replay_audit_seconds=round(time.monotonic()-recovered,3),
             synthetic_loopback=True, physical_network_failure=False, endurance_24h=False)), flush=True)
