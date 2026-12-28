@@ -48,6 +48,20 @@ def memory_fields(path):
             if line.startswith(("VmRSS:", "MemTotal:", "MemAvailable:"))}
 
 
+def server_memory(status_path, previous_peak):
+    # Linux procfs RSS/HWM counters are approximate and can regress slightly
+    # between reads. Preserve both raw observations and report the cumulative
+    # maximum of observed values for this verified executable/process only.
+    fields = {line.split()[0]: int(line.split()[1])
+              for line in status_path.read_text().splitlines()
+              if line.startswith(("VmHWM:", "VmRSS:"))}
+    hwm, rss = fields["VmHWM:"], fields["VmRSS:"]
+    if hwm <= 0 or rss <= 0 or type(previous_peak) is not int or previous_peak < 0:
+        raise RuntimeError("invalid server memory observation")
+    return dict(server_kernel_hwm_kib=hwm, server_rss_kib=rss,
+                server_peak_kib=max(previous_peak, hwm, rss))
+
+
 def lab_resources(sql, data_dir, proc=Path("/proc")):
     # The SQL callback belongs to benchmark.run's disposable loopback cluster.
     # Summed RSS can count shared pages repeatedly and is not physical RAM usage.
@@ -203,9 +217,10 @@ def test(port, token, admin, sql, server, short):
     emit("start", run_id=run_id, mode=mode, hosts=hosts, interval=interval, rounds=rounds,
          server_sha256=digest, binary_identity="proc-exe-v1", running_server_sha256=digest,
          metrics_per_host=3, batch=batch, visibility_probe="cpu-v1",
-         telemetry="p99-rss-v1", lab_telemetry="postgres-rss-v1",
+         telemetry="p99-rss-v1", memory_telemetry="observed-peak-v1", lab_telemetry="postgres-rss-v1",
          runner_logical_cpus=cpu_count, cpu_telemetry="proc-cpu-v1",
          cpu_ticks_per_second=hz, final_inventory="retained-series-v2", **initial_cpu)
+    observed_peak = 0
     with ThreadPoolExecutor(12) as workers:
         for cycle in range(rounds):
             # Use database time so client clock skew cannot hide missing samples.
@@ -242,14 +257,13 @@ def test(port, token, admin, sql, server, short):
             resources = lab_resources(sql, data_dir)
             if resources["free_bytes"] < 1024 ** 3:
                 raise RuntimeError("low space on disposable volume")
-            status = Path(f"/proc/{server.pid}/status").read_text().splitlines()
-            peak = int(next(line.split()[1] for line in status if line.startswith("VmHWM:")))
-            rss = int(next(line.split()[1] for line in status if line.startswith("VmRSS:")))
+            memory = server_memory(Path(f"/proc/{server.pid}/status"), observed_peak)
+            observed_peak = memory["server_peak_kib"]
             check_binary_identity(SERVER, running, signature)
             cpu = cpu_counters(server.pid)
             check_cpu_progress(previous_cpu, cpu)
             previous_cpu = cpu
-            emit("round", **cpu, server_rss_kib=rss, p99_ms=round(times[hosts*99//100-1], 2), run_id=run_id, probe=probes[0], verified_samples=accepted*3, server_peak_kib=peak, **resources, mode=mode, number=cycle+1, accepted=accepted,
+            emit("round", **cpu, **memory, p99_ms=round(times[hosts*99//100-1], 2), run_id=run_id, probe=probes[0], verified_samples=accepted*3, **resources, mode=mode, number=cycle+1, accepted=accepted,
                  elapsed=round(time.monotonic()-start, 3), p95_ms=round(times[hosts*95//100-1], 2),
                  max_ms=round(times[-1], 2), database_bytes=int(sql("SELECT pg_database_size(current_database())")))
     wait(start + interval * rounds)

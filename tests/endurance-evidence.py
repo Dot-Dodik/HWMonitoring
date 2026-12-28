@@ -167,6 +167,48 @@ class Evidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
+    def test_observed_peak_preserves_raw_hwm_regression(self):
+        self.add_probes()
+        self.rows[0].update(telemetry="p99-rss-v1", memory_telemetry="observed-peak-v1")
+        for row in self.rows[1:-1]:
+            row.update(p99_ms=1.5, server_kernel_hwm_kib=120, server_rss_kib=115, server_peak_kib=120)
+        # HWM and RSS can both decrease slightly in actual procfs reads.
+        self.rows[2].update(server_kernel_hwm_kib=119, server_rss_kib=119)
+        # RSS can exceed raw HWM because the values are approximate.
+        self.rows[3].update(server_kernel_hwm_kib=119, server_rss_kib=120)
+        result = self.check()
+        self.assertTrue(result["server_observed_peak_checked"])
+        self.assertEqual(result["server_peak_kib"], 120)
+        self.assertEqual(result["server_kernel_hwm_decrease_rounds"], 1)
+        for index, key, bad in [(2, "server_peak_kib", 119), (2, "server_peak_kib", 121),
+                                (2, "server_kernel_hwm_kib", True), (2, "server_kernel_hwm_kib", None),
+                                (2, "server_rss_kib", 121), (0, "memory_telemetry", "wrong")]:
+            old = self.rows[index][key]
+            self.rows[index][key] = bad
+            with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                self.check()
+            self.rows[index][key] = old
+
+    def test_observed_peak_producer(self):
+        import sys
+        sys.path.insert(0, str(Path("scripts").resolve()))
+        try:
+            from endurance import server_memory
+        finally:
+            sys.path.pop(0)
+        status = self.path.with_name("status")
+        status.write_text("VmHWM: 9972 kB\nVmRSS: 9972 kB\n")
+        first = server_memory(status, 0)
+        status.write_text("VmHWM: 9960 kB\nVmRSS: 9960 kB\n")
+        second = server_memory(status, first["server_peak_kib"])
+        self.assertEqual(second, dict(server_kernel_hwm_kib=9960, server_rss_kib=9960,
+                                     server_peak_kib=9972))
+        status.write_text("VmHWM: 9960 kB\nVmRSS: 9980 kB\n")
+        self.assertEqual(server_memory(status, 9972)["server_peak_kib"], 9980)
+        status.write_text("VmHWM: 0 kB\nVmRSS: 9960 kB\n")
+        with self.assertRaises(RuntimeError):
+            server_memory(status, 9972)
+
     def test_lab_resource_evidence(self):
         self.add_probes()
         self.rows[0]["telemetry"] = "p99-rss-v1"

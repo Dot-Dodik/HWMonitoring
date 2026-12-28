@@ -135,6 +135,12 @@ def verify(path, server=None, *, smoke=False):
     telemetry = "telemetry" in first or any("p99_ms" in r or "server_rss_kib" in r for r in rows)
     if telemetry:
         require(first.get("telemetry") == "p99-rss-v1" and has_probes, "telemetry identity")
+    observed_peak = "memory_telemetry" in first or any("server_kernel_hwm_kib" in r for r in rows)
+    if observed_peak:
+        require(first.get("memory_telemetry") == "observed-peak-v1" and telemetry and digest
+                and "server_kernel_hwm_kib" not in first and "server_kernel_hwm_kib" not in last
+                and all("memory_telemetry" not in r for r in rows[1:]), "observed peak identity")
+    kernel_hwm = []
     lab_fields = ("postgres_backend_rss_kib_sum", "postgres_backends_sampled",
                   "postgres_backends_observed", "runner_ram_kib", "runner_available_kib")
     lab = "lab_telemetry" in first or "runner_logical_cpus" in first or any(
@@ -166,6 +172,11 @@ def verify(path, server=None, *, smoke=False):
             memory, free = row.get("server_peak_kib"), row.get("free_bytes")
             require(type(memory) is int and memory > 0 and memory >= peak and
                     type(free) is int and free >= 1024 ** 3, f"resources {i}")
+            if observed_peak:
+                raw, resident = row.get("server_kernel_hwm_kib"), row.get("server_rss_kib")
+                require(type(raw) is int and raw > 0 and type(resident) is int and resident > 0
+                        and memory == max(peak, raw, resident), f"observed peak {i}")
+                kernel_hwm.append(raw)
             peak = memory
             minimum_free = free if minimum_free is None else min(minimum_free, free)
         if telemetry:
@@ -226,7 +237,9 @@ def verify(path, server=None, *, smoke=False):
                 runner_available_min_kib=min(available) if lab else None,
                 postgres_backend_rss_max_sample_kib_sum=max(postgres_rss) if lab else None,
                 postgres_partial_sample_rounds=sum(n > 0 for n in missing) if lab else None,
-                server_peak_kib=peak or None, minimum_free_bytes=minimum_free,
+                server_peak_kib=peak or None, server_observed_peak_checked=observed_peak,
+                server_kernel_hwm_decrease_rounds=sum(b < a for a, b in zip(kernel_hwm,kernel_hwm[1:]))
+                    if observed_peak else None, minimum_free_bytes=minimum_free,
                 peak_database_bytes=peak_db, reports=last["accepted"], round_p95_percentile95_ms=sorted(p95)[rank95],
                 worst_round_p99_ms=max(p99) if p99 else None,
                 round_p99_percentile95_ms=sorted(p99)[rank95] if p99 else None,

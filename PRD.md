@@ -613,3 +613,7 @@ Ringkasan NOC harus tetap independen dari pencarian/filter dan menggunakan satu 
 ### Ringkasan dashboard pada profil padat v19 (28 Desember 2026)
 
 Jika pencarian persis melebihi batas p95 1.000 ms, kurangi biaya ringkasan tanpa mengecualikan state atau mengubah substring pencarian. Agregasi check aktif per site/host/state sebelum join host enabled; hitung total layanan dari jumlah grup dan status host dari last_seen grup, host pending dari enabled tanpa layanan aktif. Pastikan site kosong, host disabled/orphan, nama sama lintas site dan state legacy tidak mengubah kontrak hasil. Uji ulang semua profil, layar NOC/Services/All Hosts, keamanan, backup dan audit; kegagalan sebelumnya tetap dicatat.
+
+### Peak RSS observasi v9/v19 (28 Desember 2026)
+
+Pembacaan procfs sendiri dapat berfluktuasi. Simpan VmHWM dan VmRSS asli per putaran dengan marker observed-peak-v1; peak yang dilaporkan harus persis maksimum kumulatif kedua observasi dari proses yang identitasnya terkunci. Verifier menghitung ulang, menolak peak palsu/kekurangan raw, mencatat frekuensi penurunan raw HWM. Bukti lama tetap tunduk pada validasi lama; jangan mengubah log. Peak ini bukan RAM fisik. Tidak mengubah jumlah putaran, identitas binary, CPU, timing, storage, sampel atau persyaratan endurance.
