@@ -629,3 +629,7 @@ Pada lab disposable, uji salah kunci storage TOTP yang secara format valid tanpa
 ### Kegagalan penyimpanan serentak v19 (28 Desember 2026)
 
 Uji storage terisolasi SQLSTATE 53100 berskala 1.000 laporan dengan 500 host lama dan 500 host belum terdaftar, delapan client loopback. Wajib menolak semua laporan dengan HTTP 503 tanpa mutasi parsial termasuk penemuan host, check, sampel, event dan antrean; dashboard committed tetap tersedia. Setelah fault dihentikan, 1.000 laporan baru dan dua replay atas gelombang tertolak harus menghasilkan 7.500 sampel unik termasuk baseline, dengan nilai dan timestamp benar serta histori committed, status aktif dan ACK tetap terjaga. Catat durasi dan p95 tanpa mengubah gerbang kapasitas. Trigger SQL hanya simulasi kegagalan penyimpanan, tidak mengisi disk fisik dan tidak membuktikan spool agen, pemulihan VM atau endurance kontinu.
+
+### Kesiapan fixture worker v19 (28 Desember 2026)
+
+Setup worker lab harus memeriksa kepemilikan cluster, kesiapan migrasi schema, API dan listener pull sebelum fixture ditulis, dengan port loopback sementara. Registrasi, polling dan failover memakai batas waktu serta pemeriksaan jumlah sampel/hasil aktual, bukan tidur tetap; duplikasi dan kegagalan tetap gagal. CI yang berhenti sebelum benchmark tidak boleh diklaim sebagai kelulusan storage atau kapasitas.
