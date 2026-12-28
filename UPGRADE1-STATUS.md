@@ -333,3 +333,7 @@ Koreksi [CI 0413ee3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/5217
 ## Pemulihan Compose inventaris 10.000 host v20 · 28 Desember 2026
 
 [CI 3cff747](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52213400335) lulus lima workflow setelah retry; transport benchmark lulus 1.000 ACK hilang dan 6.000 sampel unik. NOC awal 1.200,5 ms gagal, ulang 509,8 ms tanpa perubahan runtime/ambang; variasi belum terselesaikan. Tambahkan fixture SQL 10.000 host/100.000 layanan/300.000 sampel pada Compose, oracle identitas/nilai/timestamp/SHA-256 sebelum backup, restart, restore, tulis salinan dan sumber; HTTPS memeriksa total serta nilai host batas. Catat waktu pg_dump, ukuran arsip dan waktu recovery dengan audit. Sintaks dan wrapper oracle lokal lulus, integrasi menunggu CI. VM/operator, v9 dan paritas tetap terbuka.
+
+## Konsolidasi ringkasan NOC v19 · 28 Desember 2026
+
+[CI 023d5a3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52220410736) lulus lima workflow; restore Compose skala 10.000 host/100.000 layanan/300.000 sampel fixture SQL hingga tulis/audit 47,594 detik. NOC filter p95 932,6 ms mendekati 1.000 ms. Optimasi NOC GROUPING SETS menggabungkan agregat host dan distribusi state, mempertahankan ringkasan site, pencarian/ACK dan fokus hardware. Tambah diagnostik API per kasus sintetis. Model 192 kombinasi lokal lulus, gerbang CI menunggu. Ambang, v9 kontinu, VM/operator dan paritas tetap terbuka.

@@ -22,17 +22,24 @@ WITH scoped AS NOT MATERIALIZED (
  SELECT site,host,bool_or(hardware->>'state'='CRIT') AS hardware_critical,
    bool_or(hardware->>'state'='WARN') AS hardware_warning
  FROM hardware_values GROUP BY site,host
-), host_counts AS (
- SELECT site,host,max(seen)<now()-interval '180 seconds' AS stale,
+), summary_groups AS MATERIALIZED (
+ -- Aggregate host metrics and global state counts in one scoped scan.
+ -- The small grouped result is reused; never materialize the service inventory.
+ SELECT site,host,state,GROUPING(state) AS by_host,
+   max(seen)<now()-interval '180 seconds' AS stale,
    count(*) AS total,count(*) FILTER(WHERE state='CRIT') AS crit,
    count(*) FILTER(WHERE state='WARN') AS warn,count(*) FILTER(WHERE state='UNKNOWN') AS unknowns,
+   min(priority) AS tier,
+   bool_or(($2='' OR state=$2 OR ($2='ACK' AND acked) OR ($2='PROBLEM' AND state<>'OK'))
+     AND ($3='' OR strpos(lower(host||' '||service),lower($3))>0)) AS matched
+ FROM scoped GROUP BY GROUPING SETS ((site,host),(state))
+), host_counts AS (
+ SELECT site,host,stale,total,crit,warn,unknowns,
    CASE WHEN lower(host) ~ '(^|[._-])(mikrotik|router|ruijie|reyee|unifi|omada|switch|firewall|server|srv|ap|sw|fw)[0-9]*([._-]|$)' THEN 'INFRA'
         WHEN lower(host) ~ '(^|[._-])(pc|laptop|pda|desktop|notebook)[0-9]*([._-]|$)' THEN 'ENDPOINT'
         ELSE 'UNCLASSIFIED' END AS device_class,
-   min(priority) AS tier,
-   bool_or(($2='' OR state=$2 OR ($2='ACK' AND acked) OR ($2='PROBLEM' AND state<>'OK'))
-     AND strpos(lower(host||' '||service),lower($3))>0) AS matched
- FROM scoped GROUP BY site,host
+   tier,matched
+ FROM summary_groups WHERE by_host=1
 ), devices AS (
  SELECT h.*,coalesce(a.hardware_critical,false) AS hardware_critical,
    coalesce(a.hardware_warning,false) AS hardware_warning
@@ -47,7 +54,7 @@ WITH scoped AS NOT MATERIALIZED (
    SELECT id,host_id,service,state,acked FROM scoped s
    WHERE s.site=p.site AND s.host=p.host
      AND ($2='' OR state=$2 OR ($2='ACK' AND acked) OR ($2='PROBLEM' AND state<>'OK'))
-     AND strpos(lower(s.host||' '||service),lower($3))>0
+     AND ($3='' OR strpos(lower(s.host||' '||service),lower($3))>0)
    ORDER BY priority,acked,service LIMIT 1
  ) f
 ), alarm AS (
@@ -73,7 +80,7 @@ SELECT jsonb_build_object(
    'hardware_critical',count(*) FILTER(WHERE hardware_critical),
    'hardware_warning',count(*) FILTER(WHERE hardware_warning AND NOT hardware_critical)
  ) FROM devices),
- 'services',(SELECT count(*) FROM scoped),
- 'states',(SELECT coalesce(jsonb_object_agg(state,n),'{}') FROM (SELECT state,count(*) n FROM scoped GROUP BY state) a),
+ 'services',(SELECT coalesce(sum(total),0)::bigint FROM summary_groups WHERE by_host=0),
+ 'states',(SELECT coalesce(jsonb_object_agg(state,total),'{}') FROM summary_groups WHERE by_host=0),
  'matches',(SELECT count(*) FROM devices WHERE matched),
  'rows',(SELECT coalesce(jsonb_agg(visible ORDER BY stale DESC,tier,crit DESC,warn DESC,site,host),'[]') FROM visible))

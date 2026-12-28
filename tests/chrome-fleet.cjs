@@ -308,8 +308,8 @@ async function measureNocFleet(prefix, oracle) {
     }
   };
   const timings = {
-    page: { api: [], render: [], end_to_end: [], api_windows: [] },
-    filter: { api: [], render: [], end_to_end: [], api_windows: [] },
+    page: { api: [], render: [], end_to_end: [], api_windows: [], api_cases: [] },
+    filter: { api: [], render: [], end_to_end: [], api_windows: [], api_cases: [] },
   };
   const set = (id, value, event) => {
     el(id).value = value;
@@ -385,6 +385,8 @@ async function measureNocFleet(prefix, oracle) {
     if (!resource || resource.responseEnd <= 0) throw Error("NOC response timing missing");
     checkCards(expected, page);
     timings[kind].api.push(resource.responseEnd - resource.startTime);
+    timings[kind].api_cases.push({ q, status, page,
+      api_ms: Number((resource.responseEnd - resource.startTime).toFixed(1)) });
     timings[kind].render.push(rendered - resource.responseEnd);
     timings[kind].end_to_end.push(rendered - started);
     timings[kind].api_windows.push([
@@ -635,6 +637,14 @@ async function main() {
         throw loadError;
       }
       auditLoad(result, outcome.result.value, probe.counts, probe.view);
+      if (probe.view === "noc") {
+        for (const kind of ["page", "filter"]) {
+          const cases = outcome.result.value[kind].api_cases;
+          assert.equal(cases.length, probe.counts[kind]);
+          assert.ok(cases.every(c => Number.isFinite(c.api_ms) && c.api_ms >= 0));
+          console.log("Chrome NOC API cases " + JSON.stringify({ kind, cases }));
+        }
+      }
       for (const kind of ["page", "filter"]) {
         const budgets = { api: kind === "page" ? 1500 : 1000, render: 1000 };
         for (const stage of ["api", "render", "end_to_end"]) {
