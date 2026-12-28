@@ -154,6 +154,7 @@ jobs:
           python3 scripts/test-worker-recovery-scale.py
           python3 scripts/test-benchmark-workbook.py
           python3 scripts/test-storage-enospc.py
+          python3 scripts/test-storage-enospc.py --fleet
           python3 scripts/test-online-backup.py
           python3 scripts/test-restore-delivery.py
           python3 scripts/test-restore-delivery.py --ack-loss
