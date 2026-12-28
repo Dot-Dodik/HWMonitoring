@@ -146,6 +146,7 @@ jobs:
           sh scripts/test-snmp.sh
           sh scripts/test-ha.sh
           sh scripts/test-db-failover.sh
+          sh scripts/test-db-failover.sh primary-crash
           python3 scripts/test-agent-recovery.py
           python3 scripts/test-agent-network-recovery.py
           sh scripts/test-workers.sh

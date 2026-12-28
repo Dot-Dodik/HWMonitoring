@@ -1,6 +1,16 @@
 #!/bin/sh
 # Disposable physical replication. No externally supplied DB or agent endpoints.
 set -eu
+mode=${1:-planned}
+case "$mode" in
+  planned) test "$#" -le 1 ;;
+  primary-crash)
+    test "$#" = 1
+    test "${GITHUB_ACTIONS:-}" = true
+    test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+    ;;
+  *) echo 'invalid disposable failover profile' >&2; exit 2 ;;
+esac
 umask 077
 dir=$(mktemp -d)
 stage=allocate
@@ -131,7 +141,32 @@ wait_api_exit() {
 }
 # Fence primary before promotion. Simulate the container restart policy.
 stage=fence
-pg_ctl -D "$dir/a" -m fast -w -t 30 stop
+monotonic_ns() { python3 -c 'import time; print(time.monotonic_ns())'; }
+fence_start=$(monotonic_ns)
+if [ "$mode" = primary-crash ]; then
+  # Both servers use the default durable settings; replay is verified first.
+  # Immediate stop simulates an unclean primary loss, not a physical power cut.
+  test "$(sql "$primary" 'SHOW fsync')" = on
+  test "$(sql "$primary" 'SHOW full_page_writes')" = on
+  test "$(sql "$primary" 'SHOW synchronous_commit')" = on
+  # Measure from the actual disruption, not the durability prechecks.
+  fence_start=$(monotonic_ns)
+  pg_ctl -D "$dir/a" -m immediate -w -t 30 stop
+  LC_ALL=C pg_controldata -D "$dir/a" | grep -Eq '^Database cluster state:[[:space:]]+in production$'
+else
+  pg_ctl -D "$dir/a" -m fast -w -t 30 stop
+fi
+primary_offline() {
+  test ! -e "$dir/a/postmaster.pid"
+  python3 - "$primary" <<'PYOFFLINE'
+import socket
+import sys
+with socket.socket() as conn:
+    conn.settimeout(2)
+    assert conn.connect_ex(("127.0.0.1", int(sys.argv[1]))) != 0
+PYOFFLINE
+}
+primary_offline
 wait_api_exit
 stage=read-only-rejection
 start_api promote
@@ -140,6 +175,7 @@ if healthy; then exit 1; fi
 kill -0 "$api"
 test "$(sql "$standby" 'select pg_is_in_recovery()')" = t
 stage=promotion
+primary_offline
 pg_ctl -D "$dir/b" -w -t 30 promote
 ready
 test "$(sql "$standby" 'SHOW data_directory')" = "$dir/b"
@@ -150,6 +186,25 @@ stage=post-promotion-write
 push
 test "$(sql "$standby" "$count")" -gt "$before"
 test "$(fingerprint "$standby" "where ts <= '$cutoff'::timestamptz")" = "$digest"
+primary_offline
+if [ "$mode" = primary-crash ]; then
+  post_count=$(sql "$standby" "$count")
+  test "$before" = 3
+  test "$post_count" = "$((before + 3))"
+  verified=$(monotonic_ns)
+  python3 - "$fence_start" "$verified" "$before" "$post_count" <<'PYFENCE'
+import json
+import sys
+start, verified, before, after = map(int, sys.argv[1:])
+assert verified >= start and after > before > 0
+print(json.dumps(dict(profile="unclean-primary-loss-failover",
+    replay_verified_before_fault=True, primary_fenced=True,
+    read_only_rejected=True, pre_fault_samples=before,
+    preserved_samples=before, post_promotion_samples=after,
+    exact_sample_digest=True, write_verified_seconds=round((verified-start)/1e9, 3),
+    physical_power_loss=False, asynchronous_unreplayed_wal_loss_tested=False)))
+PYFENCE
+fi
 echo 'PASS exact sample digest before replay, after promotion and after new writes'
 echo 'PASS standby replay, fencing, read-only rejection, promotion and agent writes'
 # A deterministic acknowledged report lets us verify the read path after an
@@ -191,7 +246,6 @@ with closing(HTTPConnection("127.0.0.1", port, timeout=10)) as conn:
     assert values == {"CPU": cpu, "Memory": memory, "Filesystem /": disk}, values
 PYPROBE
 }
-monotonic_ns() { python3 -c 'import time; print(time.monotonic_ns())'; }
 stage=crash-probe-write
 # Fixture durability settings must not be disabled.
 test "$(sql "$standby" 'SHOW fsync')" = on
