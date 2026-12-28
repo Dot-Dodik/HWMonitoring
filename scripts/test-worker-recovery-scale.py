@@ -1,4 +1,4 @@
-"""Prove a killed native pull worker's claims expire and are recovered.
+"""Prove native pull recovery after worker, transport and storage failures.
 
 Every endpoint is a unique synthetic loopback HTTP agent. All workers and the
 central server run the same compiled Rust binary against a fresh PostgreSQL
@@ -364,13 +364,13 @@ def exercise(folder, env, port, _agent, admin, _sql, central, hosts):
         external_network=False, endurance_24h=False)), flush=True)
 
 
-def exercise_network(folder, env, port, _agent, admin, _sql, central):
-    """Separate 10k transport fault: disconnected/503 endpoints, live workers."""
+def exercise_fault(folder, env, port, _agent, admin, _sql, central, *, storage=False):
+    """Run independent 10k transport or simulated SQL storage-failure profiles."""
     hosts = 10000
     shards = [range(n, n+2000+(3 if n==8000 else 0))
               for n in range(0, hosts, 2000)]
     assert [i for shard in shards for i in shard] == list(range(hosts+3))
-    names = [f"network-{n}" for n in range(len(shards))]
+    names = [f"{'storage' if storage else 'network'}-{n}" for n in range(len(shards))]
 
     def sql(statement):
         return query(env, statement)
@@ -380,13 +380,33 @@ def exercise_network(folder, env, port, _agent, admin, _sql, central):
     blocked_names = ",".join(f"'{hostname(n)}'" for n in range(CLAIMS))
     claim_sql = f"""SELECT host,extract(epoch FROM next_poll) FROM monitored_hosts
         WHERE host IN ({blocked_names}) ORDER BY host"""
-    with Agents(hosts, network_fault=True) as agents, ExitStack() as stack:
+    if storage:
+        # AFTER INSERT observes the check created by the same report statement.
+        # PostgreSQL rolls back the entire statement on the injected error.
+        # This is SQLSTATE 53100 fault injection, not physical ENOSPC.
+        sql(f"""CREATE FUNCTION reject_pull_sample() RETURNS trigger LANGUAGE plpgsql AS $fault$
+            BEGIN
+                IF EXISTS (SELECT 1 FROM checks WHERE id=NEW.check_id
+                    AND site='{SITE}' AND host IN ({blocked_names})) THEN
+                    RAISE EXCEPTION USING ERRCODE='53100', MESSAGE='private-pull-storage-fixture';
+                END IF;
+                RETURN NEW;
+            END; $fault$;
+            CREATE TRIGGER pull_storage_fault AFTER INSERT ON samples
+                FOR EACH ROW EXECUTE FUNCTION reject_pull_sample();""")
+    with Agents(hosts, network_fault=not storage) as agents, ExitStack() as stack:
+        if storage:
+            agents.release()
         start = time.monotonic()
         workers = tuple(stack.enter_context(worker(folder, env, agents, name, shard))
                         for name, shard in zip(names, shards))
-        wait_until(lambda: agents.fault_snapshot() ==
-                   (set(range(CLAIMS//2)), set(range(CLAIMS//2, CLAIMS))),
-                   10, "transport faults did not reach 32 distinct endpoints", workers)
+        if storage:
+            wait_until(lambda: agents.snapshot()[3][:CLAIMS] == [1]*CLAIMS,
+                       10, "32 valid HTTP reports did not reach storage fault", workers)
+        else:
+            wait_until(lambda: agents.fault_snapshot() ==
+                       (set(range(CLAIMS//2)), set(range(CLAIMS//2, CLAIMS))),
+                       10, "transport faults did not reach 32 distinct endpoints", workers)
         claims = sql(claim_sql)
         deadlines = {name: float(stamp) for name, stamp in
                      (row.split("|") for row in claims.splitlines())}
@@ -420,6 +440,16 @@ def exercise_network(folder, env, port, _agent, admin, _sql, central):
             return None
 
         wait_until(counters_complete, 8, "worker counters did not record all faults", workers)
+        if storage:
+            assert agents.snapshot()[3] == [1]*hosts + [0]*3
+            assert sql(f"""SELECT count(*) FROM checks
+                WHERE site='{SITE}' AND host IN ({blocked_names})""") == "0"
+            assert sql(f"""SELECT count(*) FROM monitored_hosts
+                WHERE site='{SITE}' AND host IN ({blocked_names}) AND last_seen IS NULL""") == str(CLAIMS)
+            assert sql("SELECT count(*) FROM samples") == str((hosts-CLAIMS)*3)
+            # Remove only the injected write fault; leave retry scheduling untouched.
+            sql("DROP TRIGGER pull_storage_fault ON samples; DROP FUNCTION reject_pull_sample();")
+            assert sql(claim_sql) == claims
         assert time.time() < expiry
         assert agents.snapshot()[2][:CLAIMS] == [1]*CLAIMS
 
@@ -430,13 +460,14 @@ def exercise_network(folder, env, port, _agent, admin, _sql, central):
             assert sum(requests) <= hosts+CLAIMS
             return sql("SELECT count(*) FROM samples") == str(hosts*3)
 
-        wait_until(recovered, 80, "transport lease recovery timeout", workers)
+        wait_until(recovered, 80, "fault lease recovery timeout", workers)
         recovered_seconds = time.monotonic()-start
         audit(sql, hosts)
         held, abandoned, requests, sent = agents.snapshot()
         assert not held and not abandoned
         assert requests == [2]*CLAIMS + [1]*(hosts-CLAIMS) + [0]*3
-        assert sent == [1]*hosts + [0]*3
+        assert sent == ([2]*CLAIMS+[1]*(hosts-CLAIMS)+[0]*3 if storage else
+                        [1]*hosts+[0]*3)
         assert all(len(stamps) == 2 and stamps[1] >= deadlines[hostname(n)]
                    for n, stamps in enumerate(agents.retry_arrivals()))
 
@@ -451,8 +482,12 @@ def exercise_network(folder, env, port, _agent, admin, _sql, central):
         audit(sql, hosts)
         assert all(binary_digest(proc) == server_sha for proc in workers)
         assert binary_digest(central) == server_sha
-    print(json.dumps(dict(profile="pull-transport-recovery-10k", hosts=hosts,
-        excluded_hosts=4, disconnected_before_response=CLAIMS//2, http_503=CLAIMS//2,
+    print(json.dumps(dict(profile="pull-storage-recovery-10k" if storage else
+        "pull-transport-recovery-10k", hosts=hosts,
+        excluded_hosts=4, disconnected_before_response=0 if storage else CLAIMS//2,
+        http_503=0 if storage else CLAIMS//2,
+        sqlstate_53100_injection=storage, physical_enospc=False,
+        valid_http_reports_rolled_back=CLAIMS if storage else 0,
         worker_processes_survived=len(workers), failed_worker_polls=CLAIMS,
         natural_lease_preserved=True, lease_seconds=60,
         unaffected_recovery_seconds=round(ready_seconds,3),
@@ -475,4 +510,9 @@ if __name__ == "__main__":
 
             run(Path(directory), exercise_with_env=profile)
     with tempfile.TemporaryDirectory(prefix="hwmon-pull-network-") as directory:
-        run(Path(directory), exercise_with_env=exercise_network)
+        run(Path(directory), exercise_with_env=exercise_fault)
+    with tempfile.TemporaryDirectory(prefix="hwmon-pull-storage-") as directory:
+        def storage_profile(*args):
+            return exercise_fault(*args, storage=True)
+
+        run(Path(directory), exercise_with_env=storage_profile)
