@@ -329,3 +329,7 @@ Koreksi [CI 0413ee3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/5217
 ## Gangguan transport v19 · 28 Desember 2026
 
 [CI 841a37c](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52206018647) lulus lima workflow; restore Compose sampai tulis terverifikasi 15,627 detik, antrean dan sequence dengan gap tetap, sumber tidak berubah. Tambahkan relay loopback untuk 1.000 host: 500 permintaan diblokir dan 500 respons 204 dibuang, seluruh 1.000 tidak menerima ACK. Setelah transport pulih, laporan terbaru dan dua replay histori wajib menghasilkan 6.000 sampel unik dengan nilai/identitas/timestamp benar tanpa mengubah histori committed dan keadaan aktif/ACK. Sintaks dan backend palsu lokal lulus; integrasi menunggu CI. Bukan spool agen, gangguan fisik, VM/operator, paritas atau endurance v9.
+
+## Pemulihan Compose inventaris 10.000 host v20 · 28 Desember 2026
+
+[CI 3cff747](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52213400335) lulus lima workflow setelah retry; transport benchmark lulus 1.000 ACK hilang dan 6.000 sampel unik. NOC awal 1.200,5 ms gagal, ulang 509,8 ms tanpa perubahan runtime/ambang; variasi belum terselesaikan. Tambahkan fixture SQL 10.000 host/100.000 layanan/300.000 sampel pada Compose, oracle identitas/nilai/timestamp/SHA-256 sebelum backup, restart, restore, tulis salinan dan sumber; HTTPS memeriksa total serta nilai host batas. Catat waktu pg_dump, ukuran arsip dan waktu recovery dengan audit. Sintaks dan wrapper oracle lokal lulus, integrasi menunggu CI. VM/operator, v9 dan paritas tetap terbuka.

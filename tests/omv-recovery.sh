@@ -125,10 +125,10 @@ trusted=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 trusted.load_verify_locations(cafile=ca)
 assert trusted.check_hostname and trusted.verify_mode == ssl.CERT_REQUIRED
 
-def request(token=None):
+def request(token=None,path="/api/dashboard?site=lab&q=demo-omv"):
     headers={} if token is None else {"Authorization": "Bearer "+token}
     with closing(http.client.HTTPSConnection("127.0.0.1",18444,timeout=8,context=trusted)) as conn:
-        conn.request("GET","/api/dashboard?site=lab&q=demo-omv",headers=headers)
+        conn.request("GET",path,headers=headers)
         response=conn.getresponse()
         body=response.read(262145)
         assert len(body) <= 262144, "lab dashboard response exceeds bound"
@@ -144,6 +144,21 @@ assert data["role"] == "admin" and data["actor"] == "token/admin"
 assert data["matches"] == 3 and len(data["rows"]) == 3
 assert all(r["site"] == "lab" and r["host"] == "demo-omv" for r in data["rows"])
 assert {r["service"]:r["value"] for r in data["rows"]} == {"CPU":96,"Memory":81,"Filesystem /":21}
+if phase in ("restart","restored"):
+    # The fleet already exists on both restart and restored copy. The source
+    # phase deliberately runs before seeding, so never confuse a resend with recovery.
+    status,body=request(admin,"/api/dashboard?site=restore-fleet")
+    fleet=json.loads(body)
+    assert status==200 and fleet["hosts"]==10000 and fleet["matches"]==100000
+    for i in (0,9999):
+        host=f"fleet-{i:05d}"
+        status,body=request(admin,"/api/dashboard?site=restore-fleet&q="+host)
+        data=json.loads(body)
+        assert status==200 and data["matches"]==10 and len(data["rows"])==10
+        assert all(r["site"]=="restore-fleet" and r["host"]==host for r in data["rows"])
+        assert {r["service"]:r["value"] for r in data["rows"]}=={
+            f"Service {j:02d}":(i%10)*5+j+2 for j in range(1,11)}
+    print("PASS HTTPS fleet 10000 hosts/100000 services, boundary host values, phase="+phase)
 print("PASS HTTPS lab phase="+phase+" archived CA/admin; untrusted CA and missing/invalid/agent credentials rejected")
 PYHTTPS
 }
@@ -237,6 +252,18 @@ for line in sys.stdin:
 assert seen==expected.keys()
 ' "$tmp/sequences-original"
 }
+# Exact full-inventory oracle and identity digest in the same disposable cluster.
+check_fleet() {
+    "$1" exec -T db psql -XqAt -v ON_ERROR_STOP=1 -v fixture_ms="$fleet_ms" -U rustmon -d rustmon \
+        < tests/omv-recovery-fleet-audit.sql > "$tmp/fleet-audit-raw" || return 1
+    python3 -c '
+import re,sys
+lines=sys.stdin.read().splitlines()
+assert len(lines)==3 and lines[0]=="0|0|0|300000|300000|100000|10000", "restore fleet oracle mismatch"
+assert all(re.fullmatch(r"[0-9a-f]{64}", line) for line in lines[1:]), "missing fleet identities digest"
+print("\n".join(lines))
+' < "$tmp/fleet-audit-raw"
+}
 monotonic_ns() { python3 -c 'import time; print(time.monotonic_ns())'; }
 
 cp .git/omv-lab-root.crt "$tmp/root.crt"
@@ -253,6 +280,11 @@ check_sessions seed
 test "$(session_count source_lab)" = 1
 auth_snapshot source_lab > "$tmp/auth-original"
 source_lab stop gateway server
+fleet_ms=$(source_lab exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon \
+    < tests/omv-recovery-fleet.sql)
+case "$fleet_ms" in ''|*[!0-9]*) echo 'FAIL invalid fleet seed timestamp' >&2; exit 1 ;; esac
+check_fleet source_lab > "$tmp/fleet-original"
+echo 'PASS fixture 10000 hosts, 100000 services, 300000 exact historical samples'
 source_lab exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon \
     < tests/omv-recovery-queues.sql >/dev/null
 check_queue_states source_lab
@@ -263,7 +295,10 @@ sample_digest=$(check_samples source_lab)
 test "${#sample_digest}" -eq 64
 snapshot source_lab > "$tmp/original"
 test -s "$tmp/original"
+backup_started=$(monotonic_ns)
 source_lab exec -T db pg_dump -Fc -U rustmon rustmon > "$tmp/backup"
+backup_finished=$(monotonic_ns)
+backup_bytes=$(wc -c < "$tmp/backup")
 source_lab run --rm --no-deps -T --entrypoint tar gateway -C /data -cf - . > "$tmp/tlsdata.tar"
 source_lab run --rm --no-deps -T --entrypoint tar gateway -C /config -cf - . > "$tmp/tlsconfig.tar"
 (cd "$tmp" && sha256sum backup lab.env compose.omv-lab.yaml root.crt tlsdata.tar tlsconfig.tar > checksum)
@@ -296,6 +331,8 @@ check_https restart
 check_sessions restart
 auth_snapshot source_lab > "$tmp/auth-restart"
 cmp "$tmp/auth-original" "$tmp/auth-restart"
+check_fleet source_lab > "$tmp/fleet-restart"
+cmp "$tmp/fleet-original" "$tmp/fleet-restart"
 test "$(check_samples source_lab)" = "$sample_digest"
 source_lab down
 
@@ -308,6 +345,8 @@ recovered up -d --wait --wait-timeout 180 db
 recovered exec -T db pg_restore --single-transaction --exit-on-error -U rustmon -d rustmon < "$tmp/backup"
 snapshot recovered > "$tmp/restored"
 cmp "$tmp/original" "$tmp/restored"
+check_fleet recovered > "$tmp/fleet-db-restored"
+cmp "$tmp/fleet-original" "$tmp/fleet-db-restored"
 sequences recovered > "$tmp/sequences-restored"
 cmp "$tmp/sequences-original" "$tmp/sequences-restored"
 check_queue_states recovered
@@ -353,6 +392,8 @@ test "$(check_samples recovered)" = "$sample_digest"
 check_queue_states recovered
 queue_snapshot recovered > "$tmp/queues-after-write"
 cmp "$tmp/queues-original" "$tmp/queues-after-write"
+check_fleet recovered > "$tmp/fleet-copy-after-write"
+cmp "$tmp/fleet-original" "$tmp/fleet-copy-after-write"
 check_delivery_disabled recovered
 write_verified=$(monotonic_ns)
 # Stop the copy before restarting the source: both bind the same loopback port.
@@ -370,10 +411,14 @@ test "$(source_lab exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmo
     -c "SELECT count(*) FROM monitored_hosts WHERE site='restore-write'")" = 0
 auth_snapshot source_lab > "$tmp/auth-source-after-copy"
 cmp "$tmp/auth-original" "$tmp/auth-source-after-copy"
+check_fleet source_lab > "$tmp/fleet-source-after-copy"
+cmp "$tmp/fleet-original" "$tmp/fleet-source-after-copy"
+echo 'PASS fleet oracle and full stored identities after restart, restore, copy write and source restart'
 test "$(check_samples source_lab)" = "$sample_digest"
-python3 - "$restore_started" "$db_verified" "$tls_verified" "$api_verified" "$https_verified" "$sessions_verified" "$write_verified" <<'PYTIMING'
+python3 - "$restore_started" "$db_verified" "$tls_verified" "$api_verified" "$https_verified" "$sessions_verified" "$write_verified" "$backup_started" "$backup_finished" "$backup_bytes" <<'PYTIMING'
 import json,sys
-start,db,tls,api,https,sessions,write=map(int,sys.argv[1:])
+start,db,tls,api,https,sessions,write,backup_start,backup_end,backup_bytes=map(int,sys.argv[1:])
+assert backup_start <= backup_end <= start and backup_bytes > 0
 assert start <= db <= tls <= api <= https <= sessions <= write
 print("restore_compose_seconds=" + str(round((api-start)/1e9,3)))
 print(json.dumps(dict(profile="compose-fresh-volume-restore", db_verified_seconds=round((db-start)/1e9,3),
@@ -382,6 +427,10 @@ print(json.dumps(dict(profile="compose-fresh-volume-restore", db_verified_second
     restored_session_revocation_verified_seconds=round((sessions-start)/1e9,3),
     restored_write_verified_seconds=round((write-start)/1e9,3),
     queued_records_preserved=6, delivery_disabled=True, sequence_state_matches=True,
+    fleet_hosts=10000, fleet_services=100000, fleet_samples=300000,
+    fleet_exact_oracle_and_identity_digest=True, fleet_https_boundary_values_verified=True,
+    fleet_seed="sql-fixture", db_backup_seconds=round((backup_end-backup_start)/1e9,3),
+    db_backup_bytes=backup_bytes,
     new_ids_above_backup_highwater=True, copy_new_samples=3, source_copy_write_absent=True,
     local_admin_password_restored=True, pre_revoked_session_rejected=True,
     copy_sessions_revoked=True, source_session_state_unchanged=True,
