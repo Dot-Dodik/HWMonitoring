@@ -418,12 +418,17 @@ def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None, rest
 def launch(env, sql, exercise, local_agent_port=None, relay_ports=None):
     relays = {}
     if relay_ports is not None:
-        http, smtp = relay_ports
-        if not all(type(p) is int and 0 < p < 65536 for p in (http, smtp)):
+        if len(relay_ports) not in (2, 3) or not all(
+            type(p) is int and 0 < p < 65536 for p in relay_ports
+        ):
             raise ValueError("expected local simulator ports")
+        http, smtp = relay_ports[:2]
         relays = dict(WHATSAPP_URL=f"http://{LOCAL}:{http}/wa",
                       TELEGRAM_URL=f"http://{LOCAL}:{http}/tg",
                       SMTP_URL=f"smtp://{LOCAL}:{smtp}", SMTP_FROM="lab@example.invalid")
+        if len(relay_ports) == 3:
+            relays.update(WEBHOOK_ID="restore-probe",
+                          WEBHOOK_URL=f"http://{LOCAL}:{relay_ports[2]}/events")
     targets = ""
     if local_agent_port is not None:
         assert type(local_agent_port) is int and 0 < local_agent_port < 65536
