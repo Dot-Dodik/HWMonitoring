@@ -17,6 +17,9 @@ cleanup() {
     if test -f "$tmp/lab.env" && test -f "$tmp/compose.omv-lab.yaml"; then
         recovered down -v || true
     fi
+    # The profile is disposable and guarded at entry. Clean the source on
+    # failure as well, so no lab credential/volume survives a failed run.
+    source_lab down -v || true
     rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -144,6 +147,23 @@ assert {r["service"]:r["value"] for r in data["rows"]} == {"CPU":96,"Memory":81,
 print("PASS HTTPS lab phase="+phase+" archived CA/admin; untrusted CA and missing/invalid/agent credentials rejected")
 PYHTTPS
 }
+# Hash only authentication state; never print password verifiers or digests.
+auth_snapshot() {
+    "$1" exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon <<'SQL'
+SET timezone = 'UTC';
+SELECT 'local_admin',count(*),sha256(convert_to(coalesce(string_agg(to_jsonb(a)::text,
+    chr(10) ORDER BY to_jsonb(a)::text COLLATE "C"),''),'UTF8')) FROM local_admin a;
+SELECT 'sessions',count(*),sha256(convert_to(coalesce(string_agg(to_jsonb(s)::text,
+    chr(10) ORDER BY to_jsonb(s)::text COLLATE "C"),''),'UTF8')) FROM directory_sessions s;
+SQL
+}
+session_count() {
+    "$1" exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon \
+        -c 'SELECT count(*) FROM directory_sessions'
+}
+check_sessions() {
+    python3 tests/omv-session-recovery.py "$1" "$tmp/root.crt" "$tmp/lab.env" "$tmp/session.json"
+}
 monotonic_ns() { python3 -c 'import time; print(time.monotonic_ns())'; }
 
 cp .git/omv-lab-root.crt "$tmp/root.crt"
@@ -155,6 +175,9 @@ test -n "$source_image"
 check_dashboard source_lab
 check_published_ports source_lab
 check_https source
+check_sessions seed
+test "$(session_count source_lab)" = 1
+auth_snapshot source_lab > "$tmp/auth-original"
 source_lab stop gateway server
 sample_digest=$(check_samples source_lab)
 test "${#sample_digest}" -eq 64
@@ -186,6 +209,9 @@ source_lab exec -T gateway cat /data/caddy/pki/authorities/local/root.crt > "$tm
 cmp "$tmp/root.crt" "$tmp/restarted.crt"
 check_published_ports source_lab
 check_https restart
+check_sessions restart
+auth_snapshot source_lab > "$tmp/auth-restart"
+cmp "$tmp/auth-original" "$tmp/auth-restart"
 test "$(check_samples source_lab)" = "$sample_digest"
 source_lab down
 
@@ -218,14 +244,31 @@ api_verified=$(monotonic_ns)
 check_https restored
 test "$(check_samples recovered)" = "$sample_digest"
 https_verified=$(monotonic_ns)
-python3 - "$restore_started" "$db_verified" "$tls_verified" "$api_verified" "$https_verified" <<'PYTIMING'
+auth_snapshot recovered > "$tmp/auth-restored"
+cmp "$tmp/auth-original" "$tmp/auth-restored"
+check_sessions restore
+test "$(session_count recovered)" = 0
+test "$(check_samples recovered)" = "$sample_digest"
+sessions_verified=$(monotonic_ns)
+# Stop the copy before restarting the source: both bind the same loopback port.
+recovered down -v
+source_lab up -d --no-build --wait --wait-timeout 180
+check_https restart
+check_sessions source-after-copy
+auth_snapshot source_lab > "$tmp/auth-source-after-copy"
+cmp "$tmp/auth-original" "$tmp/auth-source-after-copy"
+test "$(check_samples source_lab)" = "$sample_digest"
+python3 - "$restore_started" "$db_verified" "$tls_verified" "$api_verified" "$https_verified" "$sessions_verified" <<'PYTIMING'
 import json,sys
-start,db,tls,api,https=map(int,sys.argv[1:])
-assert start <= db <= tls <= api <= https
+start,db,tls,api,https,sessions=map(int,sys.argv[1:])
+assert start <= db <= tls <= api <= https <= sessions
 print("restore_compose_seconds=" + str(round((api-start)/1e9,3)))
 print(json.dumps(dict(profile="compose-fresh-volume-restore", db_verified_seconds=round((db-start)/1e9,3),
     tls_verified_seconds=round((tls-start)/1e9,3), http_read_verified_seconds=round((api-start)/1e9,3),
     https_security_verified_seconds=round((https-start)/1e9,3),
+    restored_session_revocation_verified_seconds=round((sessions-start)/1e9,3),
+    local_admin_password_restored=True, pre_revoked_session_rejected=True,
+    copy_sessions_revoked=True, source_session_state_unchanged=True,
     pre_restore_samples=3, recovered_samples=3, sample_digest_matches=True, actual_image_matches=True,
     damaged_backup_rejected=True, no_resend=True, full_vm_restore=False,
     https_dashboard_verified=True, untrusted_ca_rejected=True,
