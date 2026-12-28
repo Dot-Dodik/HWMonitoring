@@ -1,12 +1,17 @@
 """Exercise the native agent backlog across a refused loopback connection."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.client import HTTPConnection
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+import hashlib
+import json
+import math
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import threading
+import time
 
 from benchmark import LOCAL, run
 
@@ -91,6 +96,185 @@ def exercise(port, agent, _admin, sql, _server):
     print("PASS connection refused, two buffered agent reports, recovery and replay deduplication")
 
 
+def fleet_exercise(port, agent, _admin, sql, server):
+    """100 actual native agent identities; block transport, then lose half the first replay ACKs."""
+    from benchmark_storage import binary_digest, state_digest
+
+    hosts = [f"spool-{i:03d}" for i in range(100)]
+    lost_hosts = set(hosts[::2])
+    site = "spoollab"
+    executable = Path("target/debug/agent").resolve(strict=True)
+    with executable.open("rb") as f:
+        agent_sha = hashlib.file_digest(f, "sha256").hexdigest()
+    server_sha = binary_digest(server)
+    forwarded = {host: [] for host in hosts}
+    lost = set()
+    lock = threading.Lock()
+
+    def send(path, body, stamp):
+        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+            conn.request("POST", path, body, {
+                "Authorization": "Bearer " + agent, "Content-Type": "application/json",
+                "X-HW-Sample-Ms": str(stamp)})
+            response = conn.getresponse()
+            response.read()
+            return response.status
+
+    class Relay(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers["Content-Length"])
+            assert 0 < length <= 16384
+            body = self.rfile.read(length)
+            stamp = int(self.headers["X-HW-Sample-Ms"])
+            data = json.loads(body)
+            host = data["host"]
+            assert self.path in ("/api/ingest", "/api/replay")
+            assert host in forwarded and data["site"] == site
+            assert self.headers["Authorization"] == "Bearer " + agent
+            status = send(self.path, body, stamp)
+            with lock:
+                forwarded[host].append((self.path, stamp, body, status))
+                if self.path == "/api/replay" and status == 204 and host in lost_hosts and host not in lost:
+                    lost.add(host)
+                    self.close_connection = True
+                    return
+            self.send_response(status)
+            self.end_headers()
+
+    class FleetRelay(ThreadingHTTPServer):
+        request_queue_size = 32
+
+    with tempfile.TemporaryDirectory() as folder, FleetRelay(
+        (LOCAL, 0), Relay, bind_and_activate=False
+    ) as relay, ThreadPoolExecutor(max_workers=10) as pool:
+        relay.server_bind()
+
+        def buffer(host):
+            return Path(folder) / f"site-{site}" / f"host-{host}"
+
+        def queued(host):
+            files = sorted(buffer(host).glob("*.json"), key=lambda f: int(f.stem))
+            assert not list(buffer(host).glob("*.tmp"))
+            return [(int(f.stem), f.read_bytes()) for f in files]
+
+        def launch(host, expected_success):
+            env = dict(PATH=os.environ["PATH"], AGENT_PROTOCOL="1", SITE=site,
+                       MONITOR_HOST=host, AGENT_TOKEN=agent, BUFFER_DIR=folder,
+                       SERVER_ADDR=f"{LOCAL}:{relay.server_port}")
+            with subprocess.Popen([executable, "--once"], env=env,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+                try:
+                    assert Path(f"/proc/{proc.pid}/exe").resolve(strict=True) == executable
+                    result = proc.wait(timeout=30)
+                    assert (result == 0) == expected_success, (host, result)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+
+        start = time.monotonic()
+        for count in (1, 2):
+            list(pool.map(lambda h: launch(h, False), hosts))
+            assert all(len(queued(h)) == count for h in hosts)
+        backlog = {host: queued(host) for host in hosts}
+        assert all(items[0][0] < items[1][0] for items in backlog.values())
+        assert sql("SELECT count(*) FROM samples") == "0"
+        assert sql("SELECT count(*) FROM monitored_hosts") == "0"
+        refused_seconds = time.monotonic() - start
+        relay.server_activate()
+        worker = threading.Thread(target=relay.serve_forever)
+        worker.start()
+        try:
+            recovered = time.monotonic()
+            list(pool.map(lambda h: launch(h, h not in lost_hosts), hosts))
+            assert lost == lost_hosts
+            assert all(queued(h) == (backlog[h] if h in lost_hosts else []) for h in hosts)
+            assert sql("SELECT count(*) FROM samples") == "750"
+            # Exactly one committed replay has lost its ACK for each affected host.
+            # The real agent keeps that file and the remaining file for the next process.
+            list(pool.map(lambda h: launch(h, True), sorted(lost_hosts)))
+            assert all(not queued(h) for h in hosts)
+        finally:
+            relay.shutdown()
+            worker.join()
+
+        expected = {}
+        latest = {}
+        for host, records in forwarded.items():
+            paths = [r[0] for r in records]
+            expected_paths = ["/api/ingest", "/api/replay", "/api/ingest", "/api/replay", "/api/replay"] if host in lost_hosts else ["/api/ingest", "/api/replay", "/api/replay"]
+            assert paths == expected_paths and all(r[3] == 204 for r in records)
+            historical = [(r[1], r[2]) for r in records if r[0] == "/api/replay"]
+            assert historical == ([backlog[host][0]] + backlog[host] if host in lost_hosts else backlog[host])
+            fresh = [r for r in records if r[0] == "/api/ingest"]
+            assert backlog[host][-1][0] < fresh[0][1]
+            if host in lost_hosts:
+                assert fresh[0][1] < fresh[1][1]
+            latest[host] = fresh[-1][1]
+            for path, stamp, body, _ in records:
+                data = json.loads(body)
+                for service, field in (("CPU", "cpu"), ("Memory", "memory"), ("Filesystem /", "disk")):
+                    value = float(data[field])
+                    assert math.isfinite(value) and 0 <= value <= 100
+                    key = (host, service, stamp)
+                    row = (value, path == "/api/ingest")
+                    assert key not in expected or expected[key] == row
+                    expected[key] = row
+        assert len(expected) == 1050
+
+        def audit():
+            # Only fixture-defined host/service literals and validated numeric samples enter SQL.
+            values = ",".join(f"('{h}','{svc}',{ts},{value!r},{str(active).lower()})"
+                              for (h, svc, ts), (value, active) in sorted(expected.items()))
+            assert sql(f"""WITH expected(host,service,stamp,value,active) AS (VALUES {values}),
+                actual AS (SELECT c.host,c.service,s.sample_ms,s.value,s.state,s.ts
+                 FROM samples s JOIN checks c ON c.id=s.check_id WHERE c.site='spoollab')
+                SELECT count(*) FROM expected e FULL JOIN actual a
+                 ON a.host=e.host AND a.service=e.service AND a.sample_ms=e.stamp
+                WHERE e.host IS NULL OR a.host IS NULL OR a.value IS DISTINCT FROM e.value::float8
+                 OR a.ts IS DISTINCT FROM to_timestamp(e.stamp::bigint/1000.0)
+                 OR (a.state IS NOT NULL) IS DISTINCT FROM e.active""") == "0"
+            assert sql("SELECT count(*),count(DISTINCT (check_id,sample_ms)),count(state) FROM samples") == "1050|1050|450"
+            stamps = ",".join(f"('{h}',{ts})" for h, ts in sorted(latest.items()))
+            assert sql(f"""WITH expected(host,stamp) AS (VALUES {stamps})
+                SELECT count(*) FROM checks c JOIN expected e ON e.host=c.host
+                JOIN samples s ON s.check_id=c.id AND s.sample_ms=e.stamp
+                WHERE c.site='spoollab' AND c.value IS NOT DISTINCT FROM s.value
+                 AND c.state=s.state AND c.decision='active'""") == "300"
+            assert sql("SELECT count(*) FROM checks") == "300"
+            assert sql("SELECT count(*) FROM monitored_hosts") == "100"
+
+        audit()
+        before = state_digest(sql)
+        sample_hash = sql("""SELECT encode(sha256(convert_to(string_agg(to_jsonb(s)::text,chr(10)
+            ORDER BY check_id,sample_ms),'UTF8')),'hex') FROM samples s""")
+        assert len(sample_hash) == 64
+        for host in hosts:
+            for stamp, body in backlog[host]:
+                assert send("/api/replay", body, stamp) == 204
+        audit()
+        assert state_digest(sql) == before
+        assert sql("""SELECT encode(sha256(convert_to(string_agg(to_jsonb(s)::text,chr(10)
+            ORDER BY check_id,sample_ms),'UTF8')),'hex') FROM samples s""") == sample_hash
+        assert binary_digest(server) == server_sha
+        with executable.open("rb") as f:
+            assert hashlib.file_digest(f, "sha256").hexdigest() == agent_sha
+        print(json.dumps(dict(profile="native-agent-spool-fleet", hosts=len(hosts),
+            agent_processes=350, connection_refused=200, offline_files=200,
+            replay_ack_lost=len(lost), fresh_reports=150, historical_reports=200,
+            replay_requests_including_lost_and_retry=250, explicit_duplicate_replay_requests=200, replay_ack_retry_duplicates=50,
+            unique_samples=1050, current_samples=450, backlog_drained=True,
+            exact_values_and_timestamps=True, sample_and_live_state_unchanged=True,
+            agent_executable_sha256=agent_sha, server_binary_sha256=server_sha,
+            offline_seconds=round(refused_seconds,3),
+            recovery_replay_audit_seconds=round(time.monotonic()-recovered,3),
+            synthetic_loopback=True, physical_network_failure=False, endurance_24h=False)), flush=True)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         run(Path(directory), exercise)
+    with tempfile.TemporaryDirectory() as directory:
+        run(Path(directory), fleet_exercise)
