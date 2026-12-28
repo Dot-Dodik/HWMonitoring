@@ -325,3 +325,7 @@ Koreksi [CI 0413ee3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/5217
 ## Antrean dan sequence pemulihan Compose v20 · 28 Desember 2026
 
 [CI a249885](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52199428795) lulus lima workflow, 80/80 workbook overlap ingest, 22.000 baris layanan, p95 ekspor 500 layanan 779,380 ms. v20 menambahkan enam pekerjaan antrean sintetis (overdue/delivered/failed), digest antrean dan Cardbook, perbandingan last_value/is_called sequence dengan gap ID, ingest 204 lewat HTTPS salinan dan tiga sampel baru dengan ID melampaui high-water, serta pembuktian sumber tidak berubah. Pengiriman dinonaktifkan. Sintaks dan oracle lokal lulus, integrasi menunggu CI. VM/operator, v9 kontinu dan paritas tetap terbuka.
+
+## Gangguan transport v19 · 28 Desember 2026
+
+[CI 841a37c](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52206018647) lulus lima workflow; restore Compose sampai tulis terverifikasi 15,627 detik, antrean dan sequence dengan gap tetap, sumber tidak berubah. Tambahkan relay loopback untuk 1.000 host: 500 permintaan diblokir dan 500 respons 204 dibuang, seluruh 1.000 tidak menerima ACK. Setelah transport pulih, laporan terbaru dan dua replay histori wajib menghasilkan 6.000 sampel unik dengan nilai/identitas/timestamp benar tanpa mengubah histori committed dan keadaan aktif/ACK. Sintaks dan backend palsu lokal lulus; integrasi menunggu CI. Bukan spool agen, gangguan fisik, VM/operator, paritas atau endurance v9.
