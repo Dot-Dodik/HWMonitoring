@@ -999,10 +999,10 @@ def operator_lab(port, agent, operator, sql, server, env):
 
 
 if __name__ == "__main__":
-    from benchmark_network import network_fault_lab
+    from benchmark_network import network_fault_lab, network_fault_scale_lab
     from benchmark_storage import storage_fleet_lab, storage_fleet_scale_lab
 
-    for scenario in (storage_lab, disconnect_lab, network_fault_lab, storage_fleet_lab, storage_fleet_scale_lab):
+    for scenario in (storage_lab, disconnect_lab, network_fault_lab, network_fault_scale_lab, storage_fleet_lab, storage_fleet_scale_lab):
         with tempfile.TemporaryDirectory() as directory:
             run(Path(directory), scenario)
     with tempfile.TemporaryDirectory() as directory:
