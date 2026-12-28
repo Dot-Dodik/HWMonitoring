@@ -4,7 +4,7 @@ set -eu
 mode=${1:-planned}
 case "$mode" in
   planned) test "$#" -le 1 ;;
-  primary-crash)
+  primary-crash|primary-lagged)
     test "$#" = 1
     test "${GITHUB_ACTIONS:-}" = true
     test "${RUNNER_ENVIRONMENT:-}" = github-hosted
@@ -103,7 +103,7 @@ ready() {
   return 1
 }
 push() {
-  env -i PATH="$PATH" SITE=test MONITOR_HOST=replication SERVER_ADDR="127.0.0.1:$api_port" \
+  env -i PATH="$PATH" SITE=test MONITOR_HOST="${1:-replication}" SERVER_ADDR="127.0.0.1:$api_port" \
     AGENT_TOKEN="$token" target/debug/agent --once
 }
 stage=initial-write
@@ -132,6 +132,21 @@ done
 test "$replayed" = t
 test "$(sql "$standby" "$count")" = "$before"
 test "$(fingerprint "$standby" "")" = "$digest"
+if [ "$mode" = primary-lagged ]; then
+  # Deliberately stop the replica before acknowledging a new source report.
+  # This models a replication gap and proves asynchronous failover can lose it.
+  stage=replication-gap
+  test "$(sql "$primary" 'SHOW synchronous_standby_names')" = ""
+  pg_ctl -D "$dir/b" -m fast -w -t 30 stop
+  test ! -e "$dir/b/postmaster.pid"
+  push lost-wal
+  source_count=$(sql "$primary" "$count")
+  test "$before" = 3
+  test "$source_count" = "$((before + 3))"
+  test "$(sql "$primary" "select count(*) from samples s join checks c on c.id=s.check_id where c.site='test' and c.host='lost-wal'")" = 3
+  lost_lsn=$(sql "$primary" 'select pg_current_wal_flush_lsn()')
+  test "$(sql "$primary" "select '$lost_lsn'::pg_lsn > '$lsn'::pg_lsn")" = t
+fi
 # Both loss scenarios must terminate the old API process before restarting it.
 wait_api_exit() {
   for i in $(seq 1 50); do kill -0 "$api" 2>/dev/null || break; sleep .1; done
@@ -143,9 +158,10 @@ wait_api_exit() {
 stage=fence
 monotonic_ns() { python3 -c 'import time; print(time.monotonic_ns())'; }
 fence_start=$(monotonic_ns)
-if [ "$mode" = primary-crash ]; then
-  # Both servers use the default durable settings; replay is verified first.
-  # Immediate stop simulates an unclean primary loss, not a physical power cut.
+if [ "$mode" != planned ]; then
+  # Preserve default durability. The primary-lagged profile deliberately
+  # acknowledges one additional report after the replica stops.
+  # Immediate stop is an unclean shutdown, not a physical power cut.
   test "$(sql "$primary" 'SHOW fsync')" = on
   test "$(sql "$primary" 'SHOW full_page_writes')" = on
   test "$(sql "$primary" 'SHOW synchronous_commit')" = on
@@ -168,6 +184,14 @@ PYOFFLINE
 }
 primary_offline
 wait_api_exit
+if [ "$mode" = primary-lagged ]; then
+  stage=lagged-standby-start
+  start_db b "$standby"
+  test "$(sql "$standby" 'select pg_is_in_recovery()')" = t
+  test "$(sql "$standby" "$count")" = "$before"
+  test "$(fingerprint "$standby" "")" = "$digest"
+  test "$(sql "$standby" "select count(*) from monitored_hosts where site='test' and host='lost-wal'")" = 0
+fi
 stage=read-only-rejection
 start_api promote
 sleep 1
@@ -204,6 +228,24 @@ print(json.dumps(dict(profile="unclean-primary-loss-failover",
     exact_sample_digest=True, write_verified_seconds=round((verified-start)/1e9, 3),
     physical_power_loss=False, asynchronous_unreplayed_wal_loss_tested=False)))
 PYFENCE
+elif [ "$mode" = primary-lagged ]; then
+  post_count=$(sql "$standby" "$count")
+  test "$post_count" = "$((before + 3))"
+  test "$(sql "$standby" "select count(*) from monitored_hosts where site='test' and host='lost-wal'")" = 0
+  test "$(sql "$standby" "select count(*) from checks where site='test' and host='lost-wal'")" = 0
+  verified=$(monotonic_ns)
+  python3 - "$fence_start" "$verified" "$before" "$source_count" "$post_count" <<'PYGAP'
+import json
+import sys
+start, verified, before, source, after = map(int, sys.argv[1:])
+assert verified >= start and source == before + 3 == after
+print(json.dumps(dict(profile="asynchronous-replication-gap-failover",
+    primary_fenced=True, read_only_rejected=True, replication_offline_during_write=True,
+    replayed_samples=before, source_acknowledged_samples=source,
+    preserved_samples=before, expected_unreplicated_samples_lost=source-before,
+    post_promotion_samples=after, missing_host_not_recreated=True, exact_cutoff_digest=True,
+    write_verified_seconds=round((verified-start)/1e9, 3), physical_power_loss=False)))
+PYGAP
 fi
 echo 'PASS exact sample digest before replay, after promotion and after new writes'
 echo 'PASS standby replay, fencing, read-only rejection, promotion and agent writes'
