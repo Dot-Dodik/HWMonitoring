@@ -92,6 +92,77 @@ FROM samples s JOIN checks c ON c.id=s.check_id
 WHERE c.site='lab' AND c.host='demo-rollback';
 SQL
 }
+# Use the pinned baseline schema for a deterministic data-volume fixture.
+# The source API remains stopped while SQL seeds the fleet; this is not ingest.
+seed_fleet() {
+    old exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U rustmon -d rustmon <<'SQL'
+BEGIN;
+SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS fixture_ms \gset
+INSERT INTO monitored_hosts(site,host,last_seen)
+SELECT 'rollback-fleet','fleet-'||lpad(i::text,5,'0'),to_timestamp(:fixture_ms/1000.0)
+FROM generate_series(0,9999) i;
+INSERT INTO checks(site,host,service,value,state,unit,seen,changed,ack)
+SELECT h.site,h.host,'Service '||lpad(j::text,2,'0'),
+       (right(h.host,5)::int%10)*5+j+2,'OK','%',
+       to_timestamp(:fixture_ms/1000.0),to_timestamp(:fixture_ms/1000.0),
+       CASE WHEN j=1 THEN 'rollback-fleet-fixture' ELSE '' END
+FROM monitored_hosts h CROSS JOIN generate_series(1,10) j
+WHERE h.site='rollback-fleet';
+INSERT INTO samples(check_id,ts,value,unit,sample_ms,state)
+SELECT c.id,to_timestamp((:fixture_ms-(2-k)*120000)/1000.0),
+       c.value-2+k,'%',:fixture_ms-(2-k)*120000,'OK'
+FROM checks c CROSS JOIN generate_series(0,2) k
+WHERE c.site='rollback-fleet';
+COMMIT;
+SELECT :fixture_ms;
+SQL
+}
+fleet_audit() {
+    # Compare the complete inventory and all sample keys and values with an
+    # independent oracle; the SHA also includes IDs and full raw sample rows.
+    "$1" exec -T db psql -XqAt -v ON_ERROR_STOP=1 -v stamp="$fleet_stamp" -U rustmon -d rustmon <<'SQL'
+SET timezone = 'UTC';
+WITH expected AS (
+ SELECT 'fleet-'||lpad(i::text,5,'0') host FROM generate_series(0,9999) i
+), actual AS (
+ SELECT host,status,mode FROM monitored_hosts WHERE site='rollback-fleet'
+)
+SELECT count(*) FROM expected e FULL JOIN actual a USING(host)
+WHERE e.host IS NULL OR a.host IS NULL OR a.status IS DISTINCT FROM 'enabled'
+   OR a.mode IS DISTINCT FROM 'push';
+WITH expected AS (
+ SELECT 'fleet-'||lpad(i::text,5,'0') host,'Service '||lpad(j::text,2,'0') service,
+        (i%10)*5+j+2 value, CASE WHEN j=1 THEN 'rollback-fleet-fixture' ELSE '' END ack
+ FROM generate_series(0,9999) i CROSS JOIN generate_series(1,10) j
+), actual AS (
+ SELECT host,service,value,state,ack,unit,decision FROM checks WHERE site='rollback-fleet'
+)
+SELECT count(*) FROM expected e FULL JOIN actual a USING(host,service)
+WHERE e.host IS NULL OR a.host IS NULL OR a.value IS DISTINCT FROM e.value::float8
+   OR a.state IS DISTINCT FROM 'OK' OR a.ack IS DISTINCT FROM e.ack
+   OR a.unit IS DISTINCT FROM '%' OR a.decision IS DISTINCT FROM 'active';
+WITH expected AS (
+ SELECT 'fleet-'||lpad(i::text,5,'0') host,'Service '||lpad(j::text,2,'0') service,
+        :stamp::bigint-(2-k)*120000 sample_ms,(i%10)*5+j+k value
+ FROM generate_series(0,9999) i CROSS JOIN generate_series(1,10) j CROSS JOIN generate_series(0,2) k
+), actual AS (
+ SELECT c.host,c.service,s.sample_ms,s.value,s.ts,s.unit,s.state
+ FROM samples s JOIN checks c ON c.id=s.check_id WHERE c.site='rollback-fleet'
+)
+SELECT count(*) FROM expected e FULL JOIN actual a USING(host,service,sample_ms)
+WHERE e.host IS NULL OR a.host IS NULL OR a.value IS DISTINCT FROM e.value::float8
+   OR a.ts IS DISTINCT FROM to_timestamp(e.sample_ms/1000.0)
+   OR a.unit IS DISTINCT FROM '%' OR a.state IS DISTINCT FROM 'OK';
+SELECT count(*),count(DISTINCT (s.check_id,s.sample_ms)),
+  encode(sha256(convert_to(string_agg(to_jsonb(s)::text,chr(10)
+  ORDER BY s.check_id,s.sample_ms),'UTF8')),'hex')
+FROM samples s JOIN checks c ON c.id=s.check_id WHERE c.site='rollback-fleet';
+SQL
+}
+check_fleet() {
+    fleet_audit "$1" > "$tmp/fleet-current"
+    cmp "$tmp/fleet-original" "$tmp/fleet-current"
+}
 monotonic_ns() { python3 -c 'import time; print(time.monotonic_ns())'; }
 
 # Build a distinct, explicitly pinned release from repository history.
@@ -108,6 +179,16 @@ seed old demo-rollback
 check_host old demo-rollback 96 81 21
 test "$(sample_count old demo-rollback)" = 3
 old stop server
+fleet_stamp=$(seed_fleet)
+case "$fleet_stamp" in ''|*[!0-9]*) exit 1 ;; esac
+fleet_audit old > "$tmp/fleet-original"
+python3 - "$tmp/fleet-original" <<'PYFLEET'
+import re,sys
+from pathlib import Path
+lines=Path(sys.argv[1]).read_text().splitlines()
+assert lines[:3]==["0","0","0"] and len(lines)==4
+assert re.fullmatch(r"300000\|300000\|[a-f0-9]{64}",lines[3])
+PYFLEET
 original=$(original_digest old)
 test "${#original}" -eq 64
 snapshot old > "$tmp/pre-upgrade"
@@ -120,6 +201,7 @@ test "$(docker inspect "$(candidate ps -q server)" --format '{{.Image}}')" = "$n
 check_host candidate demo-rollback 96 81 21
 test "$(sample_count candidate demo-rollback)" = 3
 test "$(original_digest candidate)" = "$original"
+check_fleet candidate
 seed candidate demo-rollback-new
 check_host candidate demo-rollback-new 23 34 45
 test "$(sample_count candidate demo-rollback-new)" = 3
@@ -134,6 +216,7 @@ restored up -d --wait --wait-timeout 180 db
 restored exec -T db pg_restore --single-transaction --exit-on-error -U rustmon -d rustmon < "$tmp/pre-upgrade.dump"
 snapshot restored > "$tmp/copy"
 cmp "$tmp/pre-upgrade" "$tmp/copy"
+check_fleet restored
 test "$(original_digest restored)" = "$original"
 db_verified=$(monotonic_ns)
 restored up -d --no-build --wait --wait-timeout 180 server
@@ -142,6 +225,7 @@ check_host restored demo-rollback 96 81 21
 test "$(sample_count restored demo-rollback)" = 3
 test "$(sample_count restored demo-rollback-new)" = 0
 test "$(original_digest restored)" = "$original"
+check_fleet restored
 read_verified=$(monotonic_ns)
 # A restored baseline must also accept new writes, without resending or
 # changing the original report. The migration-only report remains excluded.
@@ -152,9 +236,11 @@ check_host restored demo-rollback 96 81 21
 test "$(sample_count restored demo-rollback)" = 3
 test "$(original_digest restored)" = "$original"
 test "$(sample_count restored demo-rollback-new)" = 0
+check_fleet restored
 write_verified=$(monotonic_ns)
 test "$(sample_count candidate demo-rollback-new)" = 3
 test "$(sample_count candidate demo-restored-write)" = 0
+check_fleet candidate
 snapshot candidate > "$tmp/source-after"
 cmp "$tmp/upgraded" "$tmp/source-after"
 python3 - "$started" "$db_verified" "$read_verified" "$write_verified" <<'PYTIMING'
@@ -169,6 +255,8 @@ print(json.dumps(dict(profile="compose-baseline-rollback",
     pre_upgrade_samples=3, preserved_baseline_samples=3,
     post_backup_samples_excluded_from_copy=3, new_copy_samples=3,
     original_digest_matches=True, migrated_source_preserved=True,
+    fleet_hosts=10000, fleet_services=100000, fleet_samples=300000,
+    fleet_seed="baseline-sql-fixture", fleet_oracle_and_digest_matches=True,
     no_resend=True, full_vm_restore=False)))
 PYTIMING
 echo "PASS pinned baseline accepts new writes after rollback, original samples and upgraded source unchanged"
