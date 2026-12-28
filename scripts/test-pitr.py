@@ -63,6 +63,85 @@ def named_point(sql, name):
     return lsn, segment
 
 
+def corrupt_base_probe(folder, restored, env, relation_path):
+    """A same-length damaged sample page must fail the backup manifest gate."""
+    assert re.fullmatch(r"base/[0-9]+/[0-9]+", relation_path)
+    bad = folder / "corrupt-base"
+    shutil.copytree(restored, bad)
+    try:
+        original = restored / relation_path
+        damaged = bad / relation_path
+        assert original.stat().st_size >= 8192
+        original_sha = digest(original)
+        assert digest(damaged) == original_sha
+        with damaged.open("r+b") as f:
+            f.seek(128)
+            byte = f.read(1)
+            assert len(byte) == 1
+            f.seek(128)
+            f.write(bytes([byte[0] ^ 1]))
+        assert damaged.stat().st_size == original.stat().st_size
+        assert digest(damaged) != original_sha
+        result = sp.run(["pg_verifybackup", bad], env=env, text=True,
+                        capture_output=True, timeout=60)
+        diagnostic = result.stderr + result.stdout
+        assert result.returncode != 0 and "checksum" in diagnostic.lower() and relation_path in diagnostic, (
+            "expected corrupted sample page checksum rejection not observed")
+        assert digest(original) == original_sha
+    finally:
+        shutil.rmtree(bad)
+
+
+def configure_recovery(data, archive, hot_standby):
+    assert not (data / "standby.signal").exists()
+    assert not (data / "recovery.signal").exists()
+    with (data / "postgresql.auto.conf").open("a") as conf:
+        conf.write(f"""
+archive_mode = off
+restore_command = 'cp "{archive}/%f" "%p"'
+recovery_target_name = 'hwmon_cutoff'
+recovery_target_timeline = 'current'
+recovery_target_action = 'promote'
+hot_standby = {'on' if hot_standby else 'off'}
+""")
+    (data / "recovery.signal").touch(mode=0o600)
+
+
+def missing_wal_probe(folder, base, archive, cutoff, post, env, restored_env):
+    """No target WAL means no promotion or writable service, even with later WAL."""
+    bad = folder / "missing-wal"
+    bad_archive = folder / "missing-archive"
+    shutil.copytree(base, bad)
+    shutil.copytree(archive, bad_archive, ignore=lambda _path, names: [
+        name for name in names if name == cutoff or name.endswith(".partial")])
+    assert not (bad / "pg_wal" / cutoff).exists()
+    assert not (bad_archive / cutoff).exists() and (bad_archive / post).is_file()
+    assert digest(bad_archive / post) == digest(archive / post)
+    configure_recovery(bad, bad_archive, hot_standby=False)
+    blocked_port = free_port()
+    while str(blocked_port) in (env["PGPORT"], restored_env["PGPORT"]):
+        blocked_port = free_port()
+    bad_env = dict(env, PGPORT=str(blocked_port))
+    log = folder / "missing-wal.log"
+    try:
+        result = sp.run(ctl(bad, "-l", log, "-o", f"-k '' -h {LOCAL} -p {blocked_port}", "start"),
+                        env=bad_env, stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=75)
+        assert result.returncode != 0, "missing-WAL recovery unexpectedly started"
+        lines = log.read_text().splitlines()
+        assert any("recovery ended before configured recovery target was reached" in line for line in lines), (
+            "expected named-target recovery failure not found")
+        assert any(cutoff in line and "No such file" in line for line in lines), (
+            "expected missing archived segment not found")
+        assert not any('recovery stopping at restore point "hwmon_cutoff"' in line for line in lines)
+        assert not (bad / "postmaster.pid").exists()
+        assert sp.run(["pg_isready", "-q", "-h", LOCAL, "-p", str(blocked_port)],
+                      env=bad_env, timeout=5).returncode == 2
+    finally:
+        stop(bad, bad_env)
+    shutil.rmtree(bad)
+    shutil.rmtree(bad_archive)
+
+
 def recover(folder, env, restored_env, port, agent, sql, server):
     restored = folder / "restored"
     archive = folder / "archive"
@@ -85,6 +164,10 @@ def recover(folder, env, restored_env, port, agent, sql, server):
            stdout=sp.DEVNULL)
     base_seconds = time.monotonic() - base_start
     backup_manifest_sha = digest(restored / "backup_manifest")
+    corrupt_start = time.monotonic()
+    corrupt_base_probe(folder, restored, env, sql("SELECT pg_relation_filepath('public.samples')"))
+    corrupt_seconds = time.monotonic() - corrupt_start
+    assert digest(restored / "backup_manifest") == backup_manifest_sha
     assert sql("SELECT pg_is_in_recovery()") == "f"
     sql("SELECT pg_create_restore_point('hwmon_backup_boundary')")
     sql("SELECT pg_switch_wal()")  # next named target must require archive WAL.
@@ -113,21 +196,16 @@ def recover(folder, env, restored_env, port, agent, sql, server):
     wal = wait_archive(archive, (cutoff_segment, post_segment), segment_size)
     source_manifest = manifest(env)
     assert source_manifest != expected
+    missing_start = time.monotonic()
+    missing_wal_probe(folder, restored, archive, cutoff_segment, post_segment, env, restored_env)
+    missing_seconds = time.monotonic() - missing_start
+    assert digest(restored / "backup_manifest") == backup_manifest_sha
+    assert manifest(env) == source_manifest
 
     # Base config is copied by pg_basebackup. Override only the isolated
     # recovery instance, turn its archive writes OFF, and create a new timeline.
     # All paths originate in our own freshly created temporary directory.
-    assert not (restored / "standby.signal").exists()
-    assert not (restored / "recovery.signal").exists()
-    with (restored / "postgresql.auto.conf").open("a") as conf:
-        conf.write(f"""
-archive_mode = off
-restore_command = 'cp "{archive}/%f" "%p"'
-recovery_target_name = 'hwmon_cutoff'
-recovery_target_timeline = 'current'
-recovery_target_action = 'promote'
-""")
-    (restored / "recovery.signal").touch(mode=0o600)
+    configure_recovery(restored, archive, hot_standby=True)
     log = folder / "recovery.log"
     restore_start = time.monotonic()
     start(restored, log, restored_env)
@@ -185,6 +263,9 @@ recovery_target_action = 'promote'
         cutoff_samples=1800, source_hosts=1000, source_samples=4800,
         post_cutoff_samples_excluded=3000, restored_new_timeline=True,
         basebackup_verified=True, basebackup_manifest_sha256=backup_manifest_sha,
+        same_length_corrupted_base_rejected=True, corrupted_base_probe_seconds=round(corrupt_seconds, 3),
+        missing_cutoff_wal_rejected=True, missing_wal_no_promotion=True,
+        missing_wal_no_listener=True, missing_wal_probe_seconds=round(missing_seconds, 3),
         cutoff_wal_not_in_basebackup=True, cutoff_wal_archive_read_verified=True,
         post_cutoff_wal_archived=True, wal_segment_bytes=segment_size,
         cutoff_wal_sha256=wal[cutoff_segment], post_cutoff_wal_sha256=wal[post_segment],
@@ -240,7 +321,7 @@ max_wal_senders = 4
     finally:
         # Refuse to remove a live cluster's directory if cleanup fails.
         failed = False
-        for data, settings in ((restored, restored_env), (source, env)):
+        for data, settings in ((folder / "missing-wal", env), (restored, restored_env), (source, env)):
             try:
                 stop(data, settings)
             except (sp.SubprocessError, OSError):
