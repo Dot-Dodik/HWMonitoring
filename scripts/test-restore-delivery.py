@@ -7,9 +7,11 @@ from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
 import json
+import os
 from pathlib import Path
 import socketserver
 import subprocess as sp
+import sys
 import tempfile
 import threading
 import time
@@ -73,7 +75,7 @@ def channels_disabled(sql):
        AND (SELECT cardinality(enabled)=0 FROM delivery_channels)""") == "t"
 
 
-def exercise(folder, env, _port, _agent, _admin, sql, server):
+def exercise(folder, env, _port, _agent, _admin, sql, server, *, ack_loss=False):
     assert env["PGHOST"] == LOCAL and env["PGDATABASE"] == "postgres"
     assert channels_disabled(sql)
     server_sha = binary_digest(server)
@@ -102,6 +104,11 @@ def exercise(folder, env, _port, _agent, _admin, sql, server):
     assert queue_snapshot(restored) == before
     calls = []
     calls_lock = threading.Lock()
+    committed = threading.Event()
+    close_first = threading.Event()
+    effects = {}
+    event_times = []
+    fault = {}
 
     class Receiver(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -113,8 +120,26 @@ def exercise(folder, env, _port, _agent, _admin, sql, server):
                 self.send_error(400)
                 return
             payload = json.loads(self.rfile.read(length))
+            key = self.headers.get("Idempotency-Key")
             with calls_lock:
-                calls.append((self.path, self.headers.get("Idempotency-Key"), payload))
+                identity = (self.path, key)
+                first = identity not in effects
+                if first:
+                    effects[identity] = payload
+                else:
+                    assert effects[identity] == payload
+                calls.append((self.path, key, payload))
+                if self.path == "/events":
+                    event_times.append(time.time())
+                    if first:
+                        fault["accepted_monotonic"] = time.monotonic()
+            if ack_loss and self.path == "/events" and first:
+                # Model one provider effect accepted before the sender receives an ACK.
+                # A killed sender never gets the response; the second identical key
+                # is accepted by this idempotent simulator without a second effect.
+                committed.set()
+                assert close_first.wait(10), "lab sender was not stopped"
+                return
             self.send_response(204)
             self.end_headers()
 
@@ -151,19 +176,53 @@ def exercise(folder, env, _port, _agent, _admin, sql, server):
         time.sleep(1.5)  # worker tick is 1 second; no channel may claim work.
         assert count_calls() == 0 and queue_snapshot(restored) == before
 
+    expected_calls = 5 if ack_loss else 4
+    expected_attempt = 4 if ack_loss else 3
+
+    def crash_after_accept(_p, _a, _ad, _q, copy_server):
+        assert binary_digest(copy_server) == server_sha
+        assert committed.wait(5), "webhook did not reach the local simulator"
+        # Finish the other three deliveries before killing the sender. The webhook
+        # has not received its response and is still in its original 30s lease.
+        deadline = fault["accepted_monotonic"] + 5
+        while queue_counts(restored)[0] != "12|0|6|3|3":
+            assert copy_server.poll() is None and time.monotonic() < deadline
+            time.sleep(.1)
+        attempts, due, delivered = restored("""SELECT q.attempts,extract(epoch FROM q.due),
+            q.delivered IS NOT NULL FROM webhook_queue q JOIN notifications n ON n.id=q.notification
+            WHERE n.state='CRIT'""").split("|")
+        assert attempts == "3" and delivered == "f"
+        fault["lease"] = float(due)
+        assert 20 < fault["lease"]-time.time() <= 30
+        assert count_calls() == 4
+        assert time.monotonic() < deadline
+        before_kill = queue_snapshot(restored)
+        copy_server.kill()
+        assert copy_server.wait(timeout=5) == -9
+        assert queue_snapshot(restored) == before_kill
+        fault["leased_snapshot"] = before_kill
+        close_first.set()
+
     def activated(_p, _a, _ad, _q, copy_server):
         assert binary_digest(copy_server) == server_sha
-        deadline = time.monotonic() + 20
+        if ack_loss:
+            assert time.time() < fault["lease"]
+            assert queue_snapshot(restored) == fault["leased_snapshot"]
+            assert count_calls() == 4
+        deadline = time.monotonic() + (45 if ack_loss else 20)
         while time.monotonic() < deadline and queue_counts(restored) != ("12|0|6|3|3", "4|0|2|1|1"):
+            assert copy_server.poll() is None
             time.sleep(.1)
         assert queue_counts(restored) == ("12|0|6|3|3", "4|0|2|1|1")
         assert queue_snapshot(restored, immutable=True) == immutable
         assert restored("""SELECT count(*) FROM contact_queue q JOIN notifications n ON n.id=q.notification
             WHERE n.state='CRIT' AND q.attempts=3 AND q.due IS NULL AND q.delivered IS NOT NULL""") == "3"
-        assert restored("""SELECT count(*) FROM webhook_queue q JOIN notifications n ON n.id=q.notification
-            WHERE n.state='CRIT' AND q.attempts=3 AND q.due IS NULL AND q.delivered IS NOT NULL
+        assert restored(f"""SELECT count(*) FROM webhook_queue q JOIN notifications n ON n.id=q.notification
+            WHERE n.state='CRIT' AND q.attempts={expected_attempt} AND q.due IS NULL AND q.delivered IS NOT NULL
             AND q.response=204""") == "1"
-        assert count_calls() == 4
+        assert count_calls() == expected_calls
+        if ack_loss:
+            assert len(event_times) == 2 and event_times[1] >= fault["lease"]
 
     started = time.monotonic()
     with ThreadingHTTPServer((LOCAL, 0), Receiver) as http, socketserver.TCPServer((LOCAL, 0), MailReceiver) as smtp:
@@ -175,6 +234,8 @@ def exercise(folder, env, _port, _agent, _admin, sql, server):
             # explicit, local activation points workers at disposable mocks.
             launch(restored_env, restored, disabled)
             ports = (http.server_port, smtp.server_address[1], http.server_port)
+            if ack_loss:
+                launch(restored_env, restored, crash_after_accept, relay_ports=ports)
             launch(restored_env, restored, activated, relay_ports=ports)
             after = queue_snapshot(restored)
             assert after != before
@@ -182,17 +243,23 @@ def exercise(folder, env, _port, _agent, _admin, sql, server):
             def no_resend(_p, _a, _ad, _q, copy_server):
                 assert binary_digest(copy_server) == server_sha
                 time.sleep(2.5)
-                assert count_calls() == 4 and queue_snapshot(restored) == after
+                assert count_calls() == expected_calls and queue_snapshot(restored) == after
 
             launch(restored_env, restored, no_resend, relay_ports=ports)
         finally:
+            close_first.set()
             http.shutdown()
             smtp.shutdown()
             for worker in workers:
                 worker.join(timeout=5)
                 assert not worker.is_alive()
 
-    assert Counter(x[0] for x in calls) == Counter({"/events": 1, "/wa": 1, "/tg": 1, "smtp": 1})
+    assert Counter(x[0] for x in calls) == Counter(
+        {"/events": 2 if ack_loss else 1, "/wa": 1, "/tg": 1, "smtp": 1})
+    assert len(effects) == 3  # One simulated effect per distinct HTTP path/key.
+    if ack_loss:
+        first, second = (x for x in calls if x[0] == "/events")
+        assert first == second
     for path, key, payload in calls:
         if path == "/events":
             assert key == f"restore-probe-{notification}"
@@ -212,7 +279,13 @@ def exercise(folder, env, _port, _agent, _admin, sql, server):
     assert binary_digest(server) == server_sha
     with archive.open("rb") as f:
         assert hashlib.file_digest(f, "sha256").hexdigest() == archive_sha
-    print(json.dumps(dict(profile="restore-delivery-explicit-loopback-activation",
+    print(json.dumps(dict(profile="restore-delivery-ack-loss" if ack_loss else
+        "restore-delivery-explicit-loopback-activation",
+        sender_killed_after_provider_accept=ack_loss, natural_lease_preserved=ack_loss,
+        webhook_requests=2 if ack_loss else 1, simulated_webhook_effects=1,
+        retry_after_natural_lease=ack_loss, archive_unchanged=True,
+        lease_seconds=30 if ack_loss else None,
+        retry_after_accept_seconds=round(event_times[1]-event_times[0], 3) if ack_loss else None,
         archived_contact_rows=12, archived_webhook_rows=4,
         disabled_copy_no_calls=True, explicit_pending_delivered=4,
         previously_delivered_unchanged=4, terminal_failed_unchanged=4,
@@ -226,5 +299,14 @@ def exercise(folder, env, _port, _agent, _admin, sql, server):
 
 
 if __name__ == "__main__":
+    assert sys.argv[1:] in ([], ["--ack-loss"])
+    ack_loss = bool(sys.argv[1:])
+    if ack_loss:
+        assert os.environ.get("GITHUB_ACTIONS") == "true"
+        assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+
+    def profile(*args):
+        return exercise(*args, ack_loss=ack_loss)
+
     with tempfile.TemporaryDirectory() as directory:
-        run(Path(directory), exercise_with_env=exercise)
+        run(Path(directory), exercise_with_env=profile)
