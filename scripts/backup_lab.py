@@ -43,13 +43,17 @@ def stamp_ms():
     return time.time_ns() // 1_000_000
 
 
-def wave(port, agent, hosts, stamp, value):
+def wave(port, agent, hosts, stamp, value, dense=False):
     headers = {"Authorization": "Bearer " + agent, "Content-Type": "application/json",
                "X-HW-Sample-Ms": str(stamp)}
 
     def send(n):
-        report = json.dumps(dict(site="backuplab", host=f"host-{n:04d}",
-                                 cpu=value, memory=32, disk=43))
+        report = dict(site="backuplab", host=f"host-{n:04d}",
+                      cpu=value, memory=32, disk=43)
+        if dense:
+            report["services"] = {f"metric-{i:02d}": value+i
+                                  for i in range(7 if n < 5000 else 27)}
+        report = json.dumps(report)
         with closing(HTTPConnection(LOCAL, port, timeout=15)) as conn:
             conn.request("POST", "/api/ingest", report, headers)
             res = conn.getresponse()
@@ -70,13 +74,21 @@ def inventory(sql):
 def audit(sql, waves):
     # Validate every sample's host, service, timestamp and value against an
     # independent deterministic workload, not merely source/copy equality.
-    expected = " UNION ALL ".join(
-        f"""SELECT 'host-'||lpad(n::text,greatest(4,length(n::text)),'0') AS host,
+    parts = []
+    for lo, hi, stamp, cpu, *mode in waves:
+        assert len(mode) <= 1 and (not mode or mode == [True])
+        host = "'host-'||lpad(n::text,greatest(4,length(n::text)),'0')"
+        parts.append(f"""SELECT {host} AS host,
             service,{stamp}::bigint AS stamp,value::float8
             FROM generate_series({lo},{hi}) n
-            CROSS JOIN (VALUES ('CPU',{cpu}),('Memory',32),('Filesystem /',43)) v(service,value)"""
-        for lo, hi, stamp, cpu in waves
-    )
+            CROSS JOIN (VALUES ('CPU',{cpu}),('Memory',32),('Filesystem /',43)) v(service,value)""")
+        if mode:
+            parts.append(f"""SELECT {host} AS host,
+                'metric-'||lpad(i::text,2,'0') AS service,{stamp}::bigint AS stamp,
+                ({cpu}+i)::float8 AS value
+                FROM generate_series({lo},{hi}) n
+                CROSS JOIN LATERAL generate_series(0,CASE WHEN n<5000 THEN 6 ELSE 26 END) i""")
+    expected = " UNION ALL ".join(parts)
     assert sql(f"""WITH expected AS ({expected}),
         actual AS (SELECT c.site,c.host,c.service,s.sample_ms,s.value,s.ts,s.state
             FROM samples s JOIN checks c ON c.id=s.check_id)

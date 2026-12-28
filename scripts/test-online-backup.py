@@ -46,18 +46,34 @@ def session(env):
                     proc.wait(timeout=5)
 
 
-def exercise(folder, env, port, agent, _admin, sql, server, total):
+def exercise(folder, env, port, agent, _admin, sql, server, total, dense=False):
     assert env["PGHOST"] == LOCAL and env["PGDATABASE"] == "postgres"
     assert query(env, "SELECT current_database()") == "postgres"
     server_sha = binary_digest(server)
-    assert total in (1000, 10000)
-    half = total // 2
-    frozen = f"{half}|{3*half}|{3*half}|{3*half}"
-    live_counts = f"{total}|{3*total}|{9*half}|{9*half}"
+    assert total in (1000, 10000) and (not dense or total == 10000)
+    half = total if dense else total // 2
+    snapshot_services = 200000 if dense else 3*half
+    source_services = 200000 if dense else 3*total
+    snapshot_samples = 230000 if dense else 3*half
+    source_samples = snapshot_samples+source_services
+    frozen = f"{half}|{snapshot_services}|{snapshot_samples}|{snapshot_samples}"
+    live_counts = f"{total}|{source_services}|{source_samples}|{source_samples}"
     first = stamp_ms()
-    wave(port, agent, range(half), first, 21)
-    assert inventory(sql) == frozen
+    wave(port, agent, range(half), first, 21, dense=dense)
     snapshot_waves = [(0, half-1, first, 21)]
+    if dense:
+        # Only the activation decision uses a fixture UPDATE. All discovery,
+        # historical samples and concurrent writes are from Rust HTTP ingest.
+        assert inventory(sql) == "10000|30000|30000|30000"
+        assert sql("SELECT count(*) FROM checks WHERE decision='new'") == "170000"
+        assert sql("SELECT count(*) FROM samples s JOIN checks c ON c.id=s.check_id WHERE c.decision<>'active'") == "0"
+        sql("UPDATE checks SET decision='active' WHERE decision='new'")
+        assert sql("SELECT count(*) FROM checks WHERE decision='active'") == "200000"
+        activated_stamp = stamp_ms()
+        assert activated_stamp > first
+        wave(port, agent, range(total), activated_stamp, 31, dense=True)
+        snapshot_waves.append((0, total-1, activated_stamp, 31, True))
+    assert inventory(sql) == frozen
     audit(sql, snapshot_waves)
     started = time.monotonic()
     archive = folder / "online.dump"
@@ -87,8 +103,8 @@ def exercise(folder, env, port, agent, _admin, sql, server, total):
                         raise AssertionError("pg_dump did not reach deterministic lock gate")
                     # The producer stays up; no direct SQL data fixture or resend.
                     second = stamp_ms()
-                    assert second > first
-                    wave(port, agent, range(total), second, 66)
+                    assert second > snapshot_waves[-1][2]
+                    wave(port, agent, range(total), second, 66, dense=dense)
                     assert inventory(sql) == live_counts
                     assert dump.poll() is None
                     assert sql("""SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
@@ -107,7 +123,8 @@ def exercise(folder, env, port, agent, _admin, sql, server, total):
     assert archive.stat().st_size > 0
     with archive.open("rb") as f:
         archive_sha = hashlib.file_digest(f, "sha256").hexdigest()
-    live_waves = snapshot_waves + [(0, total-1, second, 66)]
+    live_wave = (0, total-1, second, 66, True) if dense else (0, total-1, second, 66)
+    live_waves = snapshot_waves + [live_wave]
     audit(sql, live_waves)
     live = manifest(env)
     assert live != expected
@@ -127,7 +144,7 @@ def exercise(folder, env, port, agent, _admin, sql, server, total):
     assert inventory(restored_sql) == frozen
     audit(restored_sql, snapshot_waves)
     assert restored_sql(f"SELECT count(*) FROM samples WHERE sample_ms={second}") == "0"
-    assert sql(f"SELECT count(*) FROM samples WHERE sample_ms={second}") == str(3*total)
+    assert sql(f"SELECT count(*) FROM samples WHERE sample_ms={second}") == str(source_services)
     old_max = int(restored_sql("SELECT max(id) FROM checks"))
 
     def verify_write(copy_port, copy_agent, _copy_admin, _copy_sql, copy_server):
@@ -136,9 +153,16 @@ def exercise(folder, env, port, agent, _admin, sql, server, total):
         assert third > second
         # Existing and new host in copy: sequences must remain safe even
         # though PostgreSQL sequence state is not part of the MVCC snapshot.
-        wave(copy_port, copy_agent, (0, total), third, 78)
-        assert inventory(restored_sql) == f"{half+1}|{3*half+3}|{3*half+6}|{3*half+6}"
-        audit(restored_sql, snapshot_waves + [(0, 0, third, 78), (total, total, third, 78)])
+        if dense:
+            wave(copy_port, copy_agent, (0,), third, 78, dense=True)
+            wave(copy_port, copy_agent, (total,), third, 78)
+            copy_waves = [(0, 0, third, 78, True), (total, total, third, 78)]
+        else:
+            wave(copy_port, copy_agent, (0, total), third, 78)
+            copy_waves = [(0, 0, third, 78), (total, total, third, 78)]
+        copy_samples = snapshot_samples + (13 if dense else 6)
+        assert inventory(restored_sql) == f"{half+1}|{snapshot_services+3}|{copy_samples}|{copy_samples}"
+        audit(restored_sql, snapshot_waves + copy_waves)
         new_host = f"host-{total:04d}"
         assert int(restored_sql(f"SELECT min(id) FROM checks WHERE host='{new_host}'")) > old_max
         assert sql(f"SELECT count(*) FROM checks WHERE host='{new_host}'") == "0"
@@ -148,8 +172,10 @@ def exercise(folder, env, port, agent, _admin, sql, server, total):
     assert manifest(env) == live
     audit(sql, live_waves)
     assert binary_digest(server) == server_sha
-    print(json.dumps(dict(profile="online-mvcc-backup", snapshot_hosts=half,
-        snapshot_samples=3*half, source_hosts=total, source_samples=9*half,
+    print(json.dumps(dict(profile="online-mvcc-backup-dense" if dense else "online-mvcc-backup",
+        snapshot_hosts=half, snapshot_services=snapshot_services,
+        snapshot_samples=snapshot_samples, source_hosts=total, source_services=source_services,
+        source_samples=source_samples, fixture_activation=dense,
         acknowledged_during_dump=total, dump_lock_overlap_verified=True,
         exact_sample_oracle=True,
         restored_snapshot_exact_all_public_tables=True,
@@ -163,6 +189,6 @@ def exercise(folder, env, port, agent, _admin, sql, server, total):
 
 
 if __name__ == "__main__":
-    for total in (1000, 10000):
+    for total, dense in ((1000, False), (10000, False), (10000, True)):
         with tempfile.TemporaryDirectory() as directory:
-            run(Path(directory), exercise_with_env=lambda *args: exercise(*args, total))
+            run(Path(directory), exercise_with_env=lambda *args: exercise(*args, total, dense))
