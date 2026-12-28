@@ -7,7 +7,7 @@ to avoid mixing the next regular cycle with the recovery of abandoned claims.
 """
 import asyncio
 from concurrent.futures import Future
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from http.client import HTTPConnection
 import json
 import os
@@ -23,9 +23,7 @@ from backup_lab import query
 from benchmark import LOCAL, SERVER, run
 from benchmark_storage import binary_digest
 
-HOSTS = 1000
 CLAIMS = 32  # Two 16-host batches fill the 32-slot pull window.
-TOTAL_LISTENERS = HOSTS + 3
 SITE = "workerlab"
 
 
@@ -39,15 +37,17 @@ def payload(n):
 
 
 class Agents:
-    def __init__(self):
+    def __init__(self, hosts):
+        assert hosts in (1000, 10000)
+        self.total_listeners = hosts + 3
         self.token = secrets.token_hex(24)
         self.lock = Lock()
         self.hold = True
         self.held = set()
         self.abandoned = set()
-        self.requests = [0] * TOTAL_LISTENERS
-        self.sent = [0] * TOTAL_LISTENERS
-        self.arrivals = [[] for _ in range(TOTAL_LISTENERS)]
+        self.requests = [0] * self.total_listeners
+        self.sent = [0] * self.total_listeners
+        self.arrivals = [[] for _ in range(self.total_listeners)]
         self.errors = []
         self.ready = Future()
         self.thread = Thread(target=self._run, daemon=True)
@@ -67,7 +67,7 @@ class Agents:
         self.shutdown = asyncio.Event()
         listeners = []
         try:
-            for n in range(TOTAL_LISTENERS):
+            for n in range(self.total_listeners):
                 listener = await asyncio.start_server(
                     lambda reader, writer, index=n: self.handle(index, reader, writer),
                     LOCAL, 0, limit=8192)
@@ -138,13 +138,13 @@ class Agents:
 
     def __enter__(self):
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-        minimum = TOTAL_LISTENERS + 256
+        minimum = self.total_listeners + 256
         if soft != resource.RLIM_INFINITY and soft < minimum:
             assert hard == resource.RLIM_INFINITY or hard >= minimum, "insufficient lab FD limit"
             resource.setrlimit(resource.RLIMIT_NOFILE, (minimum, hard))
         self.thread.start()
         self.ports = self.ready.result(timeout=30)
-        assert len(set(self.ports)) == TOTAL_LISTENERS
+        assert len(set(self.ports)) == self.total_listeners
         return self
 
     def __exit__(self, *_):
@@ -154,10 +154,10 @@ class Agents:
 
 
 @contextmanager
-def worker(folder, env, agents, name):
+def worker(folder, env, agents, name, indices):
     assert env["PGHOST"] == LOCAL and env["PGDATABASE"] == "postgres"
     targets = ",".join(f"{SITE}/{hostname(n)}={LOCAL}:{port}"
-                       for n, port in enumerate(agents.ports))
+                       for n, port in ((i, agents.ports[i]) for i in indices))
     assert len(targets.encode()) < 120000  # Linux per-environment-string ceiling.
     config = dict(DATABASE_URL=f"postgresql://postgres:{env['PGPASSWORD']}@"
                  f"{LOCAL}:{env['PGPORT']}/postgres", POLL_ROLE="worker", WORKER_ID=name,
@@ -195,14 +195,14 @@ def api_workers(port, admin):
         return {row["name"]: row for row in json.load(response)}
 
 
-def audit(sql):
-    assert sql("SELECT count(*) FROM monitored_hosts") == str(HOSTS+4)
-    assert sql("SELECT count(*) FROM monitored_hosts WHERE last_seen IS NOT NULL AND mode='pull'") == str(HOSTS)
-    assert sql("SELECT count(*) FROM checks WHERE decision='active'") == str(HOSTS*3)
-    assert sql("SELECT count(*) FROM samples") == str(HOSTS*3)
+def audit(sql, hosts):
+    assert sql("SELECT count(*) FROM monitored_hosts") == str(hosts+4)
+    assert sql("SELECT count(*) FROM monitored_hosts WHERE last_seen IS NOT NULL AND mode='pull'") == str(hosts)
+    assert sql("SELECT count(*) FROM checks WHERE decision='active'") == str(hosts*3)
+    assert sql("SELECT count(*) FROM samples") == str(hosts*3)
     assert sql(f"""WITH expected AS (
         SELECT 'pull-'||lpad(n::text,4,'0') AS host,service,value::float8
-        FROM generate_series(0,{HOSTS-1}) n
+        FROM generate_series(0,{hosts-1}) n
         CROSS JOIN LATERAL (VALUES ('CPU',10+n%60),('Memory',20+n%50),
                                  ('Filesystem /',30+n%40)) v(service,value)
         ), actual AS (
@@ -219,24 +219,32 @@ def audit(sql):
     assert sql("SELECT count(*) FROM (SELECT check_id FROM samples GROUP BY check_id HAVING count(*)<>1) d") == "0"
 
 
-def exercise(folder, env, port, _agent, admin, _sql, central):
+def exercise(folder, env, port, _agent, admin, _sql, central, hosts):
+    assert hosts in (1000, 10000)
+    shard_size = 1000 if hosts == 1000 else 2000
+    shards = [range(n, min(n+shard_size, hosts) + (3 if n+shard_size == hosts else 0))
+              for n in range(0, hosts, shard_size)]
+    assert [i for shard in shards for i in shard] == list(range(hosts+3))
+    assignments = {"survivor-a": shards[0], "survivor-b": shards[0]}
+    assignments.update({f"shard-{n}": shard for n, shard in enumerate(shards[1:], 1)})
+    expected_workers = {"crash", *assignments}
     def sql(statement):
         return query(env, statement)
 
     server_sha = binary_digest(central)
     sql(f"""INSERT INTO monitored_hosts(site,host,mode,next_poll)
         SELECT '{SITE}','pull-'||lpad(n::text,4,'0'),'pull',now()-interval '1 second'
-        FROM generate_series(0,{HOSTS-1}) n ORDER BY n;
+        FROM generate_series(0,{hosts-1}) n ORDER BY n;
         INSERT INTO monitored_hosts(site,host,mode,status,next_poll,last_seen) VALUES
-        ('{SITE}','{hostname(HOSTS)}','pull','paused',now(),NULL),
-        ('{SITE}','{hostname(HOSTS+1)}','push','enabled',now(),NULL),
-        ('{SITE}','{hostname(HOSTS+2)}','hybrid','enabled',now(),now()),
-        ('{SITE}','{hostname(HOSTS+3)}','pull','enabled',now(),NULL);""")
+        ('{SITE}','{hostname(hosts)}','pull','paused',now(),NULL),
+        ('{SITE}','{hostname(hosts+1)}','push','enabled',now(),NULL),
+        ('{SITE}','{hostname(hosts+2)}','hybrid','enabled',now(),now()),
+        ('{SITE}','{hostname(hosts+3)}','pull','enabled',now(),NULL);""")
     blocked_names = ",".join(f"'{hostname(n)}'" for n in range(CLAIMS))
     claim_sql = f"""SELECT host,extract(epoch FROM next_poll) FROM monitored_hosts
         WHERE host IN ({blocked_names}) ORDER BY host"""
-    with Agents() as agents:
-        with worker(folder, env, agents, "crash") as dead:
+    with Agents(hosts) as agents:
+        with worker(folder, env, agents, "crash", shards[0]) as dead:
             wait_until(lambda: agents.snapshot()[0] == set(range(CLAIMS)), 5,
                        "full 32-slot window did not reach blocked endpoints", (dead,))
             assert binary_digest(dead) == server_sha
@@ -257,12 +265,13 @@ def exercise(folder, env, port, _agent, admin, _sql, central):
         assert sql("SELECT count(*) FROM samples") == "0"
         assert sql(claim_sql) == claims
         agents.release()
-        with worker(folder, env, agents, "survivor-a") as first, worker(folder, env, agents, "survivor-b") as second:
-            workers = (first, second)
+        with ExitStack() as stack:
+            workers = tuple(stack.enter_context(worker(folder, env, agents, name, indices))
+                            for name, indices in assignments.items())
             # Do not touch abandoned claims. Complete all *other* eligible
             # hosts before the first lease expires, then postpone only
             # successful hosts' next regular cycle.
-            wait_until(lambda: sql("SELECT count(*) FROM samples") == str((HOSTS-CLAIMS)*3),
+            wait_until(lambda: sql("SELECT count(*) FROM samples") == str((hosts-CLAIMS)*3),
                        35, "unblocked inventory incomplete", workers)
             assert all(binary_digest(proc) == server_sha for proc in workers)
             assert expiry-time.time() > 8, "insufficient time to isolate next regular cycle"
@@ -280,45 +289,50 @@ def exercise(folder, env, port, _agent, admin, _sql, central):
                 held, abandoned, requests, sent = agents.snapshot()
                 if time.time() < expiry:
                     assert requests[:CLAIMS] == [1]*CLAIMS, "reclaimed before natural lease expired"
-                assert sum(requests) <= HOSTS+CLAIMS, "unexpected extra poll"
+                assert sum(requests) <= hosts+CLAIMS, "unexpected extra poll"
                 count = int(sql("SELECT count(*) FROM samples"))
-                assert count <= HOSTS*3
-                return count == HOSTS*3
+                assert count <= hosts*3
+                return count == hosts*3
 
             wait_until(recovered, 80, "abandoned lease recovery timeout", workers)
             recovered_seconds = time.monotonic()-killed_at
-            audit(sql)
+            audit(sql, hosts)
             held, abandoned, requests, sent = agents.snapshot()
             assert held == abandoned == set(range(CLAIMS))
-            assert requests == [2]*CLAIMS + [1]*(HOSTS-CLAIMS) + [0]*3
-            assert sent == [1]*HOSTS + [0]*3
+            assert requests == [2]*CLAIMS + [1]*(hosts-CLAIMS) + [0]*3
+            assert sent == [1]*hosts + [0]*3
             assert all(len(stamps) == 2 and stamps[1] >= deadlines[hostname(n)]
                        for n, stamps in enumerate(agents.retry_arrivals())), "early lease retry"
 
             def counters():
                 rows = api_workers(port, admin)
-                assert set(rows) <= {"crash", "survivor-a", "survivor-b"}
+                assert set(rows) <= expected_workers
                 assert all(r["failed"] == 0 for r in rows.values())
                 done = sum(r["succeeded"] for r in rows.values())
-                assert done <= HOSTS
-                if set(rows) == {"crash", "survivor-a", "survivor-b"} and done == HOSTS:
+                assert done <= hosts
+                if set(rows) == expected_workers and done == hosts:
                     assert not rows["crash"]["online"] and rows["crash"]["succeeded"] == 0
                     assert all(rows[n]["online"] and rows[n]["sites"] == [SITE]
-                               for n in ("survivor-a", "survivor-b"))
+                               for n in assignments)
+                    assert rows["survivor-a"]["succeeded"] + rows["survivor-b"]["succeeded"] == shard_size
+                    assert all(rows[n]["succeeded"] == shard_size
+                               for n in assignments if n.startswith("shard-"))
                     return rows
                 return None
 
             rows = wait_until(counters, 10, "worker outcome counters incomplete", workers)
-            audit(sql)
+            audit(sql, hosts)
         assert binary_digest(central) == server_sha
-    print(json.dumps(dict(profile="pull-worker-killed-lease-recovery", hosts=HOSTS,
-        assigned_hosts=HOSTS, excluded_hosts=4, abandoned_claims=CLAIMS,
+    print(json.dumps(dict(profile="pull-worker-killed-lease-recovery" if hosts == 1000 else
+        "pull-worker-killed-lease-recovery-10k", hosts=hosts,
+        assigned_hosts=hosts, excluded_hosts=4, abandoned_claims=CLAIMS,
         killed_worker_tcp_closed=True, natural_lease_preserved=True,
-        surviving_worker_processes=2, unblocked_recovery_seconds=round(ready_seconds,3),
+        surviving_worker_processes=len(assignments), target_shards=len(shards),
+        max_targets_per_worker=max(map(len, shards)), unblocked_recovery_seconds=round(ready_seconds,3),
         abandoned_recovery_seconds=round(recovered_seconds,3), lease_seconds=60,
-        unique_samples=HOSTS*3, acknowledged_reports=HOSTS,
-        agent_http_requests=HOSTS+CLAIMS, duplicate_samples=0,
-        successful_workers={n: rows[n]["succeeded"] for n in ("survivor-a","survivor-b")},
+        unique_samples=hosts*3, acknowledged_reports=hosts,
+        agent_http_requests=hosts+CLAIMS, duplicate_samples=0,
+        successful_workers={n: rows[n]["succeeded"] for n in assignments},
         exact_value_and_state_oracle=True, completed_cycle_postponed_by_fixture=True,
         server_binary_sha256=server_sha, simulated_http_agent=True,
         external_network=False, endurance_24h=False)), flush=True)
@@ -327,5 +341,9 @@ def exercise(folder, env, port, _agent, admin, _sql, central):
 if __name__ == "__main__":
     assert os.environ.get("GITHUB_ACTIONS") == "true"
     assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-    with tempfile.TemporaryDirectory(prefix="hwmon-pull-worker-") as directory:
-        run(Path(directory), exercise_with_env=exercise)
+    for hosts in (1000, 10000):
+        with tempfile.TemporaryDirectory(prefix="hwmon-pull-worker-") as directory:
+            def profile(folder, env, port, agent, admin, sql, server):
+                return exercise(folder, env, port, agent, admin, sql, server, hosts)
+
+            run(Path(directory), exercise_with_env=profile)
