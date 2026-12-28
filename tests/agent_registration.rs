@@ -1033,6 +1033,7 @@ struct SiteProbe {
     ca: PathBuf,
     ca_pin: Fingerprint,
     receiver_pin: Fingerprint,
+    poller_pin: Fingerprint,
 }
 
 async fn build_isolation_site(lab: &Lab, site: &str, agent: SocketAddr) -> SiteProbe {
@@ -1043,6 +1044,20 @@ async fn build_isolation_site(lab: &Lab, site: &str, agent: SocketAddr) -> SiteP
     let receiver_pin =
         issue_local(&ca, &leaf, site, ca_pin, LocalRole::Receiver("127.0.0.1")).unwrap();
     let poller_pin = issue_local(&ca, &poller, site, ca_pin, LocalRole::Poller).unwrap();
+    start_isolation_site(lab, site, agent, [ca_pin, receiver_pin, poller_pin], None).await
+}
+
+async fn start_isolation_site(
+    lab: &Lab,
+    site: &str,
+    agent: SocketAddr,
+    pins: [Fingerprint; 3],
+    existing_id: Option<i64>,
+) -> SiteProbe {
+    let [ca_pin, receiver_pin, poller_pin] = pins;
+    let ca = lab.dir.join(format!("{site}-ca"));
+    let leaf = lab.dir.join(format!("{site}-receiver"));
+    let poller = lab.dir.join(format!("{site}-poller"));
     let reserve = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let receiver = reserve.local_addr().unwrap();
     let receiver_config = json!({
@@ -1065,13 +1080,17 @@ async fn build_isolation_site(lab: &Lab, site: &str, agent: SocketAddr) -> SiteP
         false,
     )
     .await;
-    let host = json!({
-        "site":site, "host":"lab-node", "mode":"pull", "status":"enabled", "alias":"Isolation lab"
-    })
-    .to_string();
-    let (status, data, _) = admin_api(api, "/api/hosts", LAB_ADMIN, Some(&host)).await;
-    assert_eq!(status, StatusCode::OK);
-    let id = data["id"].as_i64().unwrap();
+    let id = if let Some(id) = existing_id {
+        id
+    } else {
+        let host = json!({
+            "site":site, "host":"lab-node", "mode":"pull", "status":"enabled", "alias":"Isolation lab"
+        })
+        .to_string();
+        let (status, data, _) = admin_api(api, "/api/hosts", LAB_ADMIN, Some(&host)).await;
+        assert_eq!(status, StatusCode::OK);
+        data["id"].as_i64().unwrap()
+    };
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while TcpStream::connect(receiver).await.is_err() {
             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
@@ -1087,12 +1106,13 @@ async fn build_isolation_site(lab: &Lab, site: &str, agent: SocketAddr) -> SiteP
         ca,
         ca_pin,
         receiver_pin,
+        poller_pin,
     }
 }
 
 #[tokio::test]
 #[ignore = "requires pinned binary and networkless disposable lab"]
-async fn m_tls_site_revocation_isolated_in_networkless_lab() {
+async fn m_tls_site_revocation_and_restore_isolated_in_networkless_lab() {
     use std::{process::Stdio, time::Duration};
 
     require_binary_lab();
@@ -1253,9 +1273,36 @@ async fn m_tls_site_revocation_isolated_in_networkless_lab() {
         .get(0);
     assert!(isolated);
 
-    agent.kill().await.unwrap();
+    // Record history from the unchanged pinned agent before the backup.
+    let activated = db
+        .execute(
+            "UPDATE checks SET decision='active' WHERE site='site-b' AND host='lab-node'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(activated > 0);
+    assert_eq!(
+        admin_api(b.api, &path_b, LAB_ADMIN, Some("{}")).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM samples", &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        activated as i64
+    );
+    let registry_file = directory.join("registered_connections.json");
+    let agent_registry = fs::read(&registry_file).unwrap();
     a.server.kill().await.unwrap();
     b.server.kill().await.unwrap();
+    restore_dual_site(&lab, &db, &a, &b, address, activated, [uuid_a, uuid_b]).await;
+    // No re-enrollment, certificate renewal, or agent process restart.
+    assert!(agent.try_wait().unwrap().is_none());
+    assert_eq!(fs::read(registry_file).unwrap(), agent_registry);
+    require_binary_lab();
+    agent.kill().await.unwrap();
     drop(db);
     db_task.await.unwrap().unwrap();
 }
@@ -1969,4 +2016,209 @@ async fn m_tls_registry_and_pki_restore_preserves_pull_and_revocation() {
     drop(db);
     db_task.await.unwrap().unwrap();
     println!("PASS restored CA, receiver, poller and registry authorize mTLS pull; revoked / pending source credentials rejected; source unchanged");
+}
+
+// Copy only disposable PKI material using the real pinned CA restore verifier.
+// The caller creates the destination directory first.
+fn backup_dual_site_pki(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+    site: &str,
+    pin: Fingerprint,
+) {
+    let name = format!("{site}-ca");
+    rustmon::agent_pki::restore(&source.join(&name), &destination.join(&name), site, pin).unwrap();
+    for role in ["receiver", "poller"] {
+        let name = format!("{site}-{role}");
+        copy_recovery_leaf(&source.join(&name), &destination.join(&name));
+    }
+}
+
+async fn restore_dual_site(
+    lab: &Lab,
+    source: &Client,
+    a: &SiteProbe,
+    b: &SiteProbe,
+    address: SocketAddr,
+    activated: u64,
+    uuids: [&str; 2],
+) {
+    // The original agent continues running; only the two source pollers are
+    // stopped before the backup. All database traffic uses private Unix sockets.
+    let source_inventory = recovery_inventory(source).await;
+    let source_history_sql = "SELECT jsonb_agg(to_jsonb(s) ORDER BY check_id,ts)::text FROM samples s";
+    let source_history: String = source
+        .query_one(source_history_sql, &[])
+        .await
+        .unwrap()
+        .get(0);
+    let a_seen: String = source
+        .query_one(
+            "SELECT last_seen::text FROM monitored_hosts WHERE id=$1",
+            &[&a.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let registry_sql =
+        "SELECT jsonb_agg(to_jsonb(r) ORDER BY host_id)::text FROM agent_registrations r";
+    let source_registry: String = source.query_one(registry_sql, &[]).await.unwrap().get(0);
+    let boundary: String = source
+        .query_one("SELECT max(ts)::text FROM samples", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let backup = lab.dir.join("dual-site-backup");
+    DirBuilder::new().mode(0o700).create(&backup).unwrap();
+    let dump = backup.join("database.dump");
+    for (site, probe) in [("site-a", a), ("site-b", b)] {
+        backup_dual_site_pki(&lab.dir, &backup, site, probe.ca_pin);
+    }
+    assert!(Command::new("pg_dump")
+        .args(["-Fc", "-U", "postgres", "-h"])
+        .arg(&lab.dir)
+        .args(["-p", "5432", "-f"])
+        .arg(&dump)
+        .arg("postgres")
+        .status()
+        .unwrap()
+        .success());
+
+    let copy = Lab::new();
+    for (site, probe) in [("site-a", a), ("site-b", b)] {
+        backup_dual_site_pki(&backup, &copy.dir, site, probe.ca_pin);
+    }
+    assert!(Command::new("pg_restore")
+        .args([
+            "--single-transaction",
+            "--exit-on-error",
+            "-U",
+            "postgres",
+            "-h"
+        ])
+        .arg(&copy.dir)
+        .args(["-p", "5432", "-d", "postgres"])
+        .arg(&dump)
+        .status()
+        .unwrap()
+        .success());
+    let (restored, restored_task) = copy.connect().await;
+    assert_eq!(recovery_inventory(&restored).await, source_inventory);
+    assert_eq!(
+        restored
+            .execute("DELETE FROM agent_enrollments", &[])
+            .await
+            .unwrap(),
+        0
+    );
+    let mut copy_a = start_isolation_site(
+        &copy,
+        "site-a",
+        address,
+        [a.ca_pin, a.receiver_pin, a.poller_pin],
+        Some(a.id),
+    )
+    .await;
+    let mut copy_b = start_isolation_site(
+        &copy,
+        "site-b",
+        address,
+        [b.ca_pin, b.receiver_pin, b.poller_pin],
+        Some(b.id),
+    )
+    .await;
+
+    for (probe, status, uuid) in [
+        (&copy_a, "revoked", uuids[0]),
+        (&copy_b, "registered", uuids[1]),
+    ] {
+        let path = format!("/api/hosts/{}/agent-enrollment", probe.id);
+        let (code, data, _) = admin_api(probe.api, &path, LAB_ADMIN, None).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(data["status"], status);
+        assert_eq!(data["uuid"], uuid);
+    }
+
+    let poll_a = format!("/api/hosts/{}/poll", copy_a.id);
+    let poll_b = format!("/api/hosts/{}/poll", copy_b.id);
+    let before = recovery_inventory(&restored).await;
+    assert_eq!(
+        admin_api(copy_a.api, &poll_a, LAB_ADMIN, Some("{}")).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(recovery_inventory(&restored).await, before);
+    assert_eq!(
+        admin_api(copy_b.api, &poll_b, LAB_ADMIN, Some("{}")).await.0,
+        StatusCode::NO_CONTENT
+    );
+    // Each accepted check contributes one new sample. The restored old
+    // history must remain byte-identical, not only retain the same count.
+    let old_history: String = restored
+        .query_one(
+            "SELECT jsonb_agg(to_jsonb(s) ORDER BY check_id,ts)::text
+             FROM samples s WHERE ts<=$1::text::timestamptz",
+            &[&boundary],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(old_history, source_history);
+    assert_eq!(
+        restored
+            .query_one("SELECT count(*) FROM samples", &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        2 * activated as i64
+    );
+    let unchanged_a: String = restored
+        .query_one(
+            "SELECT last_seen::text FROM monitored_hosts WHERE id=$1",
+            &[&copy_a.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(unchanged_a, a_seen);
+    assert_eq!(
+        restored
+            .query_one(registry_sql, &[])
+            .await
+            .unwrap()
+            .get::<_, String>(0),
+        source_registry
+    );
+    let b_pin: String = restored
+        .query_one(
+            "SELECT encode(leaf_pin,'hex') FROM agent_registrations WHERE host_id=$1",
+            &[&copy_b.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    let revoke_b = format!("/api/hosts/{}/agent-enrollment/revoke", copy_b.id);
+    let request = json!({"revision":1,"leaf_pin":b_pin}).to_string();
+    assert_eq!(
+        admin_api(copy_b.api, &revoke_b, LAB_ADMIN, Some(&request))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let after = recovery_inventory(&restored).await;
+    for (probe, path) in [(&copy_a, &poll_a), (&copy_b, &poll_b)] {
+        assert_eq!(
+            admin_api(probe.api, path, LAB_ADMIN, Some("{}")).await.0,
+            StatusCode::CONFLICT
+        );
+    }
+    assert_eq!(recovery_inventory(&restored).await, after);
+    assert_eq!(recovery_inventory(source).await, source_inventory);
+    copy_a.server.kill().await.unwrap();
+    copy_b.server.kill().await.unwrap();
+    drop(restored);
+    restored_task.await.unwrap().unwrap();
+    println!(
+        "PASS pinned cmkagent dual-site database/PKI restore: {activated} prior and {activated} new samples; source and revocation unchanged"
+    );
 }
