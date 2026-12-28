@@ -337,3 +337,7 @@ Koreksi [CI 0413ee3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/5217
 ## Konsolidasi ringkasan NOC v19 · 28 Desember 2026
 
 [CI 023d5a3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52220410736) lulus lima workflow; restore Compose skala 10.000 host/100.000 layanan/300.000 sampel fixture SQL hingga tulis/audit 47,594 detik. NOC filter p95 932,6 ms mendekati 1.000 ms. Optimasi NOC GROUPING SETS menggabungkan agregat host dan distribusi state, mempertahankan ringkasan site, pencarian/ACK dan fokus hardware. Tambah diagnostik API per kasus sintetis. Model 192 kombinasi lokal lulus, gerbang CI menunggu. Ambang, v9 kontinu, VM/operator dan paritas tetap terbuka.
+
+## Ringkasan dashboard dan pencarian persis v19 · 28 Desember 2026
+
+[CI 69518f1](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52222194550) NOC lulus 13/13 overlap, p95 API 343,8/495 ms, restore Compose skala 40,981 detik; benchmark exact_search 1.097,208 ms melewati 1.000 ms, 4/5 workflow. Agregasikan check aktif per host/state sebelum join enabled dan gunakan grup bersama untuk total/stale/pending dan distribusi state tanpa mengubah jalur filter. Model 180 profil lokal lulus, CI ulang menunggu; batas tidak berubah.

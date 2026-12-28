@@ -609,3 +609,7 @@ Pada Compose disposable, seed SQL 10.000 host, 100.000 layanan dan 300.000 sampe
 ### Konsolidasi agregat dan diagnostik NOC v19 (28 Desember 2026)
 
 Ringkasan NOC harus tetap independen dari pencarian/filter dan menggunakan satu snapshot; agregat per host dan per state dapat berbagi GROUPING SETS agar tidak membaca inventaris berulang. Pertahankan distribusi state termasuk nilai legacy, stale, tier, jumlah CRIT/WARN/UNKNOWN, matching ACK/PROBLEM, urutan fokus dan hardware. Log waktu setiap kasus sintetis NOC (filter, status, halaman) sebelum mengevaluasi ambang p95 1.500/1.000 ms. Jangan mengurangi overlap atau melonggarkan ambang karena variasi runner; simpan bukti pengujian gagal dan lulus.
+
+### Ringkasan dashboard pada profil padat v19 (28 Desember 2026)
+
+Jika pencarian persis melebihi batas p95 1.000 ms, kurangi biaya ringkasan tanpa mengecualikan state atau mengubah substring pencarian. Agregasi check aktif per site/host/state sebelum join host enabled; hitung total layanan dari jumlah grup dan status host dari last_seen grup, host pending dari enabled tanpa layanan aktif. Pastikan site kosong, host disabled/orphan, nama sama lintas site dan state legacy tidak mengubah kontrak hasil. Uji ulang semua profil, layar NOC/Services/All Hosts, keamanan, backup dan audit; kegagalan sebelumnya tetap dicatat.

@@ -1,20 +1,25 @@
--- Aggregate site totals in one scan. Inline the scoped relation so that a
--- selective service search can filter checks before joining enabled hosts.
--- Read the full service rows only for the requested page. All totals and
--- filtered rows still share PostgreSQL's single-statement snapshot.
+-- Aggregate active checks by host and state before joining enabled hosts:
+-- the grouped relation is much smaller than the service inventory for
+-- ordinary mixed-state fleets. Inline the filtered path so selective
+-- searches can filter before the host join. One statement/snapshot.
 WITH scoped AS NOT MATERIALIZED (
  SELECT c.id,c.site,c.host,c.service,c.state,c.seen,c.ack<>'' AS acked
  FROM checks c JOIN monitored_hosts h USING(site,host)
  WHERE h.status='enabled' AND c.decision='active' AND ($1='' OR c.site=$1)
-), summary_groups AS MATERIALIZED (
- SELECT site,host,state,GROUPING(state) AS by_host,
-   count(*) AS n,max(seen) AS last_seen
- FROM scoped GROUP BY GROUPING SETS ((site,host),(state))
+), check_groups AS (
+ -- No per-service host join for summary. A host may have many checks
+ -- but only a few distinct states. Keep even legacy states verbatim.
+ SELECT site,host,state,count(*) AS n,max(seen) AS last_seen
+ FROM checks WHERE decision='active' AND ($1='' OR site=$1)
+ GROUP BY site,host,state
+), enabled_groups AS MATERIALIZED (
+ SELECT g.* FROM check_groups g JOIN monitored_hosts h USING(site,host)
+ WHERE h.status='enabled'
 ), hosts AS (
- SELECT last_seen<now()-interval '180 seconds' AS stale
- FROM summary_groups WHERE by_host=1
+ SELECT max(last_seen)<now()-interval '180 seconds' AS stale
+ FROM enabled_groups GROUP BY site,host
 ), states AS (
- SELECT state,n FROM summary_groups WHERE by_host=0
+ SELECT state,sum(n)::bigint AS n FROM enabled_groups GROUP BY state
 ), filtered AS (
  SELECT id,site,host,service,
    CASE state WHEN 'CRIT' THEN 0 WHEN 'WARN' THEN 1 WHEN 'UNKNOWN' THEN 2 ELSE 3 END AS priority
