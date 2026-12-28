@@ -226,16 +226,25 @@ def fleet_exercise(port, agent, _admin, sql, server):
 
         def audit():
             # Only fixture-defined host/service literals and validated numeric samples enter SQL.
-            values = ",".join(f"('{h}','{svc}',{ts},{value!r},{str(active).lower()})"
+            values = ",".join(f"('{h}','{svc}',{ts},'{value!r}'::float8,{str(active).lower()})"
                               for (h, svc, ts), (value, active) in sorted(expected.items()))
-            assert sql(f"""WITH expected(host,service,stamp,value,active) AS (VALUES {values}),
+            mismatches = sql(f"""WITH expected(host,service,stamp,value,active) AS (VALUES {values}),
                 actual AS (SELECT c.host,c.service,s.sample_ms,s.value,s.state,s.ts
                  FROM samples s JOIN checks c ON c.id=s.check_id WHERE c.site='spoollab')
-                SELECT count(*) FROM expected e FULL JOIN actual a
-                 ON a.host=e.host AND a.service=e.service AND a.sample_ms=e.stamp
-                WHERE e.host IS NULL OR a.host IS NULL OR a.value IS DISTINCT FROM e.value::float8
-                 OR a.ts IS DISTINCT FROM to_timestamp(e.stamp::bigint/1000.0)
-                 OR (a.state IS NOT NULL) IS DISTINCT FROM e.active""") == "0"
+                SELECT count(*) FILTER (WHERE a.host IS NULL),
+                 count(*) FILTER (WHERE e.host IS NULL),
+                 count(*) FILTER (WHERE a.host IS NOT NULL AND e.host IS NOT NULL
+                     AND a.value IS DISTINCT FROM e.value),
+                 count(*) FILTER (WHERE a.host IS NOT NULL AND e.host IS NOT NULL
+                     AND a.ts IS DISTINCT FROM to_timestamp(e.stamp::bigint/1000.0)),
+                 count(*) FILTER (WHERE a.host IS NOT NULL AND e.host IS NOT NULL
+                     AND (a.state IS NOT NULL) IS DISTINCT FROM e.active),
+                 coalesce(max(abs(a.value-e.value)),0)
+                FROM expected e FULL JOIN actual a
+                 ON a.host=e.host AND a.service=e.service AND a.sample_ms=e.stamp""")
+            fields = mismatches.split("|")
+            assert len(fields) == 6 and fields[:5] == ["0"] * 5, (
+                "sample audit missing|unexpected|value|timestamp|state|max_abs_value_delta", mismatches)
             assert sql("SELECT count(*),count(DISTINCT (check_id,sample_ms)),count(state) FROM samples") == "1050|1050|450"
             stamps = ",".join(f"('{h}',{ts})" for h, ts in sorted(latest.items()))
             assert sql(f"""WITH expected(host,stamp) AS (VALUES {stamps})
