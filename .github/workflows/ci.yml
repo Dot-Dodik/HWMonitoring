@@ -115,7 +115,9 @@ jobs:
   isolated-benchmark:
     if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Multiple natural 60s lease recovery profiles plus backup/restore.
+    # Keep individual test deadlines and acceptance thresholds unchanged.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
