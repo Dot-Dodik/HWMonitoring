@@ -181,6 +181,33 @@ mod tests {
         assert!(!s.valid());
     }
     #[test]
+    fn native_usage_roundtrips_fractional_values_exactly() {
+        // The native agent serializes a measured f64, not an integer fixture.
+        // A one-bit drift changes the stored observation even if the status is unchanged.
+        for denominator in [3, 7, 89, 101, 997, 1999] {
+            for numerator in 0..=denominator {
+                let value = 100.0 * f64::from(numerator) / f64::from(denominator);
+                let payload = serde_json::json!({
+                    "site": "lab",
+                    "host": "synthetic",
+                    "cpu": value,
+                    "memory": value,
+                    "disk": value
+                });
+                let wire = serde_json::to_string(&payload).unwrap();
+                let snapshot = serde_json::from_str::<WireReport>(&wire)
+                    .unwrap()
+                    .normalize()
+                    .unwrap();
+                assert_eq!(snapshot.metrics.len(), 3);
+                for metric in &snapshot.metrics {
+                    assert_eq!(metric.value.unwrap().to_bits(), value.to_bits(), "{wire}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn legacy_inventory_and_version_isolation() {
         let v = r#"{"site":"a","host":"b","cpu":0,"memory":0,"disk":0}"#;
         let s = serde_json::from_str::<WireReport>(v)
