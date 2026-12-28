@@ -317,3 +317,7 @@ Koreksi [CI 0413ee3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/5217
 ## Sesi HTTPS pada pemulihan Compose v20 · 28 Desember 2026
 
 [CI 0b0fba5](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52186330606) lulus lima workflow, NOC 13/13 overlap dan 36.552 sampel terverifikasi; p95 API daftar/filter 426,9/577 ms. v20 memperluas pemulihan Compose dengan akun lokal dan dua sesi yang dibuat via HTTPS; sesi tercabut sebelum backup tetap ditolak, sesi aktif bisa dipulihkan lalu dicabut di salinan bersama sesi baru hasil login password arsip. Cek ulang sumber setelah salinan dihapus, wajib mempertahankan sesi semula serta digest kredensial/sampel. Sintaks dan model transport lokal lulus; integrasi menunggu CI. Bukan pemulihan VM, paritas atau endurance.
+
+## Audit XLSX saat ingest v19 · 28 Desember 2026
+
+[CI 833af18](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52192059719) lulus lima workflow, termasuk restore/pencabutan sesi salinan 14,201 detik dan digest sumber tetap. Perluasan benchmark memilih host dari setiap gelombang aktif; profil terakhir 5×10 + 15×30 = 500 layanan tepat, uji HTTP 413 di 510. Oracle memeriksa identitas/nilai/status/unit, metadata cakupan, lembar SLA dan konsistensi penyebut/durasi serta cakupan kejadian. Semua 20 jendela XLSX per profil harus overlap dengan ingest 204; ambang lama tetap, XLSX dilaporkan. Dua unit test lokal (sembilan mutasi negatif) lulus, benchmark nyata menunggu CI. Bukan bukti paritas, visual Excel, VM atau endurance.

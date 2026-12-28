@@ -503,13 +503,11 @@ def launch(env, sql, exercise, local_agent_port=None, relay_ports=None):
 
 def mixed_load(port, agent, admin, sql, server):
     """Grow a fresh loopback fleet. Each of 20 waves has one API visibility probe."""
-    from io import BytesIO
     from math import ceil
     from threading import Barrier
-    from xml.etree import ElementTree
-    from zipfile import ZipFile
+    from benchmark_workbook import audit_workbook
 
-    def request(path, body=None, stamp=None):
+    def request(path, body=None, stamp=None, expected=None):
         key = agent if body is not None else admin
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         if stamp is not None:
@@ -519,7 +517,7 @@ def mixed_load(port, agent, admin, sql, server):
             conn.request("POST" if body else "GET", "/api/" + path, body, headers)
             response = conn.getresponse()
             raw = response.read()
-            if response.status != (204 if body else 200):
+            if response.status != (expected if expected is not None else (204 if body else 200)):
                 raise RuntimeError(f"{path}: HTTP {response.status}")
             return raw
 
@@ -540,7 +538,7 @@ def mixed_load(port, agent, admin, sql, server):
 
     def writer(offset, first, stop, value, stamp, gate):
         gate.wait()
-        return [send(i, value, stamp)[1] for i in range(first + offset, stop, 8)]
+        return [send(i, value, stamp) for i in range(first + offset, stop, 8)]
 
     def history_rows(exclude=None):
         # Full canonical sample rows, including timestamps, units and state.
@@ -619,19 +617,33 @@ def mixed_load(port, agent, admin, sql, server):
         assert len(exact) == 1 and exact[0]["host"] == name(first) and exact[0]["site"] == "load"
         return elapsed, host_ms, filter_ms
 
-    def workbook(gate):
+    def workbook(gate, first, width, cpu, skew, previous):
+        # Cover the active write wave, including dense hosts in the final profile.
+        # 5*10 + 15*30 reaches the exact 500-service export limit.
+        if not skew:
+            selected = list(range(first, first + 20))
+        elif first < 5000:
+            offset = (first // width) * 15
+            selected = list(range(first, first + 5)) + list(range(5000 + offset, 5015 + offset))
+        else:
+            offset = ((first - 5000) // width) * 5
+            selected = list(range(offset, offset + 5)) + list(range(first, first + 15))
+        expected = {}
+        for i in selected:
+            baseline = 20 if (skew and i >= 5000) or i >= previous else cpu - 1
+            cpus = {cpu} if i < first else {baseline} if i >= first + width else {baseline, cpu}
+            readings = {"CPU": {values(i, v)[0] for v in cpus},
+                        "Memory": {values(i, cpu)[1]}, "Filesystem /": {values(i, cpu)[2]}}
+            readings.update({f"queue{k}": {k} for k in range(27 if skew and i >= 5000 else 7)})
+            expected.update({("load", name(i), service): allowed for service, allowed in readings.items()})
+        assert len(expected) == (500 if skew else 200)
+        hosts = ",".join(name(i) for i in selected)
         gate.wait()
-        hosts = ",".join(name(i) for i in range(20))
         begin = time.perf_counter()
         data = request("reports/xlsx?scope=full&site=load&hosts=" + hosts)
-        elapsed = 1000 * (time.perf_counter() - begin)
-        with ZipFile(BytesIO(data)) as book:
-            assert book.testzip() is None
-            root = ElementTree.fromstring(book.read("xl/worksheets/sheet2.xml"))
-            rows = root.findall(".//{*}row")[1:]
-            assert len(rows) == 200
-            assert {r.findall(".//{*}t")[1].text for r in rows} == {name(i) for i in range(20)}
-        return elapsed
+        end = time.perf_counter()
+        verified = audit_workbook(data, expected)
+        return begin, end, verified
 
     def stats(values):
         ordered = sorted(values)
@@ -685,6 +697,7 @@ def mixed_load(port, agent, admin, sql, server):
             width = count // 20
             ingest, visible, search, dashboard, books = [], [], [], [], []
             host_list, host_filter = [], []
+            verified_workbook_rows, overlapping_workbooks = 0, 0
             resource_before = resources()
             stamp = int(time.time() * 1000)
             assert stamp > previous_stamp
@@ -693,7 +706,7 @@ def mixed_load(port, agent, admin, sql, server):
                 gate = Barrier(11, timeout=30)
                 tasks = [pool.submit(writer, n, first+1, first+width, cpu, stamp, gate) for n in range(8)]
                 overview = pool.submit(view, count, first, gate)
-                report = pool.submit(workbook, gate)
+                report = pool.submit(workbook, gate, first, width, cpu, skew, previous)
                 gate.wait()
                 started, latency = send(first, cpu, stamp)
                 ingest.append(latency)
@@ -709,17 +722,32 @@ def mixed_load(port, agent, admin, sql, server):
                 dashboard.append(dashboard_ms)
                 host_list.append(host_ms)
                 host_filter.append(filter_ms)
-                books.append(report.result())
+                book_begin, book_end, verified = report.result()
+                books.append(1000 * (book_end - book_begin))
+                verified_workbook_rows += verified
+                writes = [(started, latency)]
                 for task in tasks:
-                    ingest.extend(task.result())
+                    batch = task.result()
+                    writes.extend(batch)
+                    ingest.extend(ms for _, ms in batch)
+                assert any(start < book_end and start + ms / 1000 > book_begin
+                           for start, ms in writes), "XLSX fetch did not overlap acknowledged ingest"
+                overlapping_workbooks += 1
             assert len(ingest) == count and server.poll() is None
             assert int(sql("SELECT count(*) FROM samples")) - before == service_count
             audit_started = time.perf_counter()
             audit_wave(count, cpu, skew, stamp, service_count)
             audit_seconds = round(time.perf_counter() - audit_started, 3)
             sql("DROP TABLE wave_baseline")
+            if skew:
+                # The same fixture proves overflow is rejected, not truncated.
+                oversized = list(range(6)) + list(range(5000, 5015))
+                request("reports/xlsx?scope=full&site=load&hosts=" +
+                        ",".join(name(i) for i in oversized), expected=413)
+                print("PASS 510-service workbook rejected HTTP 413", flush=True)
             resource_after = resources()
-            assert len(host_list) == len(host_filter) == len(books) == 20
+            assert len(host_list) == len(host_filter) == len(books) == overlapping_workbooks == 20
+            assert verified_workbook_rows == 20 * (500 if skew else 200)
             host_stats, filter_stats, visible_stats = stats(host_list), stats(host_filter), stats(visible)
             dashboard_stats, search_stats = stats(dashboard), stats(search)
             targets = dict(host_list_p95=host_stats["p95_ms"] <= 1500,
@@ -732,7 +760,8 @@ def mixed_load(port, agent, admin, sql, server):
                                   binary_sha256=binary_sha256, runner_logical_cpus=os.cpu_count(),
                                   ingest=stats(ingest), probe_to_dashboard=visible_stats,
                                   exact_search=search_stats, dashboard=dashboard_stats,
-                                  xlsx=stats(books), host_list=host_stats, host_filter=filter_stats,
+                                  xlsx=stats(books), verified_workbook_service_rows=verified_workbook_rows,
+                                  overlapping_workbooks=overlapping_workbooks, host_list=host_stats, host_filter=filter_stats,
                                   resources_before=resource_before, resources_after=resource_after,
                                   targets=targets, wave_sample_ms=stamp,
                                   verified_wave_samples=service_count,
