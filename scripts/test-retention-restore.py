@@ -37,15 +37,15 @@ def seed(sql, anchor):
         SELECT 'retentionlab',host,service,15,'OK','active','%'
         FROM ({IDENTITIES}) i;
         INSERT INTO samples(check_id,ts,sample_ms,value,state,unit)
-        SELECT id,to_timestamp({anchor}+delta),({anchor}::bigint+delta)*1000,value,state,unit
-        FROM checks CROSS JOIN (VALUES
+        SELECT c.id,to_timestamp({anchor}+v.delta),({anchor}::bigint+v.delta)*1000,v.value,v.state,v.unit
+        FROM checks c CROSS JOIN (VALUES
             (-300,5,'OK','%'),(-120,15,'WARN','%'),
             (-172770,10,'OK','%'),(-172740,20,'OK','%'),
             (-172710,4,'WARN','%'),(-172680,999,'OK','ms'),(-172650,5,NULL,'%'),
             (-3455970,30,'OK','%'),(-3455940,50,'OK','%'),
             (-63071970,60,'OK','%'),(-63071940,80,'OK','%'),
             (-189215970,1000,'OK','%')
-        ) v(delta,value,state,unit) WHERE site='retentionlab';
+        ) v(delta,value,state,unit) WHERE c.site='retentionlab';
         COMMIT;""")
 
 
