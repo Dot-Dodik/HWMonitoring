@@ -46,6 +46,7 @@ jobs:
           sh scripts/omv-lab.sh check
           sh tests/omv-recovery.sh
           docker compose -f compose.omv-lab.yaml down -v
+          sh tests/pull-compose.sh
 
       - name: Exercise pinned baseline rollback on isolated Compose volumes
         if: github.event_name == 'pull_request'
