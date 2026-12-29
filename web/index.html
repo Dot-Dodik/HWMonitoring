@@ -1061,7 +1061,7 @@
             : res.status === 409
               ? "Data sudah berubah, host duplikat atau mode tidak sesuai. Muat ulang."
               : res.status === 422
-                ? "Target pull belum terdaftar di PULL_TARGETS."
+                ? "Target Pull belum terdaftar atau alamat tidak sesuai dengan PULL_TARGETS."
                 : [502, 504].includes(res.status)
                   ? "Agen pull belum merespons. Periksa konfigurasi dan identitas host."
                   : "API error " + res.status,
@@ -3083,6 +3083,12 @@
  <label>Alias<input id="alias" maxlength="100"></label>
  <div class="hostFields"><label>Mode<select id="mode"><option value="push">Push</option><option value="pull">Pull · RustMon / cmkagent-rust</option><option value="hybrid">Hybrid</option></select></label>
  <label>Status<select id="managedStatus"><option value="enabled">Enabled</option><option value="paused">Paused</option><option value="archived">Archived</option></select></label></div>
+ <fieldset id="pullNetwork" hidden>
+ <legend>Alamat agen Pull</legend>
+ <div class="hostFields"><label>IPv4 agen<input id="pullIPv4" placeholder="192.168.250.10" maxlength="15" autocomplete="off"></label>
+ <label>Port agen<input id="pullPort" type="number" min="1" max="65535" value="6556"></label></div>
+ <p class="muted">Masukkan IPv4 untuk mencocokkan alamat dengan target server. Kosongkan untuk memakai pemetaan yang sudah ada, termasuk DNS. Port hanya digunakan bersama IPv4.</p>
+ </fieldset>
  <p class="muted">Untuk cmkagent-rust, pilih Pull dan gunakan Hostname agen yang sudah terdaftar di PULL_TARGETS. Setelah disimpan, pilih Rescan lalu Accept All. Pause dan arsip menghentikan monitoring tanpa menghapus riwayat.</p>
  <button class="green">Tinjau perubahan</button></form>
  <section id="hostPreview" hidden>
@@ -3100,6 +3106,11 @@
       $("siteName").readOnly = $("hostName").readOnly = !!h.id;
       $("alias").value = h.alias;
       $("mode").value = h.mode;
+      const syncNetwork = () => {
+        $("pullNetwork").hidden = $("pullNetwork").disabled = $("mode").value !== "pull";
+      };
+      $("mode").onchange = syncNetwork;
+      syncNetwork();
       $("managedStatus").value = h.status;
       const form = $("hostForm"), preview = $("hostPreview"), error = $("hostError");
       const revise = $("reviseHost"), discard = $("discardHost"), apply = $("applyHost");
@@ -3123,6 +3134,18 @@
           host: $("hostName").value.trim(), alias: $("alias").value.trim(),
           mode: $("mode").value, status: $("managedStatus").value,
         };
+        const ip = $("pullIPv4").value.trim();
+        if (draft.mode === "pull" && ip) {
+          const port = Number($("pullPort").value);
+          const parts = ip.split(".");
+          if (parts.length !== 4 || !parts.every(part => /^(0|[1-9][0-9]{0,2})$/.test(part) && Number(part) <= 255) ||
+              !Number.isInteger(port) || port < 1 || port > 65535) {
+            error.textContent = "Periksa IPv4 dan port agen (1–65535).";
+            draft = null;
+            return;
+          }
+          draft.pull_endpoint = ip + ":" + port;
+        }
         const fields = [["alias","Alias"],["mode","Mode"],["status","Status"]]
           .filter(([key]) => !h.id || h[key] !== draft[key]);
         if (!fields.length) {
@@ -3131,7 +3154,8 @@
         }
         error.textContent = "";
         $("hostTarget").textContent = draft.site + " / " + draft.host +
-          (h.id ? " · revisi " + h.revision : " · host baru");
+          (h.id ? " · revisi " + h.revision : " · host baru") +
+          (draft.pull_endpoint ? " · Agen " + draft.pull_endpoint : "");
         $("hostDiff").innerHTML = fields.map(([key,label]) =>
           "<tr><td>" + label + "</td><td>" + esc(h.id ? h[key] || "—" : "—") +
           "</td><td>" + esc(draft[key] || "—") + "</td></tr>").join("");

@@ -320,6 +320,8 @@ pub struct Config {
     status: String,
     id: Option<i64>,
     revision: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pull_endpoint: Option<String>,
 }
 fn validate_config(a: &App, c: &Config) -> Result<()> {
     if !valid_id(&c.site)
@@ -331,6 +333,22 @@ fn validate_config(a: &App, c: &Config) -> Result<()> {
         return Err(Code::BAD_REQUEST);
     }
     let target = a.pull.target(&c.site, &c.host);
+    if let Some(endpoint) = &c.pull_endpoint {
+        let socket = endpoint
+            .parse::<std::net::SocketAddrV4>()
+            .map_err(|_| Code::BAD_REQUEST)?;
+        if c.mode != "pull" || socket.port() == 0 {
+            return Err(Code::BAD_REQUEST);
+        }
+        let address = target.ok_or(Code::UNPROCESSABLE_ENTITY)?;
+        let expected = address
+            .strip_prefix("cmkagent-mtls:")
+            .or_else(|| address.strip_prefix("cmkagent:"))
+            .unwrap_or(address);
+        if expected != socket.to_string() {
+            return Err(Code::UNPROCESSABLE_ENTITY);
+        }
+    }
     if c.mode == "hybrid" && target.is_some_and(|v| cmkagent_target(v)) {
         return Err(Code::UNPROCESSABLE_ENTITY);
     }

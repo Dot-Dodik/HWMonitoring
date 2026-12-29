@@ -1718,7 +1718,11 @@ def custom_agent_lab():
 
         config = dict(site="fixture", host="PC-99", alias="", status="enabled", mode="pull")
         api("hosts", dict(config, mode="hybrid"), 422)
-        host = api("hosts", config)
+        endpoint = f"127.0.0.1:{listener.server_address[1]}"
+        api("hosts", dict(config, pull_endpoint="127.0.0.1:0"), 400)
+        api("hosts", dict(config, pull_endpoint="invalid"), 400)
+        api("hosts", dict(config, pull_endpoint=endpoint.replace("127.0.0.1", "127.0.0.2")), 422)
+        host = api("hosts", dict(config, pull_endpoint=endpoint))
         path = "hosts/" + str(host["id"])
         api(path + "/poll", {}, 204)
         result = api(path)
