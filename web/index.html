@@ -3088,10 +3088,10 @@
  <div class="hostFields"><label>IPv4 agen<input id="pullIPv4" placeholder="192.168.250.10" maxlength="15" autocomplete="off"></label>
  <label>Port agen<input id="pullPort" type="number" min="1" max="65535" value="6556"></label></div>
  <p id="savedPullEndpoint" class="muted" hidden></p>
- <p class="muted">Masukkan IPv4 dan port agen yang diizinkan server. Target mTLS dinamis membutuhkan subnet dan port yang diizinkan oleh server. Kosongkan untuk mempertahankan pemetaan yang sudah tersimpan.</p>
+ <p class="muted">Masukkan IPv4 dan port yang diizinkan untuk site ini. Kosongkan IPv4 jika server sudah memiliki pemetaan untuk host ini.</p>
  </fieldset>
  <p id="modeHelp" class="muted"></p>
- <p id="pullHelp" class="muted">Untuk perangkat di LAN, gunakan Pull. Server mengambil data sesuai jadwal. Gunakan pemetaan server atau target mTLS lab yang sudah diotorisasi. Setelah disimpan, pilih Rescan lalu Accept All. Pause dan arsip menghentikan monitoring tanpa menghapus riwayat.</p>
+ <p id="pullHelp" class="muted">Untuk perangkat di LAN, gunakan Pull. Server mengambil data sesuai jadwal. Untuk target mTLS baru, daftarkan agen setelah menyimpan host. Setelah registrasi berhasil, pilih Rescan lalu Accept All. Pause dan arsip menghentikan monitoring tanpa menghapus riwayat.</p>
  <button class="green">Tinjau perubahan</button></form>
  <section id="hostPreview" hidden>
  <h3>Pratinjau perubahan</h3>
@@ -3109,7 +3109,7 @@
       $("alias").value = h.alias;
       $("mode").value = h.mode;
       if (h.pull_endpoint) {
-        $("savedPullEndpoint").textContent = "Alamat terakhir diverifikasi: " + h.pull_endpoint;
+        $("savedPullEndpoint").textContent = "Alamat agen tersimpan: " + h.pull_endpoint;
         $("savedPullEndpoint").hidden = false;
       }
       const syncNetwork = () => {
@@ -3146,6 +3146,11 @@
           mode: $("mode").value, status: $("managedStatus").value,
         };
         const ip = $("pullIPv4").value.trim();
+        if (draft.mode === "pull" && !ip && $("pullPort").value !== "6556") {
+          error.textContent = "Isi IPv4 agen untuk mengubah port.";
+          draft = null;
+          return;
+        }
         if (draft.mode === "pull" && ip) {
           const port = Number($("pullPort").value);
           const parts = ip.split(".");
@@ -3176,6 +3181,7 @@
         $("hostImpact").textContent = draft.status !== "enabled"
           ? "Pemantauan dinonaktifkan. Riwayat tetap disimpan."
           : draft.mode === "push" ? "Pemantauan aktif. Server menunggu laporan agen."
+          : draft.pull_endpoint ? "Server akan memeriksa izin alamat saat menyimpan. Untuk Pull mTLS, pastikan agen sudah terdaftar."
           : "Pemantauan aktif. Pastikan target pull terdaftar dan mode agen sesuai.";
         form.hidden = true;
         preview.hidden = false;

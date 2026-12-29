@@ -1164,3 +1164,9 @@ LAB_SERVER_PKI menunjuk direktori khusus identitas server sintetis yang dipasang
 ## Pull terjadwal lintas kontainer · 30 Desember 2026
 
 [CI 7010bf7](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52621833569) lulus 5/5 workflow termasuk pemeriksaan TLS receiver lintas kontainer. Perluas lab dengan binary Linux cmkagent terpin SHA-256, jaringan internal tanpa port agen yang dipublikasikan, Push dan pembaruan nonaktif. API membuat host Pull dan menerbitkan token sekali pakai. Uji memeriksa pin sebelum konfirmasi, menunggu Agent_Status dari scheduler tanpa poll manual, lalu melakukan rescan dan Accept All berdasarkan revisi, ID dan seen. Sintaks shell, Python dan TOML diperiksa lokal. Hasil Docker menunggu Actions. Belum membuktikan UI browser, jaringan fisik, OMV, paritas Ultimate atau endurance v9.
+
+## Pull LAN — validasi Add Host
+
+Pada 6a63a323d673f372a74e3e8a63573ec379ad6f6fc91d6043269b153230b95a20, lima workflow lulus. [Log agen Linux](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52632514520/job/162874202583) mencatat registrasi, Pull terjadwal, Rescan dan Accept All melalui API di jaringan Docker terisolasi. Pengujian ini belum mencakup LAN fisik, OMV atau endurance v9.
+
+Formulir kini meminta IPv4 saat port diubah agar perubahan port tidak diabaikan. Uji dashboard mencakup alamat tidak valid, penolakan alamat di luar izin server dan koreksi tanpa kehilangan isian. Sintaks JavaScript diperiksa dengan Node. Hasil integrasi menunggu Actions.

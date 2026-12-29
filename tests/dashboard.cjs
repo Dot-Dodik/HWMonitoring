@@ -1310,6 +1310,24 @@ async function test() {
   assert.equal($("pullNetwork").hidden, false);
   $("siteName").value = "ui";
   $("hostName").value = "ui-test-01";
+  $("pullPort").value = "6557";
+  $("hostForm").requestSubmit();
+  assert.match($("hostError").textContent, /Isi IPv4/);
+  assert.equal($("hostPreview").hidden, true);
+  for (const invalid of ["192.168.250.256", "192.168.250.01", "host.invalid"]) {
+    $("pullIPv4").value = invalid;
+    $("hostForm").requestSubmit();
+    assert.match($("hostError").textContent, /Periksa IPv4/);
+    assert.equal($("hostPreview").hidden, true);
+  }
+  $("pullIPv4").value = "192.168.250.10";
+  $("hostForm").requestSubmit();
+  assert.match($("hostDiff").textContent, /192\.168\.250\.10:6557/);
+  $("applyHost").click();
+  await wait(() => !$("applyHost").disabled && $("hostError").textContent.includes("terotorisasi"));
+  $("reviseHost").click();
+  assert.equal($("pullIPv4").value, "192.168.250.10");
+  assert.equal($("pullPort").value, "6557");
   $("alias").value = "<b>preview</b>";
   $("hostForm").requestSubmit();
   assert.equal($("hostPreview").hidden, false);
