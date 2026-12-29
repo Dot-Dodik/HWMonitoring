@@ -66,6 +66,16 @@ def api(path, report=None):
         with_connection.close()
 
 
+def sql(query):
+    return sp.check_output(["psql", env["DATABASE_URL"], "-XAt", "-v", "ON_ERROR_STOP=1", "-c", query], text=True).strip()
+
+
+def first_failure_persisted():
+    return sql("""SELECT count(*) FROM webhook_queue
+        WHERE channel='lab' AND attempts=1 AND response=503
+          AND delivered IS NULL AND due IS NOT NULL""") == "1"
+
+
 def verify_xlsx(check, scheduled=False):
     path = "scheduled" if scheduled else "xlsx"
     if scheduled:
@@ -147,11 +157,16 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Receiver
                         api("ingest", critical)
                         api("ingest", critical)
                         wait(lambda: len(received) == 1)
+                        # The mock can observe the request before the delivery worker
+                        # commits the HTTP result. Restart only after the 503 and its
+                        # retry are durable, otherwise this is an interrupted-lease test.
+                        wait(first_failure_persisted)
                         assert api("delivery")["pending"] == 1
                     else:
                         wait(lambda: api("delivery")["sent"] == 1)
-                        def sql(query):
-                            return sp.check_output(["psql", env["DATABASE_URL"], "-XAt", "-v", "ON_ERROR_STOP=1", "-c", query], text=True).strip()
+                        assert sql("""SELECT count(*) FROM webhook_queue
+                            WHERE channel='lab' AND attempts=2 AND response=204
+                              AND delivered IS NOT NULL AND due IS NULL""") == "1"
                         sql("""INSERT INTO host_cardbook(host_id,contacts)
                             SELECT id,'{"pic":{"whatsapp":"+62811111111","email":"pic@example.invalid"},
                              "it_ops":{"telegram_chat_id":"-123"},
@@ -178,6 +193,11 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Receiver
                         assert sql("SELECT count(workbook) FROM report_schedule") == "0"
                 finally:
                     proc.terminate()
+            if run == 0:
+                # Check after process exit that the retry belongs to the next
+                # server process, not to another attempt before the restart.
+                assert len(received) == 1
+                assert first_failure_persisted()
         assert len(received) == 3 and received[0] == received[1]
         assert received[0][0] != received[2][0]
         assert [r["state"] for _, r in received] == ["CRIT", "CRIT", "OK"]
