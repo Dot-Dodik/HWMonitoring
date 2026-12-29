@@ -14,7 +14,13 @@ use rustls::{
     pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime},
     ClientConfig, DigitallySignedStruct, Error, RootCertStore, SignatureScheme,
 };
-use std::{io, net::SocketAddr, path::Path, sync::Arc, time::Duration};
+use std::{
+    io,
+    net::{Ipv4Addr, SocketAddr},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{io::AsyncReadExt, net::TcpStream, time::timeout};
 use tokio_rustls::TlsConnector;
 
@@ -115,6 +121,72 @@ impl ServerCertVerifier for PinnedVerifier {
     }
 }
 
+/// An explicit IPv4 policy for dynamic registered agents. Empty CIDRs preserve
+/// the previous 127.0.0.1-only lab policy. Only RFC 1918 networks are allowed.
+pub struct PullNetworkPolicy {
+    ranges: Vec<(u32, u32, u8)>,
+    cidrs: Vec<String>,
+    ports: Vec<u16>,
+}
+
+impl PullNetworkPolicy {
+    pub fn parse(cidrs: &[String], ports: &[u16]) -> Option<Self> {
+        if cidrs.len() > 32 || ports.len() > 32 || ports.contains(&0) {
+            return None;
+        }
+        let cidrs = if cidrs.is_empty() {
+            vec!["127.0.0.1/32".to_owned()]
+        } else {
+            cidrs.to_vec()
+        };
+        let private = [(0x0a00_0000, 8u8), (0xac10_0000, 12), (0xc0a8_0000, 16)];
+        let mut ranges = Vec::new();
+        for cidr in &cidrs {
+            let (ip, prefix) = cidr.split_once('/')?;
+            let ip = ip.parse::<Ipv4Addr>().ok()?;
+            let prefix = prefix.parse::<u8>().ok()?;
+            if prefix == 0 || prefix > 32 || format!("{ip}/{prefix}") != *cidr {
+                return None;
+            }
+            let base = u32::from(ip);
+            let mask = u32::MAX << (32 - prefix);
+            if base & !mask != 0
+                || !(ip == Ipv4Addr::LOCALHOST && prefix == 32
+                    || private.iter().any(|&(network, bits)| {
+                        prefix >= bits && base & (u32::MAX << (32 - bits)) == network
+                    }))
+            {
+                return None;
+            }
+            ranges.push((base, mask, prefix));
+        }
+        Some(Self {
+            ranges,
+            cidrs,
+            ports: ports.to_vec(),
+        })
+    }
+
+    pub fn allows(&self, address: SocketAddr) -> bool {
+        let SocketAddr::V4(address) = address else {
+            return false;
+        };
+        let ip = u32::from(*address.ip());
+        self.ports.contains(&address.port())
+            && self.ranges.iter().any(|&(base, mask, prefix)| {
+                ip & mask == base && (prefix > 30 || (ip != base && ip != (base | !mask)))
+            })
+    }
+
+    pub fn cidrs(&self) -> Vec<String> {
+        self.cidrs.clone()
+    }
+
+    pub fn ports(&self) -> Vec<String> {
+        self.ports.iter().map(u16::to_string).collect()
+    }
+}
+
 pub struct AgentPull {
     connector: TlsConnector,
     name: ServerName<'static>,
@@ -169,7 +241,7 @@ impl AgentPull {
         })
     }
 
-    /// The first transport checkpoint accepts only a disposable local agent.
+    /// Static targets retain the original loopback restriction.
     pub async fn fetch(&self, address: SocketAddr) -> io::Result<String> {
         if !address.ip().is_loopback() {
             return Err(io::Error::new(
@@ -177,6 +249,24 @@ impl AgentPull {
                 "agent pull lab requires loopback",
             ));
         }
+        self.fetch_verified(address).await
+    }
+
+    pub async fn fetch_dynamic(
+        &self,
+        address: SocketAddr,
+        policy: &PullNetworkPolicy,
+    ) -> io::Result<String> {
+        if !policy.allows(address) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "agent pull address or port outside explicit network policy",
+            ));
+        }
+        self.fetch_verified(address).await
+    }
+
+    async fn fetch_verified(&self, address: SocketAddr) -> io::Result<String> {
         let frame = timeout(Duration::from_secs(8), async {
             let mut socket = TcpStream::connect(address).await?;
             let mut preamble = [0; 2];
@@ -222,6 +312,40 @@ impl AgentPull {
 mod tests {
     use super::*;
     use miniz_oxide::deflate::compress_to_vec_zlib;
+
+    #[test]
+    fn explicit_private_network_and_port_policy() {
+        let legacy = PullNetworkPolicy::parse(&[], &[6556]).unwrap();
+        assert!(legacy.allows("127.0.0.1:6556".parse().unwrap()));
+        assert!(!legacy.allows("127.0.0.2:6556".parse().unwrap()));
+        assert!(!legacy.allows("192.168.250.10:6556".parse().unwrap()));
+        let policy = PullNetworkPolicy::parse(&["192.168.250.0/24".into()], &[6556]).unwrap();
+        assert!(policy.allows("192.168.250.10:6556".parse().unwrap()));
+        for denied in [
+            "192.168.250.0:6556",
+            "192.168.250.255:6556",
+            "192.168.250.10:8081",
+            "192.168.251.10:6556",
+            "169.254.169.254:6556",
+            "127.0.0.1:6556",
+            "[::ffff:192.168.250.10]:6556",
+        ] {
+            assert!(!policy.allows(denied.parse().unwrap()));
+        }
+        for invalid in [
+            "0.0.0.0/0",
+            "192.168.250.10/24",
+            "192.168.0.0/15",
+            "172.0.0.0/8",
+            "169.254.0.0/16",
+            "127.0.0.0/8",
+            "224.0.0.0/4",
+            "::1/128",
+        ] {
+            assert!(PullNetworkPolicy::parse(&[invalid.into()], &[6556]).is_none());
+        }
+        assert!(PullNetworkPolicy::parse(&[], &[0]).is_none());
+    }
 
     fn frame(payload: &[u8]) -> Vec<u8> {
         let mut data = ZLIB_V1.to_vec();

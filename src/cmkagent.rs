@@ -179,6 +179,10 @@ pub struct PullLab {
     poller_pin: String,
     #[serde(default)]
     pub dynamic_ports: Vec<u16>,
+    #[serde(default)]
+    dynamic_cidrs: Vec<String>,
+    #[serde(skip)]
+    network_policy: Option<rustmon::agent_pull::PullNetworkPolicy>,
 }
 
 #[cfg(unix)]
@@ -189,7 +193,7 @@ impl PullLab {
             .to_str()
             .filter(|text| text.len() <= 4096)
             .expect("invalid HWMON_AGENT_PULL_LAB");
-        let config: Self = serde_json::from_str(value).expect("invalid pull lab configuration");
+        let mut config: Self = serde_json::from_str(value).expect("invalid pull lab configuration");
         assert!(
             rustmon::valid_id(&config.site)
                 && config.ca.is_absolute()
@@ -200,7 +204,18 @@ impl PullLab {
                 && config.dynamic_ports.iter().all(|port| *port != 0),
             "invalid pull lab identity configuration"
         );
+        config.network_policy = Some(
+            rustmon::agent_pull::PullNetworkPolicy::parse(
+                &config.dynamic_cidrs,
+                &config.dynamic_ports,
+            )
+            .expect("invalid dynamic IPv4 pull policy"),
+        );
         Some(config)
+    }
+
+    pub fn network_policy(&self) -> &rustmon::agent_pull::PullNetworkPolicy {
+        self.network_policy.as_ref().expect("validated network policy")
     }
 
     pub async fn collect(
@@ -210,6 +225,7 @@ impl PullLab {
         site: &str,
         host: &str,
         rev: i64,
+        dynamic: bool,
     ) -> Result<Code> {
         use rustmon::agent_pull::{AgentPull, PullConfig};
 
@@ -244,7 +260,12 @@ impl PullLab {
         })
         .map_err(|_| Code::BAD_GATEWAY)?;
         let address = endpoint.parse().map_err(|_| Code::UNPROCESSABLE_ENTITY)?;
-        let body = pull.fetch(address).await.map_err(|error| {
+        let result = if dynamic {
+            pull.fetch_dynamic(address, self.network_policy()).await
+        } else {
+            pull.fetch(address).await
+        };
+        let body = result.map_err(|error| {
             if error.kind() == std::io::ErrorKind::TimedOut {
                 Code::GATEWAY_TIMEOUT
             } else {

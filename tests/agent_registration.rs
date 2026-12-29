@@ -481,6 +481,7 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
     let setup = json!({
         "site":"site-a", "ca":ca, "poller":lab.dir.join("poller"),
         "dynamic_ports":[endpoint.port()],
+        "dynamic_cidrs":["127.0.0.1/32","192.168.250.0/24"],
         "ca_pin":data_encoding::HEXLOWER.encode(&ca_pin),
         "poller_pin":"ab".repeat(32)
     });
@@ -501,6 +502,24 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
         admin_api(admin_addr, "/api/hosts", LAB_ADMIN, Some(&host.to_string())).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(saved["dynamic_pull_endpoint"], endpoint.to_string());
+    let poll = format!("/api/hosts/{}/poll", saved["id"]);
+    assert_eq!(
+        admin_api(admin_addr, &poll, LAB_ADMIN, Some("{}")).await.0,
+        StatusCode::CONFLICT
+    );
+    host["host"] = json!("lan-probe");
+    host["pull_endpoint"] = json!(format!("192.168.251.10:{}", endpoint.port()));
+    assert_eq!(
+        admin_api(admin_addr, "/api/hosts", LAB_ADMIN, Some(&host.to_string()))
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    host["pull_endpoint"] = json!(format!("192.168.250.10:{}", endpoint.port()));
+    let (status, saved, _) =
+        admin_api(admin_addr, "/api/hosts", LAB_ADMIN, Some(&host.to_string())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["dynamic_pull_endpoint"], host["pull_endpoint"]);
     let poll = format!("/api/hosts/{}/poll", saved["id"]);
     assert_eq!(
         admin_api(admin_addr, &poll, LAB_ADMIN, Some("{}")).await.0,

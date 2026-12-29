@@ -1218,7 +1218,7 @@ async fn main() {
                 .unwrap_or_default()
                 .trim()
                 .is_empty()
-                || !pull.dynamic_policy().1.is_empty(),
+                || !pull.dynamic_policy().2.is_empty(),
             "worker requires targets"
         );
     }

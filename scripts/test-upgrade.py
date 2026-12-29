@@ -514,9 +514,9 @@ def poll_window_check(sql):
         CREATE FUNCTION pg_temp.targets() RETURNS text[] LANGUAGE SQL AS $targets$
             SELECT array_agg('window/node-'||n) FROM generate_series(1,10000) n WHERE n<>6
         $targets$;
-        PREPARE take_hosts(text[],text,text[]) AS """ + claim + """;
-        EXECUTE take_hosts(pg_temp.targets(), '', ARRAY[]::text[]);
-        EXECUTE take_hosts(pg_temp.targets(), '', ARRAY[]::text[]);
+        PREPARE take_hosts(text[],text,text[],text[]) AS """ + claim + """;
+        EXECUTE take_hosts(pg_temp.targets(), '', ARRAY[]::text[], ARRAY[]::text[]);
+        EXECUTE take_hosts(pg_temp.targets(), '', ARRAY[]::text[], ARRAY[]::text[]);
         SELECT count(*) FROM monitored_hosts WHERE next_poll=now()+interval '60 seconds';
         ROLLBACK;
     """).splitlines()
@@ -525,6 +525,32 @@ def poll_window_check(sql):
         expected = {f"window|node-{i}|1|" for i in range(start, start+16)}
         assert set(result[16*batch:16*(batch+1)]) == expected, result
     print("PASS 10000 synthetic candidates, two disjoint poll windows and hybrid eligibility")
+    result = sql("""
+        BEGIN;
+        CREATE TEMP TABLE monitored_hosts
+            (LIKE public.monitored_hosts INCLUDING ALL) ON COMMIT DROP;
+        INSERT INTO monitored_hosts(site,host,mode,status,next_poll,pull_endpoint,dynamic_pull_endpoint)
+        SELECT site,host,'pull',status,now()-interval '1 minute',endpoint,endpoint
+        FROM (VALUES
+          ('lan','allowed','enabled','192.168.250.10:6556'),
+          ('lan','wrong-port','enabled','192.168.250.10:8081'),
+          ('lan','wrong-subnet','enabled','192.168.251.10:6556'),
+          ('lan','network','enabled','192.168.250.0:6556'),
+          ('lan','broadcast','enabled','192.168.250.255:6556'),
+          ('lan','bad-ip','enabled','malformed:6556'),
+          ('lan','static-conflict','enabled','192.168.250.11:6556'),
+          ('other','wrong-site','enabled','192.168.250.10:6556'),
+          ('lan','paused','paused','192.168.250.12:6556')
+        ) AS v(site,host,status,endpoint);
+        PREPARE take_lan(text[],text,text[],text[]) AS """ + claim + """;
+        EXECUTE take_lan(ARRAY['lan/static-conflict'], 'lan',
+            ARRAY['192.168.250.0/24'], ARRAY['6556']);
+        EXECUTE take_lan(ARRAY['lan/static-conflict'], 'lan',
+            ARRAY['192.168.250.0/24'], ARRAY['6556']);
+        ROLLBACK;
+    """).splitlines()
+    assert result == ["lan|allowed|1|192.168.250.10:6556"], result
+    print("PASS dynamic claims honor subnet, port, site, status and static conflict")
 
 
 def workbook_sla_check(port, admin, sql):

@@ -108,23 +108,24 @@ impl Pull {
             "use a separate pull token"
         );
     }
-    pub fn dynamic_policy(&self) -> (String, Vec<String>) {
+    pub fn dynamic_policy(&self) -> (String, Vec<String>, Vec<String>) {
         #[cfg(unix)]
         if let Some(config) = &self.mtls {
-            return (
-                config.site.clone(),
-                config
-                    .dynamic_ports
-                    .iter()
-                    .map(|port| format!("127.0.0.1:{port}"))
-                    .collect(),
-            );
+            let policy = config.network_policy();
+            return (config.site.clone(), policy.cidrs(), policy.ports());
         }
-        (String::new(), Vec::new())
+        (String::new(), Vec::new(), Vec::new())
     }
     fn dynamic_allowed(&self, site: &str, endpoint: &str) -> bool {
-        let (allowed_site, endpoints) = self.dynamic_policy();
-        site == allowed_site && endpoints.iter().any(|address| address == endpoint)
+        #[cfg(unix)]
+        if let Some(config) = &self.mtls {
+            return site == config.site
+                && endpoint
+                    .parse()
+                    .is_ok_and(|address| config.network_policy().allows(address));
+        }
+        let _ = (site, endpoint);
+        false
     }
     fn target(&self, site: &str, host: &str) -> Option<&String> {
         self.targets.get(&format!("{site}/{host}"))
@@ -224,7 +225,7 @@ async fn collect(
         #[cfg(unix)]
         {
             let config = a.pull.mtls.as_ref().ok_or(Code::UNPROCESSABLE_ENTITY)?;
-            return config.collect(a, endpoint, site, host, revision).await;
+            return config.collect(a, endpoint, site, host, revision, true).await;
         }
         #[cfg(not(unix))]
         return Err(Code::UNPROCESSABLE_ENTITY);
@@ -236,7 +237,7 @@ async fn collect(
     #[cfg(unix)]
     if let Some(endpoint) = addr.strip_prefix("cmkagent-mtls:") {
         let config = a.pull.mtls.as_ref().ok_or(Code::UNPROCESSABLE_ENTITY)?;
-        return config.collect(a, endpoint, site, host, revision).await;
+        return config.collect(a, endpoint, site, host, revision, false).await;
     }
     if let Some(endpoint) = addr.strip_prefix("cmkagent:") {
         return cmkagent::collect(a, endpoint, site, host, revision).await;
@@ -298,8 +299,8 @@ pub async fn schedule(a: Arc<App>, name: String) {
         .iter()
         .filter_map(|k| k.split_once('/').map(|v| v.0))
         .collect();
-    let (dynamic_site, dynamic_endpoints) = a.pull.dynamic_policy();
-    if !dynamic_endpoints.is_empty() {
+    let (dynamic_site, dynamic_cidrs, dynamic_ports) = a.pull.dynamic_policy();
+    if !dynamic_ports.is_empty() {
         sites.push(dynamic_site.as_str());
     }
     sites.sort_unstable();
@@ -320,7 +321,7 @@ pub async fn schedule(a: Arc<App>, name: String) {
             .db
             .query(
                 include_str!("claim.sql"),
-                &[&targets, &dynamic_site, &dynamic_endpoints],
+                &[&targets, &dynamic_site, &dynamic_cidrs, &dynamic_ports],
             )
             .await
         {
