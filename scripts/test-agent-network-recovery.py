@@ -98,14 +98,17 @@ def exercise(port, agent, _admin, sql, _server):
     print("PASS connection refused, two buffered agent reports, recovery and replay deduplication")
 
 
-def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=True):
+def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=True, cadence=False):
     """Run pinned native agents in bounded waves; fault mode also exercises the real spool."""
     assert (host_count, fault) in ((100, True), (1000, True), (10000, False))
+    assert not cadence or (host_count == 10000 and not fault)
     from benchmark_storage import binary_digest, state_digest
 
     hosts = [f"spool-{i:04d}" for i in range(host_count)]
     lost_hosts = set(hosts[::2]) if fault else set()
-    clients = 10 if host_count == 100 else 20
+    clients = 128 if cadence else 10 if host_count == 100 else 20
+    rounds = 2 if cadence else 1
+    upstream_limit = min(clients, 48)
     launched = inflight = peak_inflight = 0
     site = "spoollab"
     build_profile = "debug" if host_count == 100 else "release"
@@ -115,15 +118,34 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
     forwarded = {host: [] for host in hosts}
     lost = set()
     lock = threading.Lock()
+    upstream = threading.BoundedSemaphore(upstream_limit)
+    upstream_active = peak_upstream = 0
+    receipts = {host: [] for host in hosts}
+    wave_starts, wave_metrics = [], []
 
     def send(path, body, stamp):
-        with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
-            conn.request("POST", path, body, {
-                "Authorization": "Bearer " + agent, "Content-Type": "application/json",
-                "X-HW-Sample-Ms": str(stamp)})
-            response = conn.getresponse()
-            response.read()
-            return response.status
+        nonlocal upstream_active, peak_upstream
+        # The relay bounds concurrent requests below the server's 64 slots.
+        # Queueing is part of the measured report wave; no retry hides errors.
+        with upstream:
+            with lock:
+                upstream_active += 1
+                peak_upstream = max(peak_upstream, upstream_active)
+            try:
+                with closing(HTTPConnection(LOCAL, port, timeout=10)) as conn:
+                    conn.request("POST", path, body, {
+                        "Authorization": "Bearer " + agent, "Content-Type": "application/json",
+                        "X-HW-Sample-Ms": str(stamp)})
+                    response = conn.getresponse()
+                    response.read()
+                    return response.status
+            finally:
+                with lock:
+                    upstream_active -= 1
+
+    def percentile(samples, fraction):
+        assert samples
+        return round(sorted(samples)[math.ceil(fraction * len(samples)) - 1], 3)
 
     class Relay(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -139,9 +161,13 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
             assert self.path in ("/api/ingest", "/api/replay")
             assert host in forwarded and data["site"] == site
             assert self.headers["Authorization"] == "Bearer " + agent
+            started = time.perf_counter()
             status = send(self.path, body, stamp)
+            elapsed_ms = (time.perf_counter() - started) * 1000
             with lock:
                 forwarded[host].append((self.path, stamp, body, status))
+                if self.path == "/api/ingest":
+                    receipts[host].append(elapsed_ms)
                 if self.path == "/api/replay" and status == 204 and host in lost_hosts and host not in lost:
                     lost.add(host)
                     self.close_connection = True
@@ -150,7 +176,7 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
             self.end_headers()
 
     class FleetRelay(ThreadingHTTPServer):
-        request_queue_size = 64
+        request_queue_size = 256
 
     with executable.open("rb") as agent_file, tempfile.TemporaryDirectory() as folder, FleetRelay(
         (LOCAL, 0), Relay, bind_and_activate=False
@@ -213,7 +239,29 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
         worker.start()
         try:
             recovered = time.monotonic()
-            list(pool.map(lambda h: launch(h, h not in lost_hosts), hosts))
+            for ordinal in range(rounds):
+                if ordinal:
+                    # This is the actual laboratory scheduling interval,
+                    # not an artificial acceleration or endurance substitute.
+                    delay = 120 - (time.monotonic() - wave_starts[-1])
+                    if delay > 0:
+                        time.sleep(delay)
+                wave_starts.append(time.monotonic())
+                list(pool.map(lambda h: launch(h, h not in lost_hosts), hosts))
+                wave_duration = time.monotonic() - wave_starts[-1]
+                if not fault:
+                    assert all(len(receipts[h]) == ordinal + 1 for h in hosts)
+                    assert sql("SELECT count(*),count(DISTINCT (check_id,sample_ms)) FROM samples") == (
+                        f"{host_count*3*(ordinal+1)}|{host_count*3*(ordinal+1)}")
+                    aged, unknown = map(int, sql("""SELECT
+                        count(*) FILTER (WHERE seen<now()-interval '180 seconds'),
+                        count(*) FILTER (WHERE state='UNKNOWN') FROM checks
+                        WHERE site='spoollab' AND decision='active'""").split("|"))
+                    timings = [receipts[h][ordinal] for h in hosts]
+                    wave_metrics.append(dict(ordinal=ordinal+1, reports=host_count,
+                        seconds=round(wave_duration,3), upstream_receipt_p95_ms=percentile(timings,.95),
+                        upstream_receipt_p99_ms=percentile(timings,.99),
+                        stale_active_checks_at_boundary=aged, unknown_active_checks_at_boundary=unknown))
             assert lost == lost_hosts
             assert all(queued(h) == (backlog[h] if h in lost_hosts else []) for h in hosts)
             if fault:
@@ -233,15 +281,14 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
             paths = [r[0] for r in records]
             expected_paths = (["/api/ingest", "/api/replay", "/api/ingest", "/api/replay", "/api/replay"]
                               if host in lost_hosts else
-                              ["/api/ingest", "/api/replay", "/api/replay"] if fault else ["/api/ingest"])
+                              ["/api/ingest", "/api/replay", "/api/replay"] if fault else ["/api/ingest"] * rounds)
             assert paths == expected_paths and all(r[3] == 204 for r in records)
             historical = [(r[1], r[2]) for r in records if r[0] == "/api/replay"]
             assert historical == ([backlog[host][0]] + backlog[host] if host in lost_hosts else backlog[host])
             fresh = [r for r in records if r[0] == "/api/ingest"]
             if fault:
                 assert backlog[host][-1][0] < fresh[0][1]
-            if host in lost_hosts:
-                assert fresh[0][1] < fresh[1][1]
+            assert all(a[1] < b[1] for a, b in zip(fresh, fresh[1:]))
             latest[host] = fresh[-1][1]
             for path, stamp, body, _ in records:
                 data = json.loads(body)
@@ -263,11 +310,11 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
                     row = (value, state)
                     assert key not in expected or expected[key] == row
                     expected[key] = row
-        fresh_reports = host_count + len(lost_hosts)
+        fresh_reports = host_count * rounds + len(lost_hosts)
         historical_reports = host_count * 2 if fault else 0
         unique_samples = (fresh_reports + historical_reports) * 3
         assert len(expected) == unique_samples
-        assert launched == host_count + historical_reports + len(lost_hosts)
+        assert launched == host_count * rounds + historical_reports + len(lost_hosts)
         assert inflight == 0 and 1 < peak_inflight <= clients
 
         def audit(*, stale=False):
@@ -371,8 +418,8 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
             # Re-submit the exact fresh report with its original timestamp.
             # Use /api/replay, never a new sample or a mutated receipt.
             def duplicate(host):
-                _, stamp, body, _ = forwarded[host][0]
-                assert send("/api/replay", body, stamp) == 204
+                for _, stamp, body, _ in forwarded[host]:
+                    assert send("/api/replay", body, stamp) == 204
             list(pool.map(duplicate, hosts))
         audit(stale=not fault)
         assert state_digest(sql) == before
@@ -383,13 +430,27 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
         assert hashlib.file_digest(agent_file, "sha256").hexdigest() == agent_sha
         with executable.open("rb") as f:
             assert hashlib.file_digest(f, "sha256").hexdigest() == agent_sha
-        print(json.dumps(dict(profile="native-agent-spool-fleet" if fault else "native-agent-ingest-10k",
+        wave_gaps = [round(b-a,3) for a,b in zip(wave_starts,wave_starts[1:])]
+        intervals = [(forwarded[h][1][1]-forwarded[h][0][1])/1000 for h in hosts] if cadence else []
+        met = (all(w["seconds"] <= 120 and not w["stale_active_checks_at_boundary"]
+                   and not w["unknown_active_checks_at_boundary"] for w in wave_metrics)
+               and all(120-.001 <= gap <= 121 for gap in wave_gaps)) if cadence else None
+        assert upstream_active == 0 and peak_upstream <= upstream_limit
+        print(json.dumps(dict(profile="native-agent-spool-fleet" if fault else
+            "native-agent-cadence-10k" if cadence else "native-agent-ingest-10k",
             hosts=len(hosts), agent_processes=launched, max_parallel_launches=clients,
+            upstream_limit=upstream_limit, peak_upstream_requests=peak_upstream,
+            rounds=rounds, waves=wave_metrics, wave_start_gaps_seconds=wave_gaps,
+            wave_target_120s_met=met, host_interval_p95_seconds=percentile(intervals,.95) if intervals else None,
+            host_interval_p99_seconds=percentile(intervals,.99) if intervals else None,
+            host_interval_max_seconds=max(intervals) if intervals else None,
+            hosts_sample_interval_over_120s=sum(x>120 for x in intervals) if intervals else None,
+            runner_logical_cpus=os.cpu_count(),
             peak_inflight_launches=peak_inflight, connection_refused=historical_reports,
             offline_files=historical_reports, replay_ack_lost=len(lost),
             fresh_reports=fresh_reports, historical_reports=historical_reports,
             replay_requests_including_lost_and_retry=historical_reports+len(lost),
-            explicit_duplicate_replay_requests=historical_reports if fault else host_count,
+            explicit_duplicate_replay_requests=historical_reports if fault else fresh_reports,
             replay_ack_retry_duplicates=len(lost), unique_samples=unique_samples,
             current_samples=fresh_reports*3, active_services=host_count*3,
             pending_discovered_services=len(pending), pending_samples=0, backlog_drained=True,
@@ -408,12 +469,16 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--scale", type=int, choices=(1000, 10000))
+    parser.add_argument("--cadence", action="store_true",
+                        help="two native 10000-host waves at the real 120-second target")
     args = parser.parse_args()
+    if args.cadence and args.scale != 10000:
+        parser.error("--cadence requires --scale 10000")
     if args.scale is None:
         with tempfile.TemporaryDirectory() as directory:
             run(Path(directory), exercise)
         selected = fleet_exercise
     else:
-        selected = partial(fleet_exercise, host_count=args.scale, fault=args.scale == 1000)
+        selected = partial(fleet_exercise, host_count=args.scale, fault=args.scale == 1000, cadence=args.cadence)
     with tempfile.TemporaryDirectory() as directory:
         run(Path(directory), selected)

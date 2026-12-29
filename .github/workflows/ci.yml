@@ -222,7 +222,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        hosts: [1000, 10000]
+        include:
+          - hosts: 1000
+            profile: spool
+          - hosts: 10000
+            profile: single
+          - hosts: 10000
+            profile: cadence
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -250,4 +256,8 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: |
           export PATH="$(pg_config --bindir):$PATH"
-          python3 scripts/test-agent-network-recovery.py --scale ${{ matrix.hosts }}
+          if [ "${{ matrix.profile }}" = cadence ]; then
+            python3 scripts/test-agent-network-recovery.py --scale 10000 --cadence
+          else
+            python3 scripts/test-agent-network-recovery.py --scale ${{ matrix.hosts }}
+          fi
