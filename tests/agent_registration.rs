@@ -484,8 +484,7 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
         "ca_pin":data_encoding::HEXLOWER.encode(&ca_pin),
         "poller_pin":"ab".repeat(32)
     });
-    let (mut bootstrap, admin_addr) =
-        candidate_server(&lab.dir, "", &setup, None, false).await;
+    let (mut bootstrap, admin_addr) = candidate_server(&lab.dir, "", &setup, None, false).await;
     let mut host = json!({
         "site":"site-a", "host":"lab-node", "mode":"pull",
         "status":"enabled", "alias":"Synthetic mTLS discovery",
@@ -578,7 +577,16 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
         .get(0);
     assert_eq!(count, 0);
     let agent_pin = digest(&SHA256, &cert.contents).as_ref().try_into().unwrap();
-    verify_binary_pull(&agent_dir, &cfg, &ca, ca_pin, (uuid, agent_pin), agent_port, &db).await;
+    verify_binary_pull(
+        &agent_dir,
+        &cfg,
+        &ca,
+        ca_pin,
+        (uuid, agent_pin),
+        agent_port,
+        &db,
+    )
+    .await;
     let renewed = tokio::time::timeout(
         Duration::from_secs(15),
         tokio::process::Command::new("/input/cmkagent")
