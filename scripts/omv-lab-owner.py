@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Fail closed before touching a fixed-name, disposable Compose lab."""
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 
@@ -22,15 +24,49 @@ def docker(*args):
         raise SystemExit("Tidak dapat memeriksa Docker lab; operasi dibatalkan.") from exc
 
 
-def owner():
+def local_ip(value):
+    try:
+        ip = ipaddress.IPv4Address(value)
+    except ipaddress.AddressValueError:
+        raise SystemExit("IPv4 lab tidak valid.") from None
+    if str(ip) != value or not any(ip in ipaddress.ip_network(net) for net in
+           ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+        raise SystemExit("Gunakan IPv4 privat atau loopback milik mesin lab.")
+    # Bind without listening or sending traffic. Reject a remote private IP
+    # before any Compose command or request to the gateway.
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind((value, 0))
+    except OSError:
+        raise SystemExit("IPv4 tidak dapat di-bind pada mesin lab.") from None
+
+
+def owner(revision):
     env = Path(".env")
-    if env.is_symlink() or not env.is_file() or env.stat().st_mode & 0o077:
+    if (env.is_symlink() or not env.is_file() or env.stat().st_mode & 0o077
+            or env.stat().st_size > 4096):
         raise SystemExit("Gunakan .env lab privat yang dibuat oleh init.")
-    matches = [line.partition("=")[2] for line in env.read_text().splitlines()
-               if line.partition("=")[0] == "LAB_OWNER"]
-    if len(matches) != 1 or not re.fullmatch(r"[0-9a-f]{32}", matches[0]):
-        raise SystemExit("Identitas lab tidak valid; jangan adopsi volume lab lama.")
-    return matches[0]
+    patterns = {
+        "LAB_IP": r"[0-9.]{7,15}",
+        "LAB_REV": r"[0-9a-f]{12}",
+        "LAB_OWNER": r"[0-9a-f]{32}",
+        "ADMIN_TOKEN": r"[0-9a-f]{64}",
+        "AGENT_TOKEN": r"[0-9a-f]{64}",
+        "DB_PASSWORD": r"[0-9a-f]{64}",
+        "TOTP_STORAGE_KEY": r"[A-Za-z0-9_-]{43}",
+    }
+    values = {}
+    for line in env.read_text().splitlines():
+        key, sep, value = line.partition("=")
+        if (not sep or key not in patterns or key in values
+                or not re.fullmatch(patterns[key], value)):
+            raise SystemExit("Format .env lab tidak valid; operasi dibatalkan.")
+        values[key] = value
+    if (values.keys() != patterns.keys() or values["LAB_REV"] != revision
+            or len({values[key] for key in ("ADMIN_TOKEN", "AGENT_TOKEN", "DB_PASSWORD")}) != 3):
+        raise SystemExit("Identitas, revisi, atau konfigurasi lab tidak valid.")
+    local_ip(values["LAB_IP"])
+    return values["LAB_OWNER"]
 
 
 def guard(identity):
@@ -68,6 +104,10 @@ def guard(identity):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or sys.argv[1] not in ("new", "existing"):
-        raise SystemExit("usage: omv-lab-owner.py new|existing")
-    guard(None if sys.argv[1] == "new" else owner())
+    if len(sys.argv) != 3 or sys.argv[1] not in ("new", "existing"):
+        raise SystemExit("usage: omv-lab-owner.py new IP|existing REV")
+    if sys.argv[1] == "new":
+        local_ip(sys.argv[2])
+        guard(None)
+    else:
+        guard(owner(sys.argv[2]))

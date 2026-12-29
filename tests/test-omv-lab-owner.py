@@ -76,25 +76,54 @@ class Ownership(unittest.TestCase):
             guard.guard(None)
         call.assert_not_called()
 
-    def test_owner_file_rejects_legacy_duplicate_and_public(self):
+    def test_owner_file_rejects_conflicts_and_unpinned_config(self):
         original = Path.cwd()
         with tempfile.TemporaryDirectory() as folder:
             try:
                 os.chdir(folder)
                 env = Path(".env")
-                marker = "a" * 32
-                for content, mode in (("LAB_REV=abc\n", 0o600),
-                        ("LAB_OWNER=" + marker + "\n", 0o644),
-                        (("LAB_OWNER=" + marker + "\n") * 2, 0o600)):
+                marker, rev = "a" * 32, "b" * 12
+                fixture = {
+                    "LAB_IP": "127.0.0.1", "LAB_REV": rev, "LAB_OWNER": marker,
+                    "ADMIN_TOKEN": "c" * 64, "AGENT_TOKEN": "d" * 64,
+                    "DB_PASSWORD": "e" * 64, "TOTP_STORAGE_KEY": "z" * 43,
+                }
+                valid = "".join(f"{key}={value}\n" for key, value in fixture.items())
+                invalid = [
+                    ("LAB_REV=" + rev + "\n", 0o600),
+                    (valid, 0o644),
+                    (valid + "LAB_OWNER=" + marker + "\n", 0o600),
+                    (valid + "LAB_IP=127.0.0.2\n", 0o600),
+                    (valid + "COMPOSE_FILE=other.yaml\n", 0o600),
+                    (valid.replace("LAB_REV=" + rev, "LAB_REV=" + "f" * 12), 0o600),
+                    (valid.replace("AGENT_TOKEN=" + "d" * 64, "AGENT_TOKEN=" + "c" * 64), 0o600),
+                    (valid.replace("LAB_IP=127.0.0.1", "LAB_IP=8.8.8.8"), 0o600),
+                ]
+                for content, mode in invalid:
                     env.write_text(content)
                     env.chmod(mode)
                     with self.assertRaises(SystemExit):
-                        guard.owner()
-                env.write_text("LAB_OWNER=" + marker + "\n")
+                        guard.owner(rev)
+                env.write_text(valid)
                 env.chmod(0o600)
-                self.assertEqual(guard.owner(), marker)
+                self.assertEqual(guard.owner(rev), marker)
             finally:
                 os.chdir(original)
+
+    def test_nonlocal_bind_rejected(self):
+        with patch.object(guard.socket, "socket") as socket:
+            probe = socket.return_value.__enter__.return_value
+            probe.bind.side_effect = OSError("address unavailable")
+            with self.assertRaises(SystemExit):
+                guard.local_ip("192.168.222.111")
+            probe.bind.assert_called_once_with(("192.168.222.111", 0))
+
+    def test_public_and_wildcard_rejected_before_socket(self):
+        with patch.object(guard.socket, "socket") as socket:
+            for ip in ("0.0.0.0", "8.8.8.8", "127.0.0.01", "::1"):
+                with self.assertRaises(SystemExit):
+                    guard.local_ip(ip)
+            socket.assert_not_called()
 
     def test_remote_daemon(self):
         with self.assertRaises(SystemExit):

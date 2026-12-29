@@ -8,13 +8,12 @@ compose() {
 }
 unset LAB_IP LAB_REV LAB_OWNER ADMIN_TOKEN AGENT_TOKEN DB_PASSWORD TOTP_STORAGE_KEY COMPOSE_COMPATIBILITY
 if [ "${1:-}" != init ]; then
-    grep -qx "LAB_REV=$(git rev-parse --short=12 HEAD)" .env || exit 1
-    python3 scripts/omv-lab-owner.py existing
+    python3 scripts/omv-lab-owner.py existing "$(git rev-parse --short=12 HEAD)"
 fi
 case "${1:-}" in
     init)
         test ! -e .env || { echo "Gunakan checkout baru tanpa .env"; exit 1; }
-        python3 scripts/omv-lab-owner.py new
+        python3 scripts/omv-lab-owner.py new "${2:?IP lab diperlukan}"
         python3 - "${2:?IP lab diperlukan}" <<'PY'
 import ipaddress, secrets, subprocess, sys
 ip = ipaddress.IPv4Address(sys.argv[1])
@@ -32,9 +31,9 @@ PY
         ;;
     start)
         compose build server
-        python3 scripts/omv-lab-owner.py existing
+        python3 scripts/omv-lab-owner.py existing "$(git rev-parse --short=12 HEAD)"
         compose up -d --no-build --wait --wait-timeout 180
-        python3 scripts/omv-lab-owner.py existing
+        python3 scripts/omv-lab-owner.py existing "$(git rev-parse --short=12 HEAD)"
         ;;
     check)
         ip=$(sed -n 's/^LAB_IP=//p' .env)
