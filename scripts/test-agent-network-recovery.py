@@ -127,6 +127,8 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
     offline_wave_seconds = []
     retry_wave_seconds = None
     replay_receipts = []
+    second_wave_receipts = []
+    mixed_read_metrics = None
 
     def send(path, body, stamp):
         nonlocal upstream_active, peak_upstream
@@ -152,6 +154,79 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
         assert samples
         return round(sorted(samples)[math.ceil(fraction * len(samples)) - 1], 3)
 
+    def concurrent_native_reads(done):
+        """Probe real 204 receipts during the second native wave."""
+        from benchmark_workbook import audit_workbook
+
+        groups = []
+        all_timings = {label: [] for label in ("dashboard", "host_list", "host_filter",
+                                               "exact_search", "visible", "xlsx")}
+        windows = {label: [] for label in ("dashboard", "host_list", "host_filter", "exact_search", "xlsx")}
+        rows_verified = 0
+        workbook_hosts = set()
+
+        def get(path, label):
+            started = time.perf_counter()
+            with closing(HTTPConnection(LOCAL, port, timeout=30)) as conn:
+                conn.request("GET", "/api/" + path,
+                             headers={"Authorization": "Bearer " + _admin})
+                response = conn.getresponse()
+                assert response.status == 200, (label, response.status)
+                payload = response.read()
+            ended = time.perf_counter()
+            all_timings[label].append((ended-started)*1000)
+            windows[label].append((started, ended))
+            return payload, ended
+
+        # The first wave already created all hosts. Probe once per roughly
+        # 500 actual receipts in wave two; select only hosts whose new
+        # reports have committed, so the expected usage values are exact.
+        for threshold in range(250, 9750, 475):
+            deadline = time.monotonic() + 150
+            while True:
+                with lock:
+                    if len(second_wave_receipts) >= threshold:
+                        selected = list(second_wave_receipts[threshold-20:threshold])
+                        break
+                assert not done.is_set() and time.monotonic() < deadline, ("probe threshold", threshold)
+                time.sleep(.025)
+            assert len(selected) == 20
+            host, _stamp, body, relay_started, _received = selected[-1]
+            group_started = time.perf_counter()
+            data = json.loads(body)
+            result, visible_at = get("dashboard?site=spoollab&q=" + host + "%20CPU", "exact_search")
+            result = json.loads(result)
+            row, = result["rows"]
+            assert result["matches"] == 1 and row["host"] == host and row["site"] == site
+            assert row["service"] == "CPU" and row["value"] == data["cpu"]
+            all_timings["visible"].append((visible_at-relay_started)*1000)
+
+            result = json.loads(get("dashboard?site=spoollab", "dashboard")[0])
+            assert (result["hosts"], result["matches"], len(result["rows"])) == (host_count, host_count*3, 50)
+            page = int(host.rsplit("-",1)[1]) // 50
+            result = json.loads(get(f"hosts?site=spoollab&status=enabled&page={page}", "host_list")[0])
+            assert [r["host"] for r in result] == hosts[page*50:page*50+51]
+            assert all(r["site"] == site for r in result)
+            result = json.loads(get("hosts?site=spoollab&q=" + host, "host_filter")[0])
+            assert len(result) == 1 and result[0]["host"] == host and result[0]["site"] == site
+
+            expected = {}
+            for selected_host, _, selected_body, _, _ in selected:
+                payload = json.loads(selected_body)
+                assert payload["host"] == selected_host and payload["site"] == site
+                for service, field in (("CPU", "cpu"), ("Memory", "memory"), ("Filesystem /", "disk")):
+                    expected[(site, selected_host, service)] = {float(payload[field])}
+            assert len(expected) == 60
+            chosen = {r[0] for r in selected}
+            assert len(chosen) == 20 and workbook_hosts.isdisjoint(chosen)
+            workbook_hosts.update(chosen)
+            names = ",".join(r[0] for r in selected)
+            workbook, group_ended = get("reports/xlsx?scope=full&site=spoollab&hosts=" + names, "xlsx")
+            rows_verified += audit_workbook(workbook, expected, site=site, native_float=True)
+            groups.append((group_started, group_ended))
+        assert len(groups) == 20 and rows_verified == 1200 and len(workbook_hosts) == 400
+        return groups, all_timings, windows, rows_verified
+
     class Relay(BaseHTTPRequestHandler):
         def log_message(self, *_args):
             pass
@@ -173,6 +248,9 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
                 forwarded[host].append((self.path, stamp, body, status))
                 if self.path == "/api/ingest":
                     receipts[host].append(elapsed_ms)
+                    if cadence and len(receipts[host]) == 2:
+                        assert status == 204
+                        second_wave_receipts.append((host, stamp, body, started, time.perf_counter()))
                 else:
                     replay_receipts.append(elapsed_ms)
                 if self.path == "/api/replay" and status == 204 and host in lost_hosts and host not in lost:
@@ -256,8 +334,43 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
                     if delay > 0:
                         time.sleep(delay)
                 wave_starts.append(time.monotonic())
-                list(pool.map(lambda h: launch(h, h not in lost_hosts), hosts))
-                wave_duration = time.monotonic() - wave_starts[-1]
+                if cadence and ordinal == 1:
+                    # Separate probe worker, not a slot from the agent pool.
+                    done = threading.Event()
+                    with ThreadPoolExecutor(max_workers=1) as reader:
+                        probe = reader.submit(concurrent_native_reads, done)
+                        try:
+                            list(pool.map(lambda h: launch(h, h not in lost_hosts), hosts))
+                            wave_duration = time.monotonic() - wave_starts[-1]
+                        finally:
+                            done.set()
+                        groups, timings, windows, verified_rows = probe.result()
+                    assert len(second_wave_receipts) == host_count
+                    # A read group must overlap actual successful ingest; also
+                    # report how many individual API requests have that overlap.
+                    completed = [r[4] for r in second_wave_receipts]
+
+                    def overlap(interval):
+                        return any(interval[0] <= t <= interval[1] for t in completed)
+
+                    overlapping_groups = sum(map(overlap, groups))
+                    assert overlapping_groups == len(groups)
+                    endpoints = {label: sum(map(overlap, intervals)) for label, intervals in windows.items()}
+                    # Report endpoint-specific overlap without requiring that
+                    # millisecond reads contain a new 204 acknowledgement.
+                    metrics = {label: dict(n=len(values), p95_ms=percentile(values,.95),
+                                           p99_ms=percentile(values,.99), max_ms=round(max(values),3))
+                               for label, values in timings.items()}
+                    limits = {"dashboard":1500, "host_list":1500, "host_filter":1000,
+                              "exact_search":1000, "visible":30000}
+                    assert all(metrics[label]["p95_ms"] <= limit for label,limit in limits.items()), metrics
+                    mixed_read_metrics = dict(metrics=metrics, limits_ms=limits,
+                        groups=len(groups), overlapping_groups=overlapping_groups,
+                        endpoint_overlapping_reads=endpoints, verified_workbook_service_rows=verified_rows,
+                        exact_post_ack_native_value=True, visible_from_relay_start=True)
+                else:
+                    list(pool.map(lambda h: launch(h, h not in lost_hosts), hosts))
+                    wave_duration = time.monotonic() - wave_starts[-1]
                 if not fault:
                     assert all(len(receipts[h]) == ordinal + 1 for h in hosts)
                     assert sql("SELECT count(*),count(DISTINCT (check_id,sample_ms)) FROM samples") == (
@@ -467,6 +580,7 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
             hosts=len(hosts), agent_processes=launched, max_parallel_launches=clients,
             upstream_limit=upstream_limit, peak_upstream_requests=peak_upstream,
             rounds=rounds, waves=wave_metrics, wave_start_gaps_seconds=wave_gaps,
+            concurrent_native_reads=mixed_read_metrics,
             offline_wave_seconds=offline_wave_seconds,
             recovery_first_wave_seconds=round(wave_duration,3) if fault else None,
             retry_wave_seconds=retry_wave_seconds,

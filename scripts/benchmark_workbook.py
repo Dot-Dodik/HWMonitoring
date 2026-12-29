@@ -59,7 +59,7 @@ def unique(rows_, columns, expected):
     assert len(actual) == len(expected) and set(actual) == expected, "workbook scope or duplicate identity"
 
 
-def audit_workbook(data, allowed_values):
+def audit_workbook(data, allowed_values, *, site="load", native_float=False):
     """allowed_values maps (site, host, service) to allowed numeric values.
 
     Before/current values reflect the actual concurrent wave window, not an
@@ -74,9 +74,9 @@ def audit_workbook(data, allowed_values):
         meta_rows = rows(book, 1)
         meta = {r["A"]: r.get("B") for r in meta_rows}
         assert len(meta) == len(meta_rows)
-        assert meta["Site"] == "load"
+        assert meta["Site"] == site
         listed = meta["Host"].split(",")
-        assert len(listed) == len(hosts) and {("load", h) for h in listed} == hosts
+        assert len(listed) == len(hosts) and {(site, h) for h in listed} == hosts
         assert meta["Jumlah host"] == len(hosts)
         assert meta["Layanan aktif"] == len(services) and meta["Jendela (jam)"] == 24
         assert meta["Seri grafik"] == 0
@@ -88,9 +88,14 @@ def audit_workbook(data, allowed_values):
         for row in live[1:]:
             key = tuple(row[c] for c in "ABC")
             value = row["F"]
-            assert value in allowed_values[key], "wrong concurrent workbook value"
-            state = "CRIT" if value >= 95 else "WARN" if value >= 80 else "OK"
-            assert row["D"] == state and row["G"] == "%", "wrong workbook status or unit"
+            # Native usage values can have more digits than an XLSX numeric
+            # cell preserves; compare narrowly, and derive state from the
+            # unrounded native report. Integer synthetic fixtures stay exact.
+            matches = [v for v in allowed_values[key]
+                       if value == v or (native_float and isclose(value, v, rel_tol=1e-10, abs_tol=1e-10))]
+            assert matches, "wrong concurrent workbook value"
+            states = {"CRIT" if v >= 95 else "WARN" if v >= 80 else "OK" for v in matches}
+            assert row["D"] in states and row["G"] == "%", "wrong workbook status or unit"
             assert row["H"] in ("CURRENT", "STALE"), "unexpected missing service"
 
         host_sla, service_sla = rows(book, 3)[1:], rows(book, 4)[1:]

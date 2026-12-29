@@ -60,6 +60,29 @@ class WorkbookAudit(unittest.TestCase):
         sheets[1][1][5] = 20
         self.assertEqual(audit_workbook(pack(sheets), ALLOWED), 2)
 
+    def test_native_float_and_site(self):
+        sheets = fixture()
+        for sheet in sheets:
+            for row in sheet:
+                for i, value in enumerate(row):
+                    if value == "load":
+                        row[i] = "spoollab"
+        # Rounded numeric cell can land exactly on the WARN boundary while
+        # the original native sample was slightly below it.
+        sheets[1][1][5] = 80
+        allowed = {("spoollab", "a", "CPU"): {79.99999999999},
+                   ("spoollab", "b", "CPU"): {95}}
+        self.assertEqual(audit_workbook(pack(sheets), allowed, site="spoollab", native_float=True), 2)
+        with self.assertRaises(AssertionError):
+            audit_workbook(pack(sheets), allowed, site="spoollab")
+        sheets[1][1][3] = "WARN"
+        with self.assertRaises(AssertionError):
+            audit_workbook(pack(sheets), allowed, site="spoollab", native_float=True)
+        sheets[1][1][3] = "OK"
+        sheets[1][1][5] = 80.01
+        with self.assertRaises(AssertionError):
+            audit_workbook(pack(sheets), allowed, site="spoollab", native_float=True)
+
     def test_same_count_corruption(self):
         for sheet, row, col, value in [
             (1, 2, 1, "a"), (1, 1, 5, 31), (1, 2, 3, "OK"),
