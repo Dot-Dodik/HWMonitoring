@@ -464,7 +464,7 @@ source_lab down
 restore_started=$(monotonic_ns)
 (cd "$tmp" && sha256sum -c checksum)
 # Only the archived configuration supplies Compose interpolation for the copy.
-unset LAB_IP LAB_REV DB_PASSWORD ADMIN_TOKEN AGENT_TOKEN TOTP_STORAGE_KEY
+unset LAB_IP LAB_REV LAB_OWNER DB_PASSWORD ADMIN_TOKEN AGENT_TOKEN TOTP_STORAGE_KEY
 recovered config --quiet
 recovered up -d --wait --wait-timeout 180 db
 restore_abort_start=$(monotonic_ns)

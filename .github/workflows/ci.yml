@@ -33,13 +33,14 @@ jobs:
           cargo +1.88.0 clippy --locked --all-targets -- -D warnings
           cargo +1.88.0 test --locked
           python3 tests/test-cmkagent-wire.py
+          python3 tests/test-omv-lab-owner.py
           python3 tests/test-cmkagent-binary.py --self-test
           python3 scripts/release-check.py 0.3.0
 
       - name: Exercise OMV lab profile with the CI build
         if: github.event_name == 'pull_request'
         run: |
-          sh scripts/omv-lab.sh init 127.0.0.1
+          sh tests/omv-lab-owner.sh
           sh scripts/omv-lab.sh start
           sh scripts/omv-lab.sh check
           sh tests/omv-recovery.sh

@@ -4,15 +4,17 @@ cd "$(dirname "$0")/.."
 umask 077
 project=hwmon-v20-lab
 compose() {
-    docker compose -p "$project" -f compose.omv-lab.yaml "$@"
+    docker compose --env-file .env -p "$project" -f compose.omv-lab.yaml "$@"
 }
-unset LAB_IP LAB_REV ADMIN_TOKEN AGENT_TOKEN DB_PASSWORD TOTP_STORAGE_KEY
+unset LAB_IP LAB_REV LAB_OWNER ADMIN_TOKEN AGENT_TOKEN DB_PASSWORD TOTP_STORAGE_KEY COMPOSE_COMPATIBILITY
 if [ "${1:-}" != init ]; then
     grep -qx "LAB_REV=$(git rev-parse --short=12 HEAD)" .env || exit 1
+    python3 scripts/omv-lab-owner.py existing
 fi
 case "${1:-}" in
     init)
         test ! -e .env || { echo "Gunakan checkout baru tanpa .env"; exit 1; }
+        python3 scripts/omv-lab-owner.py new
         python3 - "${2:?IP lab diperlukan}" <<'PY'
 import ipaddress, secrets, subprocess, sys
 ip = ipaddress.IPv4Address(sys.argv[1])
@@ -21,7 +23,7 @@ if not any(ip in ipaddress.ip_network(net) for net in
     sys.exit("Gunakan IPv4 privat atau loopback")
 rev = subprocess.check_output(["git", "rev-parse", "--short=12", "HEAD"], text=True).strip()
 with open(".env", "x") as env:
-    print(f"LAB_IP={ip}\nLAB_REV={rev}", file=env)
+    print(f"LAB_IP={ip}\nLAB_REV={rev}\nLAB_OWNER={secrets.token_hex(16)}", file=env)
     for key in ("ADMIN_TOKEN", "AGENT_TOKEN", "DB_PASSWORD"):
         print(f"{key}={secrets.token_hex(32)}", file=env)
     print(f"TOTP_STORAGE_KEY={secrets.token_urlsafe(32)}", file=env)
@@ -30,7 +32,9 @@ PY
         ;;
     start)
         compose build server
+        python3 scripts/omv-lab-owner.py existing
         compose up -d --no-build --wait --wait-timeout 180
+        python3 scripts/omv-lab-owner.py existing
         ;;
     check)
         ip=$(sed -n 's/^LAB_IP=//p' .env)

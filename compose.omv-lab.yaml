@@ -1,6 +1,8 @@
 name: hwmon-v20-lab
 services:
   db:
+    labels:
+      org.hwmonitoring.lab.owner: ${LAB_OWNER:?}
     image: postgres:16-bookworm
     environment:
       POSTGRES_USER: rustmon
@@ -16,6 +18,8 @@ services:
     mem_limit: 512m
     cpus: 1
   server:
+    labels:
+      org.hwmonitoring.lab.owner: ${LAB_OWNER:?}
     image: hwmonitoring:omv-lab-${LAB_REV:?}
     build: .
     depends_on:
@@ -37,6 +41,8 @@ services:
     mem_limit: 384m
     cpus: 1
   gateway:
+    labels:
+      org.hwmonitoring.lab.owner: ${LAB_OWNER:?}
     image: caddy:2-alpine
     depends_on:
       server:
@@ -54,12 +60,22 @@ services:
     cpus: 0.5
 networks:
   backend:
+    labels:
+      org.hwmonitoring.lab.owner: ${LAB_OWNER:?}
     internal: true
-  frontend: {}
+  frontend:
+    labels:
+      org.hwmonitoring.lab.owner: ${LAB_OWNER:?}
 volumes:
-  pgdata: {}
-  tlsdata: {}
-  tlsconfig: {}
+  pgdata:
+    labels:
+      org.hwmonitoring.lab.owner: ${LAB_OWNER:?}
+  tlsdata:
+    labels:
+      org.hwmonitoring.lab.owner: ${LAB_OWNER:?}
+  tlsconfig:
+    labels:
+      org.hwmonitoring.lab.owner: ${LAB_OWNER:?}
 configs:
   lab_caddy:
     content: |
