@@ -6,12 +6,14 @@ cluster. The only scheduling fixture after startup defers *completed* hosts
 to avoid mixing the next regular cycle with the recovery of abandoned claims.
 """
 import asyncio
+from collections import Counter
 from concurrent.futures import Future
 from contextlib import ExitStack, closing, contextmanager
 from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import re
 import resource
 import secrets
 import subprocess as sp
@@ -364,6 +366,42 @@ def exercise(folder, env, port, _agent, admin, _sql, central, hosts):
         external_network=False, endurance_24h=False)), flush=True)
 
 
+def failure_diagnostics(folder, sql, agents, names, hosts, port, admin, storage):
+    """Report bounded, synthetic-only evidence; never dump raw worker logs or tokens."""
+    with agents.lock:
+        requests = list(agents.requests)
+        sent = list(agents.sent)
+        errors = Counter(agents.errors)
+    missing = sql(f"""SELECT host FROM monitored_hosts WHERE site='{SITE}'
+        AND host>='{hostname(CLAIMS)}' AND host<='{hostname(hosts-1)}' AND length(host)=9
+        AND last_seen IS NULL ORDER BY host LIMIT 16""").splitlines()
+    worker_errors = {}
+    for name in names:
+        with (folder / f"{name}.log").open("rb") as log:
+            end = log.seek(0, os.SEEK_END)
+            log.seek(max(0, end - 256 * 1024))
+            tail = log.read().decode("utf-8", errors="replace")
+        failures = re.findall(
+            rf"^pull {SITE}/(pull-\d{{4}}): (\d{{3}})\b", tail, re.MULTILINE)
+        worker_errors[name] = dict(
+            status_counts=Counter(status for _, status in failures),
+            sqlstate_counts=Counter(re.findall(r"^postgres: SQLSTATE ([A-Z0-9]{5}|unavailable)$",
+                                               tail, re.MULTILINE)),
+            unexpected_failed_hosts=[host for host, _ in failures
+                                     if int(host.split("-")[1]) >= CLAIMS][:16])
+    print(json.dumps(dict(profile="pull-fault-timeout-diagnostics",
+        storage=storage, expected_unaffected_samples=(hosts-CLAIMS)*3,
+        samples=int(sql("SELECT count(*) FROM samples")),
+        unaffected_without_last_seen=int(sql(f"""SELECT count(*) FROM monitored_hosts
+            WHERE site='{SITE}' AND host>='{hostname(CLAIMS)}' AND host<='{hostname(hosts-1)}' AND length(host)=9
+              AND last_seen IS NULL""")),
+        missing_host_examples=missing,
+        unaffected_request_histogram=Counter(requests[CLAIMS:hosts]),
+        unaffected_response_histogram=Counter(sent[CLAIMS:hosts]),
+        fixture_errors=errors, worker_counters=api_workers(port, admin),
+        worker_errors=worker_errors, external_network=False)), flush=True)
+
+
 def exercise_fault(folder, env, port, _agent, admin, _sql, central, *, storage=False):
     """Run independent 10k transport or simulated SQL storage-failure profiles."""
     hosts = 10000
@@ -414,8 +452,17 @@ def exercise_fault(folder, env, port, _agent, admin, _sql, central, *, storage=F
         expiry = min(deadlines.values())
         assert 45 < expiry-time.time() <= 60
         assert all(binary_digest(proc) == server_sha for proc in workers)
-        wait_until(lambda: sql("SELECT count(*) FROM samples") == str((hosts-CLAIMS)*3),
-                   35, "unaffected hosts incomplete", workers)
+        try:
+            wait_until(lambda: sql("SELECT count(*) FROM samples") == str((hosts-CLAIMS)*3),
+                       35, "unaffected hosts incomplete", workers)
+        except AssertionError:
+            try:
+                failure_diagnostics(folder, sql, agents, names, hosts, port, admin, storage)
+            except Exception as error:
+                # Diagnostic failure must not hide the original acceptance failure.
+                print(json.dumps(dict(profile="pull-fault-diagnostic-error",
+                                      error=type(error).__name__)), flush=True)
+            raise
         assert expiry-time.time() > 8
         assert sql(claim_sql) == claims
         assert agents.snapshot()[2][:CLAIMS] == [1]*CLAIMS
