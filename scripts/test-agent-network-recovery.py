@@ -499,6 +499,197 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
             synthetic_loopback=True, simultaneous_10000_agent_processes=False,
             physical_network_failure=False, endurance_24h=False)), flush=True)
 
+        if large_fault:
+            # Return only the audited snapshot metadata and an original
+            # native spool payload for the independent restore probe.
+            return dict(agent_sha=agent_sha, server_sha=server_sha,
+                        sample_hash=sample_hash, cutoff=max(latest.values()),
+                        host=hosts[0], backlog=backlog[hosts[0]],
+                        unique_samples=unique_samples)
+
+
+def restore_fleet_exercise(folder, env, port, agent, admin, sql, server):
+    """Cold logical restore of a native fleet, followed by real native writes."""
+    from benchmark import launch
+    from benchmark_storage import binary_digest
+    from backup_lab import manifest, query
+
+    assert env["PGHOST"] == LOCAL and env["PGDATABASE"] == "postgres"
+    proof = fleet_exercise(port, agent, admin, sql, server, host_count=10000)
+    assert proof["unique_samples"] == 105000 and len(proof["backlog"]) == 2
+    # Stop only the source server owned by benchmark.run. This fixes the
+    # cutoff without modifying timestamps or application data.
+    server.terminate()
+    server.wait(timeout=10)
+    assert server.poll() is not None
+    source = manifest(env)
+
+    def sequences(q):
+        return q("""SELECT sequencename,start_value,increment_by,min_value,max_value,
+                    cycle,cache_size,coalesce(last_value::text,'unused')
+                    FROM pg_sequences WHERE schemaname='public' ORDER BY sequencename""")
+
+    sequence_before = sequences(sql)
+    assert sequence_before
+    max_host = int(sql("SELECT max(id) FROM monitored_hosts"))
+    max_check = int(sql("SELECT max(id) FROM checks"))
+
+    def original_samples(q):
+        return q(f"""SELECT count(*),encode(sha256(convert_to(string_agg(to_jsonb(s)::text,
+                    chr(10) ORDER BY check_id,sample_ms),'UTF8')),'hex')
+                    FROM samples s WHERE sample_ms<={proof['cutoff']}""")
+
+    history = f"{proof['unique_samples']}|{proof['sample_hash']}"
+    assert original_samples(sql) == history
+    archive = folder / "native-fleet.dump"
+    started = time.monotonic()
+    subprocess.run(["pg_dump", "-Fc", "-f", archive], env=env, check=True, timeout=90)
+    with archive.open("rb") as stream:
+        archive_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+    assert archive.stat().st_size > 0
+    backup_seconds = time.monotonic() - started
+
+    restore_started = time.monotonic()
+    sql("CREATE DATABASE candidate_restore TEMPLATE template0")
+    restored_env = dict(env, PGDATABASE="candidate_restore")
+    subprocess.run(["pg_restore", "--single-transaction", "--exit-on-error",
+                    "-d", "candidate_restore", archive],
+                   env=restored_env, check=True, timeout=90)
+
+    def restored_sql(statement):
+        return query(restored_env, statement)
+
+    assert manifest(restored_env) == source
+    assert sequences(restored_sql) == sequence_before
+    assert original_samples(restored_sql) == history
+    restore_verified_seconds = time.monotonic() - restore_started
+
+    old_host, new_host = proof["host"], "restore-native-new"
+    assert restored_sql(f"SELECT count(*) FROM monitored_hosts WHERE host='{old_host}'") == "1"
+    assert restored_sql(f"SELECT count(*) FROM monitored_hosts WHERE host='{new_host}'") == "0"
+    executable = (Path("target") / "release" / "agent").resolve(strict=True)
+    with executable.open("rb") as agent_file, tempfile.TemporaryDirectory() as spool:
+        assert agent_file.read(4) == b"\x7fELF"
+        agent_file.seek(0)
+        assert hashlib.file_digest(agent_file, "sha256").hexdigest() == proof["agent_sha"]
+        agent_fd = agent_file.fileno()
+        old_dir = Path(spool) / "site-spoollab" / f"host-{old_host}"
+        old_dir.mkdir(parents=True)
+        # Re-present the two original, already committed reports without
+        # rewriting their timestamps or JSON. The native agent must drain them.
+        for stamp, body in proof["backlog"]:
+            assert stamp <= proof["cutoff"]
+            (old_dir / f"{stamp}.json").write_bytes(body)
+
+        def verify_write(copy_port, copy_agent, copy_admin, q, copy_server):
+            assert binary_digest(copy_server) == proof["server_sha"]
+            with closing(HTTPConnection(LOCAL, copy_port, timeout=30)) as conn:
+                conn.request("GET", "/api/dashboard?site=spoollab",
+                             headers={"Authorization": "Bearer " + copy_admin})
+                response = conn.getresponse()
+                assert response.status == 200
+                dashboard = json.load(response)
+                assert dashboard["hosts"] == 10000 and dashboard["matches"] == 30000
+            recorded = []
+
+            class RestoreRelay(BaseHTTPRequestHandler):
+                def log_message(self, *_args):
+                    pass
+
+                def do_POST(self):
+                    length = int(self.headers["Content-Length"])
+                    assert 0 < length <= 16384
+                    body = self.rfile.read(length)
+                    stamp = int(self.headers["X-HW-Sample-Ms"])
+                    assert self.path in ("/api/ingest", "/api/replay")
+                    assert self.headers["Authorization"] == "Bearer " + copy_agent
+                    with closing(HTTPConnection(LOCAL, copy_port, timeout=10)) as conn:
+                        conn.request("POST", self.path, body, {
+                            "Authorization": "Bearer " + copy_agent,
+                            "Content-Type": "application/json",
+                            "X-HW-Sample-Ms": str(stamp)})
+                        response = conn.getresponse()
+                        response.read()
+                        status = response.status
+                    recorded.append((self.path, stamp, body, status))
+                    self.send_response(status)
+                    self.end_headers()
+
+            with HTTPServer((LOCAL, 0), RestoreRelay) as relay:
+                worker = threading.Thread(target=relay.serve_forever)
+                worker.start()
+                try:
+                    for host in (old_host, new_host):
+                        child_env = dict(PATH=os.environ["PATH"], AGENT_PROTOCOL="1",
+                                         SITE="spoollab", MONITOR_HOST=host,
+                                         AGENT_TOKEN=copy_agent, BUFFER_DIR=spool,
+                                         SERVER_ADDR=f"{LOCAL}:{relay.server_port}")
+                        subprocess.run([executable, "--once"], executable=f"/proc/self/fd/{agent_fd}",
+                                       pass_fds=(agent_fd,), env=child_env, check=True, timeout=30,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                finally:
+                    relay.shutdown()
+                    worker.join()
+            assert [r[0] for r in recorded] == ["/api/ingest", "/api/replay", "/api/replay", "/api/ingest"]
+            assert all(r[3] == 204 for r in recorded)
+            assert [(r[1], r[2]) for r in recorded if r[0] == "/api/replay"] == proof["backlog"]
+            fresh = [r for r in recorded if r[0] == "/api/ingest"]
+            for host, (_, stamp, body, _) in zip((old_host, new_host), fresh):
+                data = json.loads(body)
+                assert data["host"] == host and data["site"] == "spoollab"
+                assert stamp > proof["cutoff"]
+                for service, field in (("CPU", "cpu"), ("Memory", "memory"), ("Filesystem /", "disk")):
+                    value = float(data[field])
+                    assert math.isfinite(value) and 0 <= value <= 100
+                    assert q(f"""SELECT count(*) FROM samples s JOIN checks c ON c.id=s.check_id
+                            WHERE c.site='spoollab' AND c.host='{host}' AND c.service='{service}'
+                            AND s.sample_ms={stamp} AND s.value={value!r}::float8""") == "1"
+            assert not list(Path(spool).rglob("*.json"))
+            assert not list(Path(spool).rglob("*.tmp"))
+            assert original_samples(q) == history
+            assert q("SELECT count(*),count(DISTINCT (check_id,sample_ms)) FROM samples") == "105006|105006"
+            assert q("SELECT count(*) FROM monitored_hosts") == "10001"
+            assert q("SELECT count(*) FROM checks WHERE decision='active'") == "30003"
+            assert int(q(f"SELECT min(id) FROM monitored_hosts WHERE host='{new_host}'")) > max_host
+            assert int(q(f"SELECT min(id) FROM checks WHERE host='{new_host}'")) > max_check
+            # The fresh reports must be genuine new samples for precisely the
+            # two test hosts, with the native core metrics and matching state.
+            assert q(f"""SELECT count(*),count(DISTINCT c.host),count(DISTINCT (c.host,c.service))
+                    FROM samples s JOIN checks c ON c.id=s.check_id
+                    WHERE s.sample_ms>{proof['cutoff']} AND c.site='spoollab'
+                    AND c.host IN ('{old_host}','{new_host}')
+                    AND c.service IN ('CPU','Memory','Filesystem /')
+                    AND c.decision='active' AND s.unit='%' AND s.value BETWEEN 0 AND 100
+                    AND s.ts=to_timestamp(s.sample_ms/1000.0)
+                    AND s.state=CASE WHEN s.value>=95 THEN 'CRIT' WHEN s.value>=80 THEN 'WARN' ELSE 'OK' END
+                    AND c.value IS NOT DISTINCT FROM s.value AND c.state=s.state""") == "6|2|6"
+            assert q("""SELECT count(*) FROM samples s JOIN checks c ON c.id=s.check_id
+                    WHERE c.decision<>'active'""") == "0"
+            assert binary_digest(copy_server) == proof["server_sha"]
+
+        launch(restored_env, restored_sql, verify_write)
+        agent_file.seek(0)
+        assert hashlib.file_digest(agent_file, "sha256").hexdigest() == proof["agent_sha"]
+
+    assert manifest(env) == source
+    assert sequences(sql) == sequence_before
+    assert original_samples(sql) == history
+    with archive.open("rb") as stream:
+        assert hashlib.file_digest(stream, "sha256").hexdigest() == archive_sha
+    print(json.dumps(dict(profile="native-spool-10k-cold-restore", source_hosts=10000,
+        source_samples=105000, restored_hosts=10000, restored_samples=105000,
+        restored_all_public_tables=True, restored_sequences=True,
+        native_agent_duplicate_spool_reports=2, native_agent_fresh_reports=2,
+        exact_replay_payloads_acknowledged=True, exact_fresh_sample_oracle=True,
+        copied_samples_after_replay=105006, copied_hosts_after_replay=10001,
+        original_samples_exact=True, source_unchanged=True, new_ids_safe=True,
+        archive_sha256=archive_sha, archive_bytes=archive.stat().st_size,
+        backup_seconds=round(backup_seconds,3),
+        restore_to_verified_snapshot_seconds=round(restore_verified_seconds,3),
+        restore_to_verified_write_seconds=round(time.monotonic()-restore_started,3),
+        agent_executable_sha256=proof["agent_sha"], server_binary_sha256=proof["server_sha"],
+        full_vm_restore=False, physical_network_failure=False, endurance_24h=False)), flush=True)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -507,7 +698,11 @@ if __name__ == "__main__":
                         help="two native 10000-host waves at the real 120-second target")
     parser.add_argument("--spool", action="store_true",
                         help="10,000 native hosts, two refused reports and recovery with lost replay ACK")
+    parser.add_argument("--restore", action="store_true",
+                        help="cold restore the 10,000-host spool snapshot and verify native replay")
     args = parser.parse_args()
+    if args.restore and not (args.scale == 10000 and args.spool and not args.cadence):
+        parser.error("--restore requires --scale 10000 --spool")
     if (args.cadence or args.spool) and args.scale != 10000:
         parser.error("--cadence and --spool require --scale 10000")
     if args.cadence and args.spool:
@@ -519,4 +714,7 @@ if __name__ == "__main__":
     else:
         selected = partial(fleet_exercise, host_count=args.scale, fault=args.scale == 1000 or args.spool, cadence=args.cadence)
     with tempfile.TemporaryDirectory() as directory:
-        run(Path(directory), selected)
+        if args.restore:
+            run(Path(directory), exercise_with_env=restore_fleet_exercise)
+        else:
+            run(Path(directory), selected)
