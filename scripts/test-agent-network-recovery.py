@@ -1,8 +1,10 @@
 """Exercise the native agent backlog across a refused loopback connection."""
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from functools import partial
 import hashlib
 import json
 import math
@@ -96,14 +98,19 @@ def exercise(port, agent, _admin, sql, _server):
     print("PASS connection refused, two buffered agent reports, recovery and replay deduplication")
 
 
-def fleet_exercise(port, agent, _admin, sql, server):
-    """100 actual native agent identities; block transport, then lose half the first replay ACKs."""
+def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=True):
+    """Run pinned native agents in bounded waves; fault mode also exercises the real spool."""
+    assert (host_count, fault) in ((100, True), (1000, True), (10000, False))
     from benchmark_storage import binary_digest, state_digest
 
-    hosts = [f"spool-{i:03d}" for i in range(100)]
-    lost_hosts = set(hosts[::2])
+    hosts = [f"spool-{i:04d}" for i in range(host_count)]
+    lost_hosts = set(hosts[::2]) if fault else set()
+    clients = 10 if host_count == 100 else 20
+    launched = inflight = peak_inflight = 0
     site = "spoollab"
-    executable = Path("target/debug/agent").resolve(strict=True)
+    build_profile = "debug" if host_count == 100 else "release"
+    executable = Path("target") / build_profile / "agent"
+    executable = executable.resolve(strict=True)
     server_sha = binary_digest(server)
     forwarded = {host: [] for host in hosts}
     lost = set()
@@ -143,11 +150,11 @@ def fleet_exercise(port, agent, _admin, sql, server):
             self.end_headers()
 
     class FleetRelay(ThreadingHTTPServer):
-        request_queue_size = 32
+        request_queue_size = 64
 
     with executable.open("rb") as agent_file, tempfile.TemporaryDirectory() as folder, FleetRelay(
         (LOCAL, 0), Relay, bind_and_activate=False
-    ) as relay, ThreadPoolExecutor(max_workers=10) as pool:
+    ) as relay, ThreadPoolExecutor(max_workers=clients) as pool:
         relay.server_bind()
         # A short-lived process can exit (or be observed while exec is still
         # completing) before a parent-side /proc/<pid>/exe lookup. Instead
@@ -168,25 +175,36 @@ def fleet_exercise(port, agent, _admin, sql, server):
             return [(int(f.stem), f.read_bytes()) for f in files]
 
         def launch(host, expected_success):
+            nonlocal launched, inflight, peak_inflight
             env = dict(PATH=os.environ["PATH"], AGENT_PROTOCOL="1", SITE=site,
                        MONITOR_HOST=host, AGENT_TOKEN=agent, BUFFER_DIR=folder,
                        SERVER_ADDR=f"{LOCAL}:{relay.server_port}")
             with subprocess.Popen([executable, "--once"], executable=pinned_executable,
                                   pass_fds=(agent_fd,), env=env,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+                with lock:
+                    launched += 1
+                    inflight += 1
+                    peak_inflight = max(peak_inflight, inflight)
                 try:
                     result = proc.wait(timeout=30)
                     assert (result == 0) == expected_success, (host, result)
                 finally:
                     if proc.poll() is None:
                         proc.kill()
+                    with lock:
+                        inflight -= 1
 
         start = time.monotonic()
-        for count in (1, 2):
-            list(pool.map(lambda h: launch(h, False), hosts))
-            assert all(len(queued(h)) == count for h in hosts)
+        if fault:
+            for count in (1, 2):
+                list(pool.map(lambda h: launch(h, False), hosts))
+                assert all(len(queued(h)) == count for h in hosts)
         backlog = {host: queued(host) for host in hosts}
-        assert all(items[0][0] < items[1][0] for items in backlog.values())
+        if fault:
+            assert all(items[0][0] < items[1][0] for items in backlog.values())
+        else:
+            assert all(not items for items in backlog.values())
         assert sql("SELECT count(*) FROM samples") == "0"
         assert sql("SELECT count(*) FROM monitored_hosts") == "0"
         refused_seconds = time.monotonic() - start
@@ -198,11 +216,12 @@ def fleet_exercise(port, agent, _admin, sql, server):
             list(pool.map(lambda h: launch(h, h not in lost_hosts), hosts))
             assert lost == lost_hosts
             assert all(queued(h) == (backlog[h] if h in lost_hosts else []) for h in hosts)
-            assert sql("SELECT count(*) FROM samples") == "750"
-            # Exactly one committed replay has lost its ACK for each affected host.
-            # The real agent keeps that file and the remaining file for the next process.
-            list(pool.map(lambda h: launch(h, True), sorted(lost_hosts)))
+            if fault:
+                assert sql("SELECT count(*) FROM samples") == str((3 * host_count - len(lost_hosts)) * 3)
+                # Exactly one committed replay has lost its ACK for each affected host.
+                list(pool.map(lambda h: launch(h, True), sorted(lost_hosts)))
             assert all(not queued(h) for h in hosts)
+            report_wave_seconds = time.monotonic() - recovered
         finally:
             relay.shutdown()
             worker.join()
@@ -212,12 +231,15 @@ def fleet_exercise(port, agent, _admin, sql, server):
         pending = set()
         for host, records in forwarded.items():
             paths = [r[0] for r in records]
-            expected_paths = ["/api/ingest", "/api/replay", "/api/ingest", "/api/replay", "/api/replay"] if host in lost_hosts else ["/api/ingest", "/api/replay", "/api/replay"]
+            expected_paths = (["/api/ingest", "/api/replay", "/api/ingest", "/api/replay", "/api/replay"]
+                              if host in lost_hosts else
+                              ["/api/ingest", "/api/replay", "/api/replay"] if fault else ["/api/ingest"])
             assert paths == expected_paths and all(r[3] == 204 for r in records)
             historical = [(r[1], r[2]) for r in records if r[0] == "/api/replay"]
             assert historical == ([backlog[host][0]] + backlog[host] if host in lost_hosts else backlog[host])
             fresh = [r for r in records if r[0] == "/api/ingest"]
-            assert backlog[host][-1][0] < fresh[0][1]
+            if fault:
+                assert backlog[host][-1][0] < fresh[0][1]
             if host in lost_hosts:
                 assert fresh[0][1] < fresh[1][1]
             latest[host] = fresh[-1][1]
@@ -237,58 +259,82 @@ def fleet_exercise(port, agent, _admin, sql, server):
                     row = (value, path == "/api/ingest")
                     assert key not in expected or expected[key] == row
                     expected[key] = row
-        assert len(expected) == 1050
+        fresh_reports = host_count + len(lost_hosts)
+        historical_reports = host_count * 2 if fault else 0
+        unique_samples = (fresh_reports + historical_reports) * 3
+        assert len(expected) == unique_samples
+        assert launched == host_count + historical_reports + len(lost_hosts)
+        assert inflight == 0 and 1 < peak_inflight <= clients
 
         def audit():
-            # Only fixture-defined host/service literals and validated numeric samples enter SQL.
-            values = ",".join(f"('{h}','{svc}',{ts},'{value!r}'::float8,{str(active).lower()})"
-                              for (h, svc, ts), (value, active) in sorted(expected.items()))
-            mismatches = sql(f"""WITH expected(host,service,stamp,value,active) AS (VALUES {values}),
-                actual AS (SELECT c.host,c.service,s.sample_ms,s.value,s.state,s.ts
-                 FROM samples s JOIN checks c ON c.id=s.check_id WHERE c.site='spoollab')
-                SELECT count(*) FILTER (WHERE a.host IS NULL),
-                 count(*) FILTER (WHERE e.host IS NULL),
-                 count(*) FILTER (WHERE a.host IS NOT NULL AND e.host IS NOT NULL
-                     AND a.value IS DISTINCT FROM e.value),
-                 count(*) FILTER (WHERE a.host IS NOT NULL AND e.host IS NOT NULL
-                     AND a.ts IS DISTINCT FROM to_timestamp(e.stamp::bigint/1000.0)),
-                 count(*) FILTER (WHERE a.host IS NOT NULL AND e.host IS NOT NULL
-                     AND (a.state IS NOT NULL) IS DISTINCT FROM e.active),
-                 coalesce(max(abs(a.value-e.value)),0)
-                FROM expected e FULL JOIN actual a
-                 ON a.host=e.host AND a.service=e.service AND a.sample_ms=e.stamp""")
-            fields = mismatches.split("|")
-            assert len(fields) == 6 and fields[:5] == ["0"] * 5, (
-                "sample audit missing|unexpected|value|timestamp|state|max_abs_value_delta", mismatches)
-            assert sql("SELECT count(*),count(DISTINCT (check_id,sample_ms)),count(state) FROM samples") == "1050|1050|450"
-            stamps = ",".join(f"('{h}',{ts})" for h, ts in sorted(latest.items()))
-            assert sql(f"""WITH expected(host,stamp) AS (VALUES {stamps})
-                SELECT count(*) FROM checks c JOIN expected e ON e.host=c.host
-                JOIN samples s ON s.check_id=c.id AND s.sample_ms=e.stamp
-                WHERE c.site='spoollab' AND c.value IS NOT DISTINCT FROM s.value
-                 AND c.state=s.state AND c.decision='active'""") == "300"
+            # Bound each SQL argument below Linux's per-argument size limit.
+            # A complete per-host oracle plus exact global counts also rejects
+            # an extra row outside any expected host set.
             inventory = {(h, svc, "active") for h in hosts
                          for svc in ("CPU", "Memory", "Filesystem /")}
             inventory.update((h, svc, "new") for h, svc in pending)
-            fixtures = ",".join(f"('{h}','{svc}','{decision}')"
-                               for h, svc, decision in sorted(inventory))
-            assert sql(f"""WITH expected(host,service,decision) AS (VALUES {fixtures}),
-                actual AS (SELECT host,service,decision FROM checks WHERE site='spoollab')
-                SELECT count(*) FROM expected e FULL JOIN actual a USING(host,service)
-                WHERE e.host IS NULL OR a.host IS NULL OR a.decision IS DISTINCT FROM e.decision""") == "0"
+            for offset in range(0, host_count, 100):
+                batch = set(hosts[offset:offset + 100])
+                host_literals = ",".join(f"'{h}'" for h in sorted(batch))
+                values = ",".join(f"('{h}','{svc}',{ts},'{value!r}'::float8,{str(active).lower()})"
+                                  for (h, svc, ts), (value, active) in sorted(expected.items())
+                                  if h in batch)
+                assert len(values.encode()) < 100000
+                mismatches = sql(f"""WITH expected(host,service,stamp,value,active) AS (VALUES {values}),
+                    actual AS (SELECT c.host,c.service,s.sample_ms,s.value,s.state,s.ts
+                     FROM samples s JOIN checks c ON c.id=s.check_id
+                     WHERE c.site='spoollab' AND c.host IN ({host_literals}))
+                    SELECT count(*) FILTER (WHERE a.host IS NULL),
+                     count(*) FILTER (WHERE e.host IS NULL),
+                     count(*) FILTER (WHERE a.host IS NOT NULL AND e.host IS NOT NULL
+                         AND a.value IS DISTINCT FROM e.value),
+                     count(*) FILTER (WHERE a.host IS NOT NULL AND e.host IS NOT NULL
+                         AND a.ts IS DISTINCT FROM to_timestamp(e.stamp::bigint/1000.0)),
+                     count(*) FILTER (WHERE a.host IS NOT NULL AND e.host IS NOT NULL
+                         AND (a.state IS NOT NULL) IS DISTINCT FROM e.active),
+                     coalesce(max(abs(a.value-e.value)),0)
+                    FROM expected e FULL JOIN actual a
+                     ON a.host=e.host AND a.service=e.service AND a.sample_ms=e.stamp""")
+                fields = mismatches.split("|")
+                assert len(fields) == 6 and fields[:5] == ["0"] * 5, (
+                    "sample audit missing|unexpected|value|timestamp|state|max_abs_value_delta", mismatches)
+                stamps = ",".join(f"('{h}',{ts})" for h, ts in sorted(latest.items()) if h in batch)
+                assert sql(f"""WITH expected(host,stamp) AS (VALUES {stamps})
+                    SELECT count(*) FROM checks c JOIN expected e ON e.host=c.host
+                    JOIN samples s ON s.check_id=c.id AND s.sample_ms=e.stamp
+                    WHERE c.site='spoollab' AND c.value IS NOT DISTINCT FROM s.value
+                     AND c.state=s.state AND c.decision='active'""") == str(len(batch) * 3)
+                fixtures = ",".join(f"('{h}','{svc}','{decision}')"
+                                   for h, svc, decision in sorted(inventory) if h in batch)
+                assert sql(f"""WITH expected(host,service,decision) AS (VALUES {fixtures}),
+                    actual AS (SELECT host,service,decision FROM checks
+                     WHERE site='spoollab' AND host IN ({host_literals}))
+                    SELECT count(*) FROM expected e FULL JOIN actual a USING(host,service)
+                    WHERE e.host IS NULL OR a.host IS NULL OR a.decision IS DISTINCT FROM e.decision""") == "0"
+
+            assert sql("SELECT count(*),count(DISTINCT (check_id,sample_ms)),count(state) FROM samples") == (
+                f"{unique_samples}|{unique_samples}|{fresh_reports * 3}")
             assert sql("SELECT count(*) FROM checks") == str(len(inventory))
             assert sql("""SELECT count(*) FROM samples s JOIN checks c ON c.id=s.check_id
                 WHERE c.decision<>'active'""") == "0"
-            assert sql("SELECT count(*) FROM monitored_hosts") == "100"
+            assert sql("SELECT count(*) FROM monitored_hosts") == str(host_count)
 
         audit()
         before = state_digest(sql)
         sample_hash = sql("""SELECT encode(sha256(convert_to(string_agg(to_jsonb(s)::text,chr(10)
             ORDER BY check_id,sample_ms),'UTF8')),'hex') FROM samples s""")
         assert len(sample_hash) == 64
-        for host in hosts:
-            for stamp, body in backlog[host]:
+        if fault:
+            for host in hosts:
+                for stamp, body in backlog[host]:
+                    assert send("/api/replay", body, stamp) == 204
+        else:
+            # Re-submit the exact fresh report with its original timestamp.
+            # Use /api/replay, never a new sample or a mutated receipt.
+            def duplicate(host):
+                _, stamp, body, _ = forwarded[host][0]
                 assert send("/api/replay", body, stamp) == 204
+            list(pool.map(duplicate, hosts))
         audit()
         assert state_digest(sql) == before
         assert sql("""SELECT encode(sha256(convert_to(string_agg(to_jsonb(s)::text,chr(10)
@@ -298,22 +344,35 @@ def fleet_exercise(port, agent, _admin, sql, server):
         assert hashlib.file_digest(agent_file, "sha256").hexdigest() == agent_sha
         with executable.open("rb") as f:
             assert hashlib.file_digest(f, "sha256").hexdigest() == agent_sha
-        print(json.dumps(dict(profile="native-agent-spool-fleet", hosts=len(hosts),
-            agent_processes=350, connection_refused=200, offline_files=200,
-            replay_ack_lost=len(lost), fresh_reports=150, historical_reports=200,
-            replay_requests_including_lost_and_retry=250, explicit_duplicate_replay_requests=200, replay_ack_retry_duplicates=50,
-            unique_samples=1050, current_samples=450, active_services=300,
+        print(json.dumps(dict(profile="native-agent-spool-fleet" if fault else "native-agent-ingest-10k",
+            hosts=len(hosts), agent_processes=launched, max_parallel_launches=clients,
+            peak_inflight_launches=peak_inflight, connection_refused=historical_reports,
+            offline_files=historical_reports, replay_ack_lost=len(lost),
+            fresh_reports=fresh_reports, historical_reports=historical_reports,
+            replay_requests_including_lost_and_retry=historical_reports+len(lost),
+            explicit_duplicate_replay_requests=historical_reports if fault else host_count,
+            replay_ack_retry_duplicates=len(lost), unique_samples=unique_samples,
+            current_samples=fresh_reports*3, active_services=host_count*3,
             pending_discovered_services=len(pending), pending_samples=0, backlog_drained=True,
             exact_values_and_timestamps=True, sample_and_live_state_unchanged=True,
-            agent_executable_sha256=agent_sha, agent_executed_pinned_elf_fd=True,
+            agent_executable_sha256=agent_sha, agent_build_profile=build_profile, agent_executed_pinned_elf_fd=True,
             server_binary_sha256=server_sha,
             offline_seconds=round(refused_seconds,3),
+            report_wave_seconds=round(report_wave_seconds,3),
             recovery_replay_audit_seconds=round(time.monotonic()-recovered,3),
-            synthetic_loopback=True, physical_network_failure=False, endurance_24h=False)), flush=True)
+            synthetic_loopback=True, simultaneous_10000_agent_processes=False,
+            physical_network_failure=False, endurance_24h=False)), flush=True)
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--scale", type=int, choices=(1000, 10000))
+    args = parser.parse_args()
+    if args.scale is None:
+        with tempfile.TemporaryDirectory() as directory:
+            run(Path(directory), exercise)
+        selected = fleet_exercise
+    else:
+        selected = partial(fleet_exercise, host_count=args.scale, fault=args.scale == 1000)
     with tempfile.TemporaryDirectory() as directory:
-        run(Path(directory), exercise)
-    with tempfile.TemporaryDirectory() as directory:
-        run(Path(directory), fleet_exercise)
+        run(Path(directory), selected)
