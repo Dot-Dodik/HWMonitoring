@@ -274,7 +274,9 @@ impl AgentReceiver {
         let allowed = match &policy {
             None => bind.ip().is_loopback(),
             Some(policy) => {
-                !bind.ip().is_loopback() && policy.allows(bind) && self.name == bind.ip().to_string()
+                !bind.ip().is_loopback()
+                    && policy.allows(bind)
+                    && self.name == bind.ip().to_string()
             }
         };
         if !allowed {
