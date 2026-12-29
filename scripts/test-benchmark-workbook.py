@@ -83,6 +83,21 @@ class WorkbookAudit(unittest.TestCase):
         with self.assertRaises(AssertionError):
             audit_workbook(pack(sheets), allowed, site="spoollab", native_float=True)
 
+    def test_pending_discovery_history_not_live(self):
+        sheets = fixture()
+        event = ["load", "a", "CPU.iowait", "OK", END, "Discovery"]
+        sheets[0][5][1] = 1
+        sheets[4].append(event)
+        history = {("load", "a", "CPU.iowait")}
+        with self.assertRaises(AssertionError):
+            audit_workbook(pack(sheets), ALLOWED)
+        self.assertEqual(audit_workbook(pack(sheets), ALLOWED, historical_services=history,
+                                        expected_events=[event]), 2)
+        for invalid in ([], [event[:-1]+["Other"]], [event,event]):
+            with self.assertRaises(AssertionError):
+                audit_workbook(pack(sheets), ALLOWED, historical_services=history,
+                               expected_events=invalid)
+
     def test_same_count_corruption(self):
         for sheet, row, col, value in [
             (1, 2, 1, "a"), (1, 1, 5, 31), (1, 2, 3, "OK"),

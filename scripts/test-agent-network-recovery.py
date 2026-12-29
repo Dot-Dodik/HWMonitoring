@@ -163,6 +163,8 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
                                                "exact_search", "visible", "xlsx")}
         windows = {label: [] for label in ("dashboard", "host_list", "host_filter", "exact_search", "xlsx")}
         rows_verified = 0
+        events_verified = 0
+        historical_events_verified = 0
         workbook_hosts = set()
 
         def get(path, label):
@@ -211,21 +213,48 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
             assert len(result) == 1 and result[0]["host"] == host and result[0]["site"] == site
 
             expected = {}
+            historical_services = set()
             for selected_host, _, selected_body, _, _ in selected:
                 payload = json.loads(selected_body)
                 assert payload["host"] == selected_host and payload["site"] == site
                 for service, field in (("CPU", "cpu"), ("Memory", "memory"), ("Filesystem /", "disk")):
                     expected[(site, selected_host, service)] = {float(payload[field])}
+                with lock:
+                    first_payload = json.loads(forwarded[selected_host][0][2])
+                # Both native receipts define discovery candidates. They
+                # must stay absent from live/SLA rows, while the report's
+                # documented historical event sheet includes their events.
+                historical_services.update((site, selected_host, svc)
+                    for svc in set(first_payload["services"]) | set(payload["services"]))
             assert len(expected) == 60
             chosen = {r[0] for r in selected}
             assert len(chosen) == 20 and workbook_hosts.isdisjoint(chosen)
             workbook_hosts.update(chosen)
             names = ",".join(r[0] for r in selected)
+            host_literals = ",".join(f"'{h}'" for h in sorted(chosen))
+
+            def event_oracle():
+                # All selected hosts have completed their second report
+                # and will receive no further writes in this wave.
+                return json.loads(sql(f"""SELECT coalesce(json_agg(json_build_array(
+                        c.site,c.host,c.service,e.state,
+                        to_char(e.ts AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),
+                        CASE e.note WHEN 'Discovered' THEN 'Discovery'
+                            WHEN 'State changed' THEN 'Status' WHEN 'ACK removed' THEN 'ACK removed'
+                            ELSE 'Other' END) ORDER BY e.id),'[]'::json)
+                        FROM events e JOIN checks c ON c.id=e.check_id
+                        WHERE c.site='spoollab' AND c.host IN ({host_literals})"""))
+
+            events = event_oracle()
             workbook, group_ended = get("reports/xlsx?scope=full&site=spoollab&hosts=" + names, "xlsx")
-            rows_verified += audit_workbook(workbook, expected, site=site, native_float=True)
+            assert event_oracle() == events, "selected committed host events changed during export"
+            rows_verified += audit_workbook(workbook, expected, site=site, native_float=True,
+                                            historical_services=historical_services, expected_events=events)
+            events_verified += len(events)
+            historical_events_verified += sum(tuple(event[:3]) in historical_services for event in events)
             groups.append((group_started, group_ended))
         assert len(groups) == 20 and rows_verified == 1200 and len(workbook_hosts) == 400
-        return groups, all_timings, windows, rows_verified
+        return groups, all_timings, windows, rows_verified, events_verified, historical_events_verified
 
     class Relay(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -344,7 +373,7 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
                             wave_duration = time.monotonic() - wave_starts[-1]
                         finally:
                             done.set()
-                        groups, timings, windows, verified_rows = probe.result()
+                        groups, timings, windows, verified_rows, verified_events, historical_events = probe.result()
                     assert len(second_wave_receipts) == host_count
                     # A read group must overlap actual successful ingest; also
                     # report how many individual API requests have that overlap.
@@ -367,6 +396,7 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
                     mixed_read_metrics = dict(metrics=metrics, limits_ms=limits,
                         groups=len(groups), overlapping_groups=overlapping_groups,
                         endpoint_overlapping_reads=endpoints, verified_workbook_service_rows=verified_rows,
+                        verified_event_rows=verified_events, verified_historical_only_events=historical_events,
                         exact_post_ack_native_value=True, visible_from_relay_start=True)
                 else:
                     list(pool.map(lambda h: launch(h, h not in lost_hosts), hosts))

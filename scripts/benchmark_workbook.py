@@ -1,4 +1,5 @@
 """Independent XLSX oracle for short, synthetic concurrent benchmark profiles."""
+from collections import Counter
 from io import BytesIO
 from math import isclose, isfinite
 from xml.etree import ElementTree as ET
@@ -59,7 +60,8 @@ def unique(rows_, columns, expected):
     assert len(actual) == len(expected) and set(actual) == expected, "workbook scope or duplicate identity"
 
 
-def audit_workbook(data, allowed_values, *, site="load", native_float=False):
+def audit_workbook(data, allowed_values, *, site="load", native_float=False,
+                   historical_services=(), expected_events=None):
     """allowed_values maps (site, host, service) to allowed numeric values.
 
     Before/current values reflect the actual concurrent wave window, not an
@@ -67,6 +69,10 @@ def audit_workbook(data, allowed_values, *, site="load", native_float=False):
     """
     services = set(allowed_values)
     hosts = {(site, host) for site, host, _ in services}
+    historical = set(historical_services)
+    assert services.isdisjoint(historical)
+    assert all(key[:2] in hosts for key in historical)
+    assert not historical or expected_events is not None
     with ZipFile(BytesIO(data)) as book:
         assert book.testzip() is None, "damaged workbook ZIP"
         sheets = ET.fromstring(book.read("xl/workbook.xml"))
@@ -110,5 +116,12 @@ def audit_workbook(data, allowed_values, *, site="load", native_float=False):
 
         events = rows(book, 5)[1:]
         assert len(events) == meta["Kejadian"]
-        assert all(tuple(r[c] for c in "ABC") in services for r in events)
+        assert all(tuple(r[c] for c in "ABC") in services | historical for r in events)
+        if expected_events is not None:
+            # The export contract includes previous events even when the
+            # service is no longer active. Verify the entire multiset,
+            # including state, UTC time and kind; not merely the count.
+            assert Counter(tuple(r[c] for c in "ABCDEF") for r in events) == Counter(map(tuple, expected_events))
+            discovered = Counter(tuple(r[c] for c in "ABC") for r in events if r["F"] == "Discovery")
+            assert all(discovered[key] == 1 for key in historical)
     return len(services)
