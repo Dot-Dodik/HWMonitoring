@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import errno
+import hashlib
 from http.client import HTTPConnection
 import json
 import os
@@ -14,6 +15,8 @@ import tempfile
 import time
 
 from benchmark import LOCAL, run
+from backup_lab import (audit as backup_audit, inventory, manifest, query as backup_query,
+                        stamp_ms, wave)
 from benchmark_storage import (CLIENTS, audit, binary_digest, dashboard, history_digest,
                                percentile95, report as storage_report, state_digest)
 
@@ -357,9 +360,100 @@ def exercise_fleet(port, agent, admin, sql, server, mount, root):
             physical_disk_failure=False,endurance_24h=False,external_network=False)),flush=True)
 
 
+def exercise_backup_destination(folder, env, port, agent, _admin, sql, server, mount, root):
+    """Fail a real logical dump on a bounded destination; prove no partial restore."""
+    assert env["PGHOST"] == LOCAL and env["PGDATABASE"] == "postgres"
+    binary = binary_digest(server)
+    data = Path(sql("SHOW data_directory")).resolve(strict=True)
+    assert data.is_relative_to(root) and not data.is_relative_to(mount)
+    assert not (data/"pg_wal").resolve(strict=True).is_relative_to(mount)
+    stamp = stamp_ms()-1000
+    wave(port,agent,range(10000),stamp,20)
+    assert inventory(sql) == "10000|30000|30000|30000"
+    backup_audit(sql,[(0,9999,stamp,20)])
+    baseline = manifest(env)
+    reference = folder/"reference.dump"
+    subprocess.run(["pg_dump","-Fc","-f",reference],env=env,check=True,timeout=45)
+    reference_bytes=reference.stat().st_size
+    # Reserve a small portion of the dedicated tmpfs for the failing archive.
+    space=mount_info(mount)
+    reserve=16*space.f_frsize
+    assert reference_bytes>reserve*2
+    available=space.f_bavail*space.f_frsize
+    assert available>reference_bytes>reserve
+    filler=mount/"backup-fault-fill"
+    partial=mount/"incomplete.dump"
+    sql("CREATE DATABASE candidate_restore TEMPLATE template0")
+    restored_env=dict(env,PGDATABASE="candidate_restore")
+
+    def restored(statement):
+        return backup_query(restored_env,statement)
+
+    empty="""SELECT
+      (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public')+
+      (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public')+
+      (SELECT count(*) FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname='public')"""
+    assert restored(empty)=="0"
+    try:
+        with filler.open("xb") as stream:
+            os.posix_fallocate(stream.fileno(),0,available-reserve)
+            os.fsync(stream.fileno())
+        assert 0<mount_info(mount).f_bavail*space.f_frsize<=reserve
+        failed_at=time.monotonic()
+        result=subprocess.run(["pg_dump","-Fc","-f",partial],env=env,
+                              capture_output=True,timeout=45)
+        assert result.returncode!=0 and b"No space left on device" in result.stderr
+        partial_bytes=partial.stat().st_size
+        assert 0<partial_bytes<=reserve<reference_bytes
+        assert manifest(env)==baseline and server.poll() is None
+        # The partial archive must not be considered a successful recovery.
+        # Transactional restore must leave this initially empty DB empty.
+        rejected=subprocess.run(["pg_restore","--single-transaction","--exit-on-error",
+                                 "-d","candidate_restore",partial],env=restored_env,
+                                capture_output=True,timeout=45)
+        assert rejected.returncode!=0
+        assert restored(empty)=="0"
+        failed_seconds=time.monotonic()-failed_at
+        assert manifest(env)==baseline
+    finally:
+        partial.unlink(missing_ok=True)
+        filler.unlink(missing_ok=True)
+    assert mount_info(mount).f_bavail*space.f_frsize>reference_bytes
+    repaired_at=time.monotonic()
+    archive=mount/"verified.dump"
+    subprocess.run(["pg_dump","-Fc","-f",archive],env=env,check=True,timeout=45)
+    with archive.open("rb") as stream:
+        archive_sha=hashlib.file_digest(stream,"sha256").hexdigest()
+    subprocess.run(["pg_restore","--single-transaction","--exit-on-error",
+                    "-d","candidate_restore",archive],env=restored_env,check=True,timeout=45)
+    assert manifest(restored_env)==baseline
+    assert inventory(restored)=="10000|30000|30000|30000"
+    backup_audit(restored,[(0,9999,stamp,20)])
+    assert manifest(env)==baseline
+    # Demonstrate that source and restored inventory are independent.
+    newer=max(stamp_ms(),stamp+1)
+    wave(port,agent,range(10000,10001),newer,40)
+    assert inventory(sql)=="10001|30003|30003|30003"
+    backup_audit(sql,[(0,9999,stamp,20),(10000,10000,newer,40)])
+    assert manifest(restored_env)==baseline and binary_digest(server)==binary
+    with archive.open("rb") as stream:
+        assert hashlib.file_digest(stream,"sha256").hexdigest()==archive_sha
+    print(json.dumps(dict(profile="kernel-enospc-backup-destination-10k",hosts=10000,
+        filesystem_bytes=LIMIT,reserved_bytes=reserve,reference_archive_bytes=reference_bytes,
+        partial_archive_bytes=partial_bytes,pg_dump_enospc=True,partial_restore_rejected=True,
+        partial_restore_atomic=True,source_unchanged_during_fault=True,
+        successful_archive_sha256=archive_sha,restored_samples=30000,
+        source_samples_after_new_write=30003,all_table_digests_match=True,
+        exact_per_sample_oracle=True,independent_copy=True,archive_unchanged=True,
+        server_binary_sha256=binary,failure_and_rejection_seconds=round(failed_seconds,3),
+        recovery_restore_and_audit_seconds=round(time.monotonic()-repaired_at,3),
+        physical_disk_failure=False,external_network=False,full_vm_restore=False,
+        endurance_24h=False)),flush=True)
+
+
 def main():
-    assert sys.argv[1:] in ([],["--fleet"])
-    profile = exercise_fleet if sys.argv[1:] else exercise
+    assert sys.argv[1:] in ([],["--fleet"],["--backup-destination"])
+    profile = exercise_fleet if sys.argv[1:] == ["--fleet"] else exercise
     # Mounting a filesystem is permitted only on a disposable GitHub-hosted
     # runner; never reuse a user-supplied mount, server, or database.
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
@@ -378,8 +472,14 @@ def main():
         mounted = True
         mount_info(mount)
         with tempfile.TemporaryDirectory(dir=root, prefix="cluster-") as folder:
-            run(Path(folder), lambda port, agent, admin, sql, server:
-                profile(port, agent, admin, sql, server, mount, root))
+            if sys.argv[1:] == ["--backup-destination"]:
+                def backup_profile(folder, env, port, agent, admin, sql, server):
+                    return exercise_backup_destination(folder,env,port,agent,admin,sql,server,mount,root)
+
+                run(Path(folder),exercise_with_env=backup_profile)
+            else:
+                run(Path(folder), lambda port, agent, admin, sql, server:
+                    profile(port, agent, admin, sql, server, mount, root))
     finally:
         if mounted:
             # Do not delete a still-mounted directory or unmount another filesystem.
