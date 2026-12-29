@@ -3074,7 +3074,7 @@
       if (!$("modal").open) $("modal").showModal();
     }
     function editHost(
-      h = { site: "", host: "", alias: "", mode: "push", status: "enabled" },
+      h = { site: "", host: "", alias: "", mode: "pull", status: "enabled" },
     ) {
       openHostDialog(`<h2>${h.id ? "Edit host" : "Add host"}</h2>
  <form id="hostForm">
@@ -3089,7 +3089,8 @@
  <label>Port agen<input id="pullPort" type="number" min="1" max="65535" value="6556"></label></div>
  <p class="muted">Masukkan IPv4 untuk mencocokkan alamat dengan target server. Kosongkan untuk memakai pemetaan yang sudah ada, termasuk DNS. Port hanya digunakan bersama IPv4.</p>
  </fieldset>
- <p class="muted">Untuk cmkagent-rust, pilih Pull dan gunakan Hostname agen yang sudah terdaftar di PULL_TARGETS. Setelah disimpan, pilih Rescan lalu Accept All. Pause dan arsip menghentikan monitoring tanpa menghapus riwayat.</p>
+ <p id="modeHelp" class="muted"></p>
+ <p id="pullHelp" class="muted">Untuk perangkat di LAN, gunakan Pull. Server mengambil data sesuai jadwal. Gunakan nama host yang terdaftar di PULL_TARGETS. Setelah disimpan, pilih Rescan lalu Accept All. Pause dan arsip menghentikan monitoring tanpa menghapus riwayat.</p>
  <button class="green">Tinjau perubahan</button></form>
  <section id="hostPreview" hidden>
  <h3>Pratinjau perubahan</h3>
@@ -3108,6 +3109,11 @@
       $("mode").value = h.mode;
       const syncNetwork = () => {
         $("pullNetwork").hidden = $("pullNetwork").disabled = $("mode").value !== "pull";
+        $("pullHelp").hidden = $("mode").value !== "pull";
+        $("modeHelp").hidden = $("mode").value === "pull";
+        $("modeHelp").textContent = $("mode").value === "push"
+          ? "Pilih Push untuk perangkat lapangan. Agen perlu dikonfigurasi untuk mengirim laporan ke server."
+          : "Hybrid menggabungkan Pull dan Push. Mode ini tidak tersedia untuk target cmkagent-rust.";
       };
       $("mode").onchange = syncNetwork;
       syncNetwork();
