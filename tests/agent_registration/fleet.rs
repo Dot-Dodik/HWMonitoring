@@ -834,7 +834,10 @@ async fn m_tls_fleet_100_distinct_identities_and_faults() {
         .await
         .unwrap()
         .get(0);
-    assert!(final_registry == registry, "worker changed restored registry");
+    assert!(
+        final_registry == registry,
+        "worker changed restored registry"
+    );
     assert!(
         recovery_inventory(&db).await == source_inventory,
         "source inventory changed during scheduled recovery"
@@ -848,7 +851,10 @@ async fn m_tls_fleet_100_distinct_identities_and_faults() {
         .await
         .unwrap()
         .get(0);
-    assert!(final_previous == old_samples, "worker modified original history");
+    assert!(
+        final_previous == old_samples,
+        "worker modified original history"
+    );
     drop(restored);
     restored_task.await.unwrap().unwrap();
     drop(db);
