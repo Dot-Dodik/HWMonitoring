@@ -1160,3 +1160,7 @@ LAB_SERVER_PKI menunjuk direktori khusus identitas server sintetis yang dipasang
 ## Uji receiver lintas kontainer · 30 Desember 2026
 
 [CI 76624b3](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52612921307) lulus 5/5 workflow termasuk validasi konfigurasi Compose. Tambahkan uji PR dengan PKI sementara yang dibuat oleh Rust dan proyek Compose terpisah. Hanya database dan server yang dijalankan pada jaringan internal. Kontainer klien hanya menerima CA publik. Klien .10 harus memverifikasi TLS receiver .20 dan menerima HTTP 401 tanpa token, .30 harus ditolak sebelum HTTP, lalu .10 diuji kembali. Sintaks shell dan YAML lulus lokal. Eksekusi Docker/Rust menunggu Actions. Belum mencakup enrolment sukses atau Pull terjadwal lintas kontainer, LAN fisik, OMV maupun endurance v9.
+
+## Pull terjadwal lintas kontainer · 30 Desember 2026
+
+[CI 7010bf7](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52621833569) lulus 5/5 workflow termasuk pemeriksaan TLS receiver lintas kontainer. Perluas lab dengan binary Linux cmkagent terpin SHA-256, jaringan internal tanpa port agen yang dipublikasikan, Push dan pembaruan nonaktif. API membuat host Pull dan menerbitkan token sekali pakai. Uji memeriksa pin sebelum konfirmasi, menunggu Agent_Status dari scheduler tanpa poll manual, lalu melakukan rescan dan Accept All berdasarkan revisi, ID dan seen. Sintaks shell, Python dan TOML diperiksa lokal. Hasil Docker menunggu Actions. Belum membuktikan UI browser, jaringan fisik, OMV, paritas Ultimate atau endurance v9.

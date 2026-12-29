@@ -11,6 +11,7 @@ compose() {
     docker compose --env-file .env -p "$project" -f compose.omv-lab.yaml -f compose.pull-lab.yaml "$@"
 }
 cleanup() {
+    if [ -n "${agent:-}" ]; then docker rm -f "$agent" >/dev/null || true; fi
     if [ "${started:-}" = yes ]; then compose down -v; fi
     sudo rm -rf -- "$tmp"
 }
@@ -23,6 +24,10 @@ export LAB_CA_PIN LAB_POLLER_PIN LAB_RECEIVER_PIN
 openssl x509 -inform DER -in "$LAB_SERVER_PKI/ca/ca.der" -out "$tmp/public.pem"
 chmod 0444 "$tmp/public.pem"
 sudo chown -R 10001:10001 "$LAB_SERVER_PKI"
+curl --proto '=https' --proto-redir '=https' -fsSL --max-time 90 --max-filesize 4194304 \
+    https://github.com/Dot-Dodik/public-rilis/releases/download/auto-latest/cmkagent-linux-x86_64 -o "$tmp/cmkagent"
+echo "0c9373547c6d6510abb2584ec1934e566f766a6d74aee3fc2edf9ef7e889441f  $tmp/cmkagent" | sha256sum -c -
+chmod 0555 "$tmp/cmkagent"
 started=yes
 compose up -d --no-build --pull never --wait --wait-timeout 90 db server
 network="${project}_pull_lab"
@@ -43,3 +48,50 @@ test "$status" = 000
 case "$code" in 35|56) ;; *) exit 1 ;; esac
 test "$(probe 192.168.250.10)" = 401
 echo "PASS isolated cross-container TLS, missing token and denied source"
+
+agent=$(docker run -d --pull never --network "$network" --ip 192.168.250.10 \
+    --read-only --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 \
+    --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 -e HOME=/tmp -w /tmp \
+    --mount "type=bind,src=$tmp/cmkagent,dst=/cmkagent,readonly" \
+    --entrypoint sleep "$image" 240)
+docker exec -i "$agent" sh -ec 'umask 077; mkdir /tmp/data; cat > /tmp/agent.toml' <<'CFG'
+[agent]
+hostname = "lab-node"
+port = 6556
+[network]
+allowed_servers = "192.168.250.20"
+allow_all_private = false
+[ping]
+enabled = false
+[push]
+enabled = false
+[update]
+enabled = false
+allow_restart = false
+[tls]
+mode = "required"
+auto_import_legacy = false
+auto_renew = false
+[paths]
+data_dir = "/tmp/data"
+[sections]
+agent_status = true
+transport_status = true
+uptime = false
+cpu_load = false
+cpu_util = false
+memory = false
+win_license = false
+hw_sw_inventory = false
+cpu_info = false
+fan_health = false
+battery_health = false
+ram_usage = false
+ram_health = false
+storage_usage = false
+storage_health = false
+network_info = false
+os_office_info = false
+remote_support = false
+CFG
+timeout 180 python3 tests/pull-compose-native.py "$(compose ps -q server)" "$agent"
