@@ -1,0 +1,461 @@
+use super::*;
+use rustls::{
+    pki_types::{CertificateDer, PrivatePkcs8KeyDer},
+    server::WebPkiClientVerifier,
+    ServerConfig,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    process::Stdio,
+    time::{Duration, Instant},
+};
+use tokio::task::JoinSet;
+
+const HOSTS: usize = 100;
+const CONCURRENT: usize = 16;
+const SITE: &str = "fleet-lab";
+
+fn hostname(i: usize) -> String {
+    format!("mtls-{i:03}")
+}
+
+fn uuid(i: usize) -> String {
+    format!("12345678-1234-4234-8234-{i:012x}")
+}
+
+fn generate_identity(dir: PathBuf, i: usize) -> (String, Vec<u8>) {
+    let key = dir.join(format!("fleet-{i}.pem"));
+    let csr = dir.join(format!("fleet-{i}.csr"));
+    let der = dir.join(format!("fleet-{i}.pkcs8"));
+    assert!(Command::new("openssl")
+        .args(["req", "-new", "-newkey", "rsa:4096", "-nodes", "-sha256", "-subj"])
+        .arg(format!("/CN={}", uuid(i)))
+        .arg("-keyout")
+        .arg(&key)
+        .arg("-out")
+        .arg(&csr)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("openssl")
+        .args(["pkcs8", "-topk8", "-nocrypt", "-outform", "DER", "-in"])
+        .arg(&key)
+        .arg("-out")
+        .arg(&der)
+        .status()
+        .unwrap()
+        .success());
+    let result = (fs::read_to_string(&csr).unwrap(), fs::read(&der).unwrap());
+    fs::remove_file(key).unwrap();
+    fs::remove_file(der).unwrap();
+    fs::remove_file(csr).unwrap();
+    result
+}
+
+#[derive(Clone)]
+struct Peer {
+    listener: Arc<TcpListener>,
+    tls: Arc<ServerConfig>,
+    host: String,
+    id: i64,
+    leaf_pin: String,
+}
+
+#[derive(Clone, Copy)]
+enum Fault {
+    None,
+    Eof,
+    WrongCertificate,
+    WrongHostname,
+}
+
+async fn poll_peer(
+    peer: Peer,
+    tls: Arc<ServerConfig>,
+    poller_pin: Fingerprint,
+    api: SocketAddr,
+    value: u32,
+    fault: Fault,
+) {
+    let network = async {
+        let (mut socket, _) = peer.listener.accept().await.unwrap();
+        if matches!(fault, Fault::Eof) {
+            drop(socket);
+            return;
+        }
+        socket.write_all(b"16").await.unwrap();
+        let connection = tokio_rustls::TlsAcceptor::from(tls).accept(socket).await;
+        if matches!(fault, Fault::WrongCertificate) {
+            assert!(connection.is_err(), "swapped certificate accepted");
+            return;
+        }
+        let mut stream = connection.unwrap();
+        let client = &stream.get_ref().1.peer_certificates().unwrap()[0];
+        assert_eq!(digest(&SHA256, client.as_ref()).as_ref(), &poller_pin);
+        let host = if matches!(fault, Fault::WrongHostname) {
+            "wrong-fleet-host"
+        } else {
+            peer.host.as_str()
+        };
+        let body = format!(
+            "<<<check_mk>>>\nHostname: {host}\n<<<local:sep(0)>>>\n0 \"Fleet metric\" value={value}% synthetic\n"
+        );
+        let mut frame = vec![0, 0, 1];
+        frame.extend(miniz_oxide::deflate::compress_to_vec_zlib(
+            body.as_bytes(),
+            1,
+        ));
+        stream.write_all(&frame).await.unwrap();
+        stream.shutdown().await.unwrap();
+    };
+    let path = format!("/api/hosts/{}/poll", peer.id);
+    let ((), response) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(network, admin_api(api, &path, LAB_ADMIN, Some("{}")))
+    })
+    .await
+    .expect("fleet mTLS poll deadline");
+    let expected = if matches!(fault, Fault::None) {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::BAD_GATEWAY
+    };
+    assert_eq!(response.0, expected, "unexpected result for {}", peer.host);
+}
+
+async fn wave(
+    peers: &[Peer],
+    indices: &[usize],
+    api: SocketAddr,
+    poller_pin: Fingerprint,
+    base_value: u32,
+    inject: bool,
+) -> f64 {
+    let started = Instant::now();
+    for batch in indices.chunks(CONCURRENT) {
+        let mut tasks = JoinSet::new();
+        for &i in batch {
+            let peer = peers[i].clone();
+            let fault = if inject {
+                match i {
+                    0..=3 => Fault::Eof,
+                    4..=6 => Fault::WrongCertificate,
+                    7..=9 => Fault::WrongHostname,
+                    _ => Fault::None,
+                }
+            } else {
+                Fault::None
+            };
+            let tls = if matches!(fault, Fault::WrongCertificate) {
+                peers[(i + 1) % HOSTS].tls.clone()
+            } else {
+                peer.tls.clone()
+            };
+            let value = base_value + (i % 50) as u32;
+            tasks.spawn(poll_peer(peer, tls, poller_pin, api, value, fault));
+        }
+        while let Some(result) = tasks.join_next().await {
+            result.unwrap();
+        }
+    }
+    started.elapsed().as_secs_f64()
+}
+
+async fn audit(db: &Client, expected: &HashMap<String, Vec<f64>>) {
+    let rows = db
+        .query(
+            "SELECT c.host,c.service,s.value,s.state,s.unit
+             FROM samples s JOIN checks c ON c.id=s.check_id ORDER BY c.host,s.value",
+            &[],
+        )
+        .await
+        .unwrap();
+    let mut actual: HashMap<String, Vec<f64>> = HashMap::new();
+    for row in rows {
+        let host: String = row.get(0);
+        assert_eq!(row.get::<_, String>(1), "Fleet metric");
+        assert_eq!(row.get::<_, Option<String>>(3).as_deref(), Some("OK"));
+        assert_eq!(row.get::<_, String>(4), "%");
+        actual.entry(host).or_default().push(row.get(2));
+    }
+    assert_eq!(&actual, expected);
+    let unique: bool = db
+        .query_one(
+            "SELECT count(*)=count(DISTINCT (check_id,ts)) FROM samples",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(unique, "duplicate history timestamp");
+    let rows = db
+        .query(
+            "SELECT host,value,state,unit FROM checks WHERE site='fleet-lab'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), HOSTS);
+    for row in rows {
+        let host: String = row.get(0);
+        if let Some(values) = expected.get(&host) {
+            assert_eq!(row.get::<_, f64>(1), *values.last().unwrap());
+            assert_eq!(row.get::<_, String>(2), "OK");
+            assert_eq!(row.get::<_, String>(3), "%");
+        }
+    }
+}
+
+async fn failed_host_snapshot(db: &Client) -> String {
+    db.query_one(
+        "SELECT jsonb_agg(jsonb_build_object('host',to_jsonb(h),'check',to_jsonb(c))
+         ORDER BY h.host)::text FROM monitored_hosts h JOIN checks c USING(site,host)
+         WHERE h.site='fleet-lab' AND h.host BETWEEN 'mtls-000' AND 'mtls-009'",
+        &[],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
+#[tokio::test]
+#[ignore = "requires openssl and disposable private PostgreSQL; 100 real RSA lab identities"]
+async fn m_tls_fleet_100_distinct_identities_and_faults() {
+    let lab = Lab::new();
+    let (db, db_task) = lab.connect().await;
+    let ca = lab.dir.join("fleet-ca");
+    let leaf = lab.dir.join("fleet-receiver");
+    let poller = lab.dir.join("fleet-poller");
+    let ca_pin = provision(&ca, SITE).unwrap();
+    let receiver_pin =
+        issue_local(&ca, &leaf, SITE, ca_pin, LocalRole::Receiver("127.0.0.1")).unwrap();
+    let poller_pin = issue_local(&ca, &poller, SITE, ca_pin, LocalRole::Poller).unwrap();
+
+    let mut listeners = Vec::with_capacity(HOSTS);
+    let mut targets = Vec::with_capacity(HOSTS);
+    for i in 0..HOSTS {
+        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        targets.push(format!(
+            "{SITE}/{}=cmkagent-mtls:{}",
+            hostname(i),
+            listener.local_addr().unwrap()
+        ));
+        listeners.push(listener);
+    }
+    let reserve = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let receiver = reserve.local_addr().unwrap();
+    let pull_config = json!({
+        "site":SITE, "ca":ca, "poller":poller,
+        "ca_pin":data_encoding::HEXLOWER.encode(&ca_pin),
+        "poller_pin":data_encoding::HEXLOWER.encode(&poller_pin)
+    });
+    let receiver_config = json!({
+        "bind":receiver.to_string(), "site":SITE, "ca":ca, "leaf":leaf,
+        "ca_pin":data_encoding::HEXLOWER.encode(&ca_pin),
+        "leaf_pin":data_encoding::HEXLOWER.encode(&receiver_pin)
+    });
+    drop(reserve);
+    let binary = env!("CARGO_BIN_EXE_server");
+    let (mut server, api) = candidate_server_at(
+        binary,
+        &lab.dir,
+        &targets.join(","),
+        &pull_config,
+        Some(&receiver_config),
+        false,
+    )
+    .await;
+    let mut stdout = server.stdout.take().unwrap();
+    let drain = tokio::spawn(async move {
+        tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await
+    });
+    let exe = format!("/proc/{}/exe", server.id().unwrap());
+    let binary_sha = digest(&SHA256, &fs::read(&exe).unwrap());
+    assert_eq!(
+        binary_sha.as_ref(),
+        digest(&SHA256, &fs::read(binary).unwrap()).as_ref()
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while TcpStream::connect(receiver).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let key_started = Instant::now();
+    let mut identities = Vec::with_capacity(HOSTS);
+    let mut key_pins = HashSet::new();
+    // Four bounded key-generation processes; no reused agent keys.
+    for batch in (0..HOSTS).step_by(4) {
+        let mut tasks = JoinSet::new();
+        for i in batch..(batch + 4).min(HOSTS) {
+            let dir = lab.dir.clone();
+            tasks.spawn_blocking(move || (i, generate_identity(dir, i)));
+        }
+        while let Some(result) = tasks.join_next().await {
+            let (i, (csr, key)) = result.unwrap();
+            let key_pin = data_encoding::HEXLOWER.encode(digest(&SHA256, &key).as_ref());
+            assert!(key_pins.insert(key_pin));
+            identities.push((i, csr, key));
+        }
+    }
+    identities.sort_by_key(|item| item.0);
+    assert_eq!(key_pins.len(), HOSTS);
+    let key_seconds = key_started.elapsed().as_secs_f64();
+
+    let enrollment_started = Instant::now();
+    let root = fs::read(ca.join("ca.der")).unwrap();
+    let receiver_tls = client_tls(root.clone());
+    let mut roots = RootCertStore::empty();
+    roots.add(root.into()).unwrap();
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+        .build()
+        .unwrap();
+    let mut peers = Vec::with_capacity(HOSTS);
+    let mut certificates = HashSet::new();
+    for (i, csr, key) in identities {
+        let host = hostname(i);
+        let input = json!({
+            "site":SITE,"host":host,"mode":"pull","status":"enabled","alias":"Fleet lab"
+        })
+        .to_string();
+        let (status, data, _) = admin_api(api, "/api/hosts", LAB_ADMIN, Some(&input)).await;
+        assert_eq!(status, StatusCode::OK);
+        let id = data["id"].as_i64().unwrap();
+        let token = stage(&db, SITE, &host, ca_pin).await;
+        let payload = serde_json::to_vec(&json!({"uuid":uuid(i),"host_name":host,"csr":csr}))
+            .unwrap();
+        assert_eq!(
+            request(
+                receiver,
+                receiver_tls.clone(),
+                "/fleet-lab/agent-receiver/register_existing_token",
+                &token,
+                payload,
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let row = db
+            .query_one(
+                "SELECT agent_uuid::text,certificate_der,encode(leaf_pin,'hex')
+                 FROM agent_registrations WHERE host_id=$1 AND revoked_at IS NULL",
+                &[&id],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, String>(0), uuid(i));
+        let cert: Vec<u8> = row.get(1);
+        let pin: String = row.get(2);
+        assert_eq!(
+            pin,
+            data_encoding::HEXLOWER.encode(digest(&SHA256, &cert).as_ref())
+        );
+        assert!(certificates.insert(pin.clone()));
+        let tls = Arc::new(
+            ServerConfig::builder_with_provider(provider.clone())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_client_cert_verifier(verifier.clone())
+                .with_single_cert(
+                    vec![CertificateDer::from(cert)],
+                    PrivatePkcs8KeyDer::from(key).into(),
+                )
+                .unwrap(),
+        );
+        peers.push(Peer {
+            listener: listeners[i].clone(),
+            tls,
+            host,
+            id,
+            leaf_pin: pin,
+        });
+    }
+    assert_eq!(certificates.len(), HOSTS);
+    let enrollment_seconds = enrollment_started.elapsed().as_secs_f64();
+    let indices: Vec<_> = (0..HOSTS).collect();
+    let discovery_seconds = wave(&peers, &indices, api, poller_pin, 10, false).await;
+    audit(&db, &HashMap::new()).await;
+    assert_eq!(
+        db.execute(
+            "UPDATE checks SET decision='active' WHERE site='fleet-lab' AND decision='new'",
+            &[],
+        )
+        .await
+        .unwrap(),
+        HOSTS as u64
+    );
+
+    let failed_before = failed_host_snapshot(&db).await;
+    let faults_seconds = wave(&peers, &indices, api, poller_pin, 20, true).await;
+    let mut expected = HashMap::new();
+    for i in 10..HOSTS {
+        expected.insert(hostname(i), vec![f64::from(20 + (i % 50) as u32)]);
+    }
+    audit(&db, &expected).await;
+    assert_eq!(failed_host_snapshot(&db).await, failed_before);
+    let retry: Vec<_> = (0..10).collect();
+    let retry_seconds = wave(&peers, &retry, api, poller_pin, 20, false).await;
+    for i in retry {
+        expected.insert(hostname(i), vec![f64::from(20 + (i % 50) as u32)]);
+    }
+    audit(&db, &expected).await;
+    let second_seconds = wave(&peers, &indices, api, poller_pin, 30, false).await;
+    for i in indices {
+        expected
+            .get_mut(&hostname(i))
+            .unwrap()
+            .push(f64::from(30 + (i % 50) as u32));
+    }
+    audit(&db, &expected).await;
+    for peer in peers.iter().take(5) {
+        let revoke = format!("/api/hosts/{}/agent-enrollment/revoke", peer.id);
+        let body = json!({"revision":1,"leaf_pin":peer.leaf_pin}).to_string();
+        assert_eq!(
+            admin_api(api, &revoke, LAB_ADMIN, Some(&body)).await.0,
+            StatusCode::NO_CONTENT
+        );
+        let path = format!("/api/hosts/{}/poll", peer.id);
+        assert_eq!(
+            admin_api(api, &path, LAB_ADMIN, Some("{}")).await.0,
+            StatusCode::CONFLICT
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), peer.listener.accept())
+                .await
+                .is_err()
+        );
+    }
+    audit(&db, &expected).await;
+    assert_eq!(
+        binary_sha.as_ref(),
+        digest(&SHA256, &fs::read(exe).unwrap()).as_ref()
+    );
+    server.kill().await.unwrap();
+    drain.await.unwrap().unwrap();
+    drop(db);
+    db_task.await.unwrap().unwrap();
+    println!(
+        "{}",
+        json!({
+            "profile":"native-mtls-manual-100", "hosts":HOSTS,
+            "distinct_rsa4096_keys":key_pins.len(), "distinct_leaf_pins":certificates.len(),
+            "max_parallel_polls":CONCURRENT, "discovery_polls":HOSTS,
+            "transport_eof_rejected":4, "wrong_certificate_rejected":3,
+            "wrong_hostname_rejected":3, "healthy_polls_during_fault":90,
+            "retry_success":10, "second_success":HOSTS, "samples":200,
+            "revoked_rejected_without_tcp":5, "exact_history_oracle":true,
+            "key_generation_seconds":key_seconds, "enrollment_seconds":enrollment_seconds,
+            "discovery_seconds":discovery_seconds, "fault_wave_seconds":faults_seconds,
+            "retry_seconds":retry_seconds, "second_seconds":second_seconds,
+            "server_binary_sha256":data_encoding::HEXLOWER.encode(binary_sha.as_ref()),
+            "synthetic_tls_peers":true, "manual_poll_not_scheduler":true,
+            "endurance_24h":false
+        })
+    );
+}

@@ -2227,3 +2227,6 @@ async fn restore_dual_site(
         "PASS pinned cmkagent dual-site database/PKI restore: {activated} prior and {activated} new samples; source and revocation unchanged"
     );
 }
+
+#[path = "agent_registration/fleet.rs"]
+mod fleet;
