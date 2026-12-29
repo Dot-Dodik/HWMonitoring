@@ -460,6 +460,16 @@ fn require_binary_lab() {
 #[tokio::test]
 #[ignore = "requires the pinned binary in a disposable network-none container"]
 async fn receiver_registers_pinned_binary_in_networkless_lab() {
+    verify_registered_endpoint("127.0.0.1").await;
+}
+
+#[tokio::test]
+#[ignore = "requires pinned binary and private IPv4 alias in network-none container"]
+async fn receiver_pulls_private_ipv4_in_networkless_lab() {
+    verify_registered_endpoint("192.168.250.10").await;
+}
+
+async fn verify_registered_endpoint(target_ip: &str) {
     use std::{process::Stdio, time::Duration};
 
     require_binary_lab();
@@ -476,7 +486,7 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
         LocalRole::Receiver("127.0.0.1"),
     )
     .unwrap();
-    let agent_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let agent_port = std::net::TcpListener::bind((target_ip, 0)).unwrap();
     let endpoint = agent_port.local_addr().unwrap();
     let setup = json!({
         "site":"site-a", "ca":ca, "poller":lab.dir.join("poller"),
@@ -515,7 +525,7 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
             .0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
-    host["pull_endpoint"] = json!(format!("192.168.250.10:{}", endpoint.port()));
+    host["pull_endpoint"] = json!(format!("192.168.250.11:{}", endpoint.port()));
     let (status, saved, _) =
         admin_api(admin_addr, "/api/hosts", LAB_ADMIN, Some(&host.to_string())).await;
     assert_eq!(status, StatusCode::OK);
@@ -765,7 +775,14 @@ async fn verify_binary_pull(
         .spawn()
         .unwrap();
     tokio::time::timeout(Duration::from_secs(15), async {
-        while TcpStream::connect(address).await.is_err() {
+        loop {
+            if let Ok(stream) = TcpStream::connect(address).await {
+                assert_eq!(
+                    stream.local_addr().unwrap().ip(),
+                    std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                );
+                break;
+            }
             assert!(agent.try_wait().unwrap().is_none());
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -786,29 +803,59 @@ async fn verify_binary_pull(
         })
         .unwrap()
     };
+    let policy = rustmon::agent_pull::PullNetworkPolicy::parse(
+        &["127.0.0.1/32".into(), "192.168.250.0/24".into()],
+        &[address.port()],
+    )
+    .unwrap();
     let mut wrong_pin = agent_pin;
     wrong_pin[0] ^= 1;
     assert!(connect(wrong_pin, uuid, "lab-node")
-        .fetch(address)
+        .fetch_dynamic(address, &policy)
         .await
         .is_err());
     assert!(connect(agent_pin, uuid, "other-node")
-        .fetch(address)
+        .fetch_dynamic(address, &policy)
         .await
         .is_err());
     let wrong_uuid = "00000000-0000-4000-8000-000000000003";
     assert!(connect(agent_pin, wrong_uuid, "lab-node")
-        .fetch(address)
+        .fetch_dynamic(address, &policy)
         .await
         .is_err());
+    if address.ip().is_loopback() {
+        assert!(connect(agent_pin, uuid, "lab-node")
+            .fetch(address)
+            .await
+            .is_ok());
+    } else {
+        assert_eq!(
+            connect(agent_pin, uuid, "lab-node")
+                .fetch(address)
+                .await
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        let denied = rustmon::agent_pull::PullNetworkPolicy::parse(&[], &[address.port()]).unwrap();
+        assert_eq!(
+            connect(agent_pin, uuid, "lab-node")
+                .fetch_dynamic(address, &denied)
+                .await
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
     let payload = connect(agent_pin, uuid, "lab-node")
-        .fetch(address)
+        .fetch_dynamic(address, &policy)
         .await
         .unwrap();
     assert!(payload.lines().any(|line| line == "Hostname: lab-node"));
     let settings = json!({
         "site": "site-a", "ca": ca, "poller": poller,
         "dynamic_ports":[address.port()],
+        "dynamic_cidrs":["127.0.0.1/32","192.168.250.0/24"],
         "ca_pin": data_encoding::HEXLOWER.encode(&ca_pin),
         "poller_pin": data_encoding::HEXLOWER.encode(&poller_pin)
     });

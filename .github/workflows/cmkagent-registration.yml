@@ -81,4 +81,34 @@ jobs:
             --env HOME=/tmp --env TMPDIR=/tmp --env PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin \
             --mount "type=bind,src=$RUNNER_TEMP/registration-lab,dst=/input,readonly" \
             --entrypoint /input/registration-test "$image" \
-            --ignored --test-threads=1 networkless_lab
+            --ignored --test-threads=1 --skip receiver_pulls_private_ipv4_in_networkless_lab networkless_lab
+      - name: Verify private IPv4 pull in a networkless namespace
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          image="$(docker image inspect "cmkagent-registration-lab:$GITHUB_RUN_ID" --format '{{.Id}}')"
+          cid="$(docker run -d --pull never --network none --read-only \
+            --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \
+            --pids-limit 128 --memory 512m --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 \
+            --env HOME=/tmp --env TMPDIR=/tmp --env PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin \
+            --mount "type=bind,src=$RUNNER_TEMP/registration-lab,dst=/input,readonly" \
+            --entrypoint /bin/sh "$image" -ec 'while [ ! -f /tmp/start-private-pull ]; do sleep 1; done; exec /input/registration-test --ignored --exact receiver_pulls_private_ipv4_in_networkless_lab')"
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$cid")" = none
+          pid="$(docker inspect --format '{{.State.Pid}}' "$cid")"
+          test "$pid" -gt 1
+          test "$(sudo readlink "/proc/$pid/ns/net")" != "$(readlink /proc/self/ns/net)"
+          # Change only the disposable container namespace; no bridge or external route.
+          test "$(sudo nsenter -t "$pid" -n ip -o link show | wc -l)" -eq 1
+          test -z "$(sudo nsenter -t "$pid" -n ip route show)"
+          sudo nsenter -t "$pid" -n ip addr add 192.168.250.10/32 dev lo
+          # The registration receiver is intentionally loopback-only. Select its
+          # registered source address when connecting to the private test alias.
+          sudo nsenter -t "$pid" -n ip route replace table local local 192.168.250.10/32 dev lo src 127.0.0.1
+          sudo nsenter -t "$pid" -n ip route get 192.168.250.10 | grep -F 'src 127.0.0.1'
+          test -z "$(sudo nsenter -t "$pid" -n ip route show default)"
+          docker exec "$cid" touch /tmp/start-private-pull
+          result="$(docker wait "$cid")"
+          docker logs "$cid"
+          test "$result" = 0
