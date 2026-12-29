@@ -2,6 +2,7 @@
 //! No production listener or default configuration uses this module yet.
 use crate::{
     agent_pki::{self, Fingerprint, LocalRole},
+    agent_pull::PullNetworkPolicy,
     agent_registration::{EnrollmentAuthority, RegisterError},
 };
 use http_body_util::{BodyExt, Full, Limited};
@@ -43,6 +44,7 @@ pub struct AgentReceiver {
     path: String,
     renewal_path: String,
     site: String,
+    name: String,
     authority: EnrollmentAuthority,
     db: Arc<Client>,
     tls: TlsAcceptor,
@@ -110,6 +112,7 @@ impl AgentReceiver {
             path: format!("/{}/agent-receiver/register_existing_token", config.site),
             renewal_path: format!("/{}/agent-receiver/renew_certificate/", config.site),
             site: config.site,
+            name: config.name,
             authority,
             db,
             tls: TlsAcceptor::from(Arc::new(tls)),
@@ -246,12 +249,38 @@ impl AgentReceiver {
     pub async fn run(
         self,
         listener: TcpListener,
-        mut shutdown: oneshot::Receiver<()>,
+        shutdown: oneshot::Receiver<()>,
     ) -> io::Result<()> {
-        if !listener.local_addr()?.ip().is_loopback() {
+        self.run_inner(listener, shutdown, None).await
+    }
+
+    /// Explicit private IPv4 lab only; validate the bind and each peer before TLS.
+    pub async fn run_private(
+        self,
+        listener: TcpListener,
+        shutdown: oneshot::Receiver<()>,
+        policy: PullNetworkPolicy,
+    ) -> io::Result<()> {
+        self.run_inner(listener, shutdown, Some(policy)).await
+    }
+
+    async fn run_inner(
+        self,
+        listener: TcpListener,
+        mut shutdown: oneshot::Receiver<()>,
+        policy: Option<PullNetworkPolicy>,
+    ) -> io::Result<()> {
+        let bind = listener.local_addr()?;
+        let allowed = match &policy {
+            None => bind.ip().is_loopback(),
+            Some(policy) => {
+                !bind.ip().is_loopback() && policy.allows(bind) && self.name == bind.ip().to_string()
+            }
+        };
+        if !allowed {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "receiver lab requires loopback",
+                "receiver address outside explicit lab policy",
             ));
         }
         let receiver = Arc::new(self);
@@ -267,10 +296,13 @@ impl AgentReceiver {
                     }
                 },
                 incoming = listener.accept() => {
-                    let (stream, _) = match incoming {
+                    let (stream, peer) = match incoming {
                         Ok(pair) => pair,
                         Err(error) => break Err(error),
                     };
+                    if policy.as_ref().is_some_and(|policy| !policy.allows_ip(peer.ip())) {
+                        continue;
+                    }
                     if window.elapsed() >= Duration::from_secs(1) {
                         window = Instant::now();
                         accepted = 0;

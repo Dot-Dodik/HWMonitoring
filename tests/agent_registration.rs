@@ -460,16 +460,16 @@ fn require_binary_lab() {
 #[tokio::test]
 #[ignore = "requires the pinned binary in a disposable network-none container"]
 async fn receiver_registers_pinned_binary_in_networkless_lab() {
-    verify_registered_endpoint("127.0.0.1").await;
+    verify_registered_endpoint("127.0.0.1", "127.0.0.1").await;
 }
 
 #[tokio::test]
 #[ignore = "requires pinned binary and private IPv4 alias in network-none container"]
 async fn receiver_pulls_private_ipv4_in_networkless_lab() {
-    verify_registered_endpoint("192.168.250.10").await;
+    verify_registered_endpoint("192.168.250.10", "192.168.250.20").await;
 }
 
-async fn verify_registered_endpoint(target_ip: &str) {
+async fn verify_registered_endpoint(target_ip: &str, receiver_ip: &str) {
     use std::{process::Stdio, time::Duration};
 
     require_binary_lab();
@@ -483,7 +483,7 @@ async fn verify_registered_endpoint(target_ip: &str) {
         &leaf,
         "site-a",
         ca_pin,
-        LocalRole::Receiver("127.0.0.1"),
+        LocalRole::Receiver(receiver_ip),
     )
     .unwrap();
     let agent_port = std::net::TcpListener::bind((target_ip, 0)).unwrap();
@@ -551,15 +551,41 @@ async fn verify_registered_endpoint(target_ip: &str) {
             ca_pin,
             leaf,
             leaf_pin,
-            name: "127.0.0.1".into(),
+            name: receiver_ip.into(),
         },
         db.clone(),
     )
     .unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind((receiver_ip, 0)).await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, shutdown) = oneshot::channel();
-    let receiver_task = tokio::spawn(receiver.run(listener, shutdown));
+    let private = !addr.ip().is_loopback();
+    let receiver_task = tokio::spawn(async move {
+        if private {
+            let policy = rustmon::agent_pull::PullNetworkPolicy::parse(
+                &["192.168.250.10/32".into(), "192.168.250.20/32".into()],
+                &[addr.port()],
+            )
+            .unwrap();
+            receiver.run_private(listener, shutdown, policy).await
+        } else {
+            receiver.run(listener, shutdown).await
+        }
+    });
+    if private {
+        // A locally bound address outside the allowlist must close before TLS.
+        let denied = tokio::net::TcpSocket::new_v4().unwrap();
+        denied.bind("192.168.250.30:0".parse().unwrap()).unwrap();
+        let mut denied = denied.connect(addr).await.unwrap();
+        let mut byte = [0; 1];
+        let result = tokio::time::timeout(Duration::from_secs(2), denied.read(&mut byte))
+            .await
+            .expect("out-of-policy peer must close before TLS");
+        assert!(
+            matches!(result, Ok(0))
+                || result.is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionReset)
+        );
+    }
 
     let agent_dir = lab.dir.join("agent");
     DirBuilder::new().mode(0o700).create(&agent_dir).unwrap();
@@ -567,7 +593,7 @@ async fn verify_registered_endpoint(target_ip: &str) {
     fs::write(
         &cfg,
         format!(
-            "[agent]\nhostname = \"lab-node\"\n[network]\nallowed_servers = \"127.0.0.1\"\nallow_all_private = false\n[ping]\nenabled = false\n[push]\nenabled = false\n[update]\nenabled = false\nallow_restart = false\n[tls]\nmode = \"required\"\nauto_import_legacy = false\nauto_renew = false\n[paths]\ndata_dir = \"{}\"\n",
+            "[agent]\nhostname = \"lab-node\"\n[network]\nallowed_servers = \"{receiver_ip}\"\nallow_all_private = false\n[ping]\nenabled = false\n[push]\nenabled = false\n[update]\nenabled = false\nallow_restart = false\n[tls]\nmode = \"required\"\nauto_import_legacy = false\nauto_renew = false\n[paths]\ndata_dir = \"{}\"\n",
             agent_dir.display()
         ),
     )
@@ -577,7 +603,8 @@ async fn verify_registered_endpoint(target_ip: &str) {
     let registry: serde_json::Value =
         serde_json::from_slice(&fs::read(agent_dir.join("registered_connections.json")).unwrap())
             .unwrap();
-    let connection = &registry["pull"]["127.0.0.1/site-a"];
+    let registry_key = format!("{receiver_ip}/site-a");
+    let connection = &registry["pull"][registry_key.as_str()];
     let uuid = connection["uuid"].as_str().unwrap();
     assert_eq!(
         connection["receiver_port"].as_u64(),
@@ -611,7 +638,7 @@ async fn verify_registered_endpoint(target_ip: &str) {
         &cfg,
         &ca,
         ca_pin,
-        (uuid, agent_pin),
+        (uuid, agent_pin, receiver_ip),
         agent_port,
         &db,
     )
@@ -638,7 +665,7 @@ async fn verify_registered_endpoint(target_ip: &str) {
     let registry: serde_json::Value =
         serde_json::from_slice(&fs::read(agent_dir.join("registered_connections.json")).unwrap())
             .unwrap();
-    let renewed = &registry["pull"]["127.0.0.1/site-a"];
+    let renewed = &registry["pull"][registry_key.as_str()];
     assert_eq!(renewed["uuid"], uuid);
     let (_, renewed_cert) =
         x509_parser::pem::parse_x509_pem(renewed["certificate"].as_str().unwrap().as_bytes())
@@ -736,13 +763,13 @@ async fn verify_binary_pull(
     cfg: &std::path::Path,
     ca: &std::path::Path,
     ca_pin: Fingerprint,
-    identity: (&str, Fingerprint),
+    identity: (&str, Fingerprint, &str),
     port: std::net::TcpListener,
     db: &Client,
 ) {
     use std::{process::Stdio, time::Duration};
 
-    let (uuid, agent_pin) = identity;
+    let (uuid, agent_pin, source_ip) = identity;
     let poller = ca.parent().unwrap().join("poller");
     let poller_pin = issue_local(ca, &poller, "site-a", ca_pin, LocalRole::Poller).unwrap();
     let address = port.local_addr().unwrap();
@@ -779,7 +806,7 @@ async fn verify_binary_pull(
             if let Ok(stream) = TcpStream::connect(address).await {
                 assert_eq!(
                     stream.local_addr().unwrap().ip(),
-                    std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                    source_ip.parse::<std::net::IpAddr>().unwrap()
                 );
                 break;
             }

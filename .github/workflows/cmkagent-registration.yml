@@ -6,6 +6,7 @@ on:
       - '.github/workflows/cmkagent-registration.yml'
       - 'tests/agent_registration.rs'
       - 'src/agent_receiver.rs'
+      - 'src/receiver_lab.rs'
       - 'src/agent_registration.rs'
       - 'src/agent_pki.rs'
       - 'src/agent_pull.rs'
@@ -103,10 +104,13 @@ jobs:
           test "$(sudo nsenter -t "$pid" -n ip -o link show | wc -l)" -eq 1
           test -z "$(sudo nsenter -t "$pid" -n ip route show)"
           sudo nsenter -t "$pid" -n ip addr add 192.168.250.10/32 dev lo
-          # The registration receiver is intentionally loopback-only. Select its
-          # registered source address when connecting to the private test alias.
-          sudo nsenter -t "$pid" -n ip route replace table local local 192.168.250.10/32 dev lo src 127.0.0.1
-          sudo nsenter -t "$pid" -n ip route get 192.168.250.10 | grep -F 'src 127.0.0.1'
+          sudo nsenter -t "$pid" -n ip addr add 192.168.250.20/32 dev lo
+          sudo nsenter -t "$pid" -n ip addr add 192.168.250.30/32 dev lo
+          # Distinct synthetic source addresses for agent enrollment and server pull.
+          sudo nsenter -t "$pid" -n ip route replace table local local 192.168.250.10/32 dev lo src 192.168.250.20
+          sudo nsenter -t "$pid" -n ip route replace table local local 192.168.250.20/32 dev lo src 192.168.250.10
+          sudo nsenter -t "$pid" -n ip route get 192.168.250.10 | grep -F 'src 192.168.250.20'
+          sudo nsenter -t "$pid" -n ip route get 192.168.250.20 | grep -F 'src 192.168.250.10'
           test -z "$(sudo nsenter -t "$pid" -n ip route show default)"
           docker exec "$cid" touch /tmp/start-private-pull
           result="$(docker wait "$cid")"

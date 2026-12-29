@@ -171,11 +171,17 @@ impl PullNetworkPolicy {
         let SocketAddr::V4(address) = address else {
             return false;
         };
-        let ip = u32::from(*address.ip());
-        self.ports.contains(&address.port())
-            && self.ranges.iter().any(|&(base, mask, prefix)| {
-                ip & mask == base && (prefix > 30 || (ip != base && ip != (base | !mask)))
-            })
+        self.ports.contains(&address.port()) && self.allows_ip((*address.ip()).into())
+    }
+
+    pub fn allows_ip(&self, ip: std::net::IpAddr) -> bool {
+        let std::net::IpAddr::V4(ip) = ip else {
+            return false;
+        };
+        let ip = u32::from(ip);
+        self.ranges.iter().any(|&(base, mask, prefix)| {
+            ip & mask == base && (prefix > 30 || (ip != base && ip != (base | !mask)))
+        })
     }
 
     pub fn cidrs(&self) -> Vec<String> {

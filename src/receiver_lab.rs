@@ -6,6 +6,7 @@ use axum::{
 };
 use rustmon::{
     agent_pki::Fingerprint,
+    agent_pull::PullNetworkPolicy,
     agent_receiver::{AgentReceiver, ReceiverConfig},
 };
 use serde::Deserialize;
@@ -19,6 +20,8 @@ const CONFIG_ENV: &str = "HWMON_AGENT_RECEIVER_LAB";
 pub(super) struct LabConfig {
     #[serde(default = "default_bind")]
     bind: SocketAddr,
+    #[serde(default)]
+    private_cidrs: Vec<String>,
     site: String,
     ca: PathBuf,
     ca_pin: String,
@@ -254,7 +257,7 @@ impl LabConfig {
             return None;
         }
         let config: Self = serde_json::from_str(value).ok()?;
-        if !config.bind.ip().is_loopback()
+        if !config.valid_bind()
             || !rustmon::valid_id(&config.site)
             || !config.ca.is_absolute()
             || !config.leaf.is_absolute()
@@ -264,6 +267,22 @@ impl LabConfig {
         pin(&config.ca_pin)?;
         pin(&config.leaf_pin)?;
         Some(config)
+    }
+
+    fn private_policy(&self) -> Option<PullNetworkPolicy> {
+        if self.private_cidrs.is_empty() || self.bind.ip().is_loopback() {
+            return None;
+        }
+        PullNetworkPolicy::parse(&self.private_cidrs, &[self.bind.port()])
+            .filter(|policy| policy.allows(self.bind))
+    }
+
+    fn valid_bind(&self) -> bool {
+        if self.private_cidrs.is_empty() {
+            self.bind.ip().is_loopback()
+        } else {
+            self.private_policy().is_some()
+        }
     }
 
     pub(super) fn load(role: &str) -> Option<Self> {
@@ -278,6 +297,7 @@ impl LabConfig {
     }
 
     pub(super) async fn run(self) -> std::io::Result<()> {
+        let policy = self.private_policy();
         let db = super::ingestion::connect().await;
         db.batch_execute("SET statement_timeout = '4s'")
             .await
@@ -296,7 +316,10 @@ impl LabConfig {
         let listener = TcpListener::bind(self.bind).await?;
         println!("Agent receiver lab listening on {}", listener.local_addr()?);
         let (_stop, shutdown) = oneshot::channel();
-        receiver.run(listener, shutdown).await
+        match policy {
+            Some(policy) => receiver.run_private(listener, shutdown, policy).await,
+            None => receiver.run(listener, shutdown).await,
+        }
     }
 }
 
@@ -321,7 +344,18 @@ mod tests {
         assert!(LabConfig::parse(&fixture.to_string()).is_some());
         fixture["bind"] = "0.0.0.0:8001".into();
         assert!(LabConfig::parse(&fixture.to_string()).is_none());
+        fixture["bind"] = "192.168.250.20:8001".into();
+        assert!(LabConfig::parse(&fixture.to_string()).is_none());
+        fixture["private_cidrs"] = serde_json::json!(["192.168.250.20/32", "192.168.250.10/32"]);
+        assert!(LabConfig::parse(&fixture.to_string()).is_some());
+        fixture["bind"] = "192.168.250.21:8001".into();
+        assert!(LabConfig::parse(&fixture.to_string()).is_none());
+        fixture["bind"] = "0.0.0.0:8001".into();
+        assert!(LabConfig::parse(&fixture.to_string()).is_none());
+        fixture["bind"] = "192.168.250.20:0".into();
+        assert!(LabConfig::parse(&fixture.to_string()).is_none());
         fixture["bind"] = "127.0.0.1:8001".into();
+        fixture["private_cidrs"] = serde_json::json!([]);
         fixture["ca_pin"] = "not-a-pin".into();
         assert!(LabConfig::parse(&fixture.to_string()).is_none());
     }
