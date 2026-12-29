@@ -1293,6 +1293,21 @@ async function test() {
   await wait(() => extra().cells[1].textContent === "ignored");
   $("modal").close();
   $("addHost").click();
+  assert.equal($("mode").value, "pull");
+  assert.equal($("pullNetwork").hidden, false);
+  assert.equal($("pullNetwork").disabled, false);
+  assert.equal($("pullPort").value, "6556");
+  assert.equal($("pullHelp").hidden, false);
+  assert.equal($("modeHelp").hidden, true);
+  $("mode").value = "push";
+  $("mode").dispatchEvent(new w.Event("change", {bubbles:true}));
+  assert.equal($("pullNetwork").hidden, true);
+  assert.equal($("pullNetwork").disabled, true);
+  assert.equal($("modeHelp").hidden, false);
+  assert.match($("modeHelp").textContent, /perangkat lapangan/);
+  $("mode").value = "pull";
+  $("mode").dispatchEvent(new w.Event("change", {bubbles:true}));
+  assert.equal($("pullNetwork").hidden, false);
   $("siteName").value = "ui";
   $("hostName").value = "ui-test-01";
   $("alias").value = "<b>preview</b>";
@@ -1312,6 +1327,10 @@ async function test() {
   assert.equal(lookupHost.status, 200);
   assert.deepEqual(await lookupHost.json(), []);
   $("addHost").click();
+  assert.equal($("mode").value, "pull");
+  // This fixture has no configured pull target. Explicitly select Push.
+  $("mode").value = "push";
+  $("mode").dispatchEvent(new w.Event("change", {bubbles:true}));
   $("siteName").value = "ui";
   $("hostName").value = "ui-test-01";
   $("hostForm").requestSubmit();
@@ -1321,6 +1340,8 @@ async function test() {
     () => $("editHost") && $("content").textContent.includes("ui-test-01"),
   );
   $("editHost").click();
+  assert.equal($("mode").value, "push");
+  assert.equal($("pullNetwork").hidden, true);
   $("hostForm").requestSubmit();
   assert.match($("hostError").textContent, /Tidak ada perubahan/);
   $("managedStatus").value = "archived";
@@ -1336,6 +1357,7 @@ async function test() {
     return record;
   };
   const {id,revision,site,host,mode,status} = await currentHost();
+  assert.equal(mode, "push");
   const changed = await fetch(url + "/api/hosts", {
     method: "POST", headers: {...auth,"Content-Type":"application/json"},
     body: JSON.stringify({id, revision, site, host, mode, status, alias:"Other admin"})
