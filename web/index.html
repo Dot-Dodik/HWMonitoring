@@ -1061,7 +1061,7 @@
             : res.status === 409
               ? "Data sudah berubah, host duplikat atau mode tidak sesuai. Muat ulang."
               : res.status === 422
-                ? "Target Pull belum terdaftar atau alamat tidak sesuai dengan PULL_TARGETS."
+                ? "Target Pull belum terotorisasi atau alamat tidak sesuai dengan kebijakan server."
                 : [502, 504].includes(res.status)
                   ? "Agen pull belum merespons. Periksa konfigurasi dan identitas host."
                   : "API error " + res.status,
@@ -3088,10 +3088,10 @@
  <div class="hostFields"><label>IPv4 agen<input id="pullIPv4" placeholder="192.168.250.10" maxlength="15" autocomplete="off"></label>
  <label>Port agen<input id="pullPort" type="number" min="1" max="65535" value="6556"></label></div>
  <p id="savedPullEndpoint" class="muted" hidden></p>
- <p class="muted">Masukkan IPv4 untuk mencocokkan alamat dengan target server. Kosongkan untuk memakai pemetaan yang sudah ada, termasuk DNS. Port hanya digunakan bersama IPv4.</p>
+ <p class="muted">Masukkan IPv4 dan port agen yang diizinkan server. Target mTLS dinamis saat ini hanya tersedia untuk lab loopback. Kosongkan untuk mempertahankan pemetaan yang sudah tersimpan.</p>
  </fieldset>
  <p id="modeHelp" class="muted"></p>
- <p id="pullHelp" class="muted">Untuk perangkat di LAN, gunakan Pull. Server mengambil data sesuai jadwal. Gunakan nama host yang terdaftar di PULL_TARGETS. Setelah disimpan, pilih Rescan lalu Accept All. Pause dan arsip menghentikan monitoring tanpa menghapus riwayat.</p>
+ <p id="pullHelp" class="muted">Untuk perangkat di LAN, gunakan Pull. Server mengambil data sesuai jadwal. Gunakan pemetaan server atau target mTLS lab yang sudah diotorisasi. Setelah disimpan, pilih Rescan lalu Accept All. Pause dan arsip menghentikan monitoring tanpa menghapus riwayat.</p>
  <button class="green">Tinjau perubahan</button></form>
  <section id="hostPreview" hidden>
  <h3>Pratinjau perubahan</h3>

@@ -476,29 +476,36 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
         LocalRole::Receiver("127.0.0.1"),
     )
     .unwrap();
+    let agent_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = agent_port.local_addr().unwrap();
     let setup = json!({
         "site":"site-a", "ca":ca, "poller":lab.dir.join("poller"),
+        "dynamic_ports":[endpoint.port()],
         "ca_pin":data_encoding::HEXLOWER.encode(&ca_pin),
         "poller_pin":"ab".repeat(32)
     });
-    let (mut bootstrap, admin_addr) = candidate_server(
-        &lab.dir,
-        "site-a/lab-node=cmkagent-mtls:127.0.0.1:6556",
-        &setup,
-        None,
-        false,
-    )
-    .await;
-    let host = json!({
+    let (mut bootstrap, admin_addr) =
+        candidate_server(&lab.dir, "", &setup, None, false).await;
+    let mut host = json!({
         "site":"site-a", "host":"lab-node", "mode":"pull",
-        "status":"enabled", "alias":"Synthetic mTLS discovery"
-    })
-    .to_string();
+        "status":"enabled", "alias":"Synthetic mTLS discovery",
+        "pull_endpoint":format!("127.0.0.2:{}", endpoint.port())
+    });
     assert_eq!(
-        admin_api(admin_addr, "/api/hosts", LAB_ADMIN, Some(&host))
+        admin_api(admin_addr, "/api/hosts", LAB_ADMIN, Some(&host.to_string()))
             .await
             .0,
-        StatusCode::OK
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    host["pull_endpoint"] = json!(endpoint.to_string());
+    let (status, saved, _) =
+        admin_api(admin_addr, "/api/hosts", LAB_ADMIN, Some(&host.to_string())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["dynamic_pull_endpoint"], endpoint.to_string());
+    let poll = format!("/api/hosts/{}/poll", saved["id"]);
+    assert_eq!(
+        admin_api(admin_addr, &poll, LAB_ADMIN, Some("{}")).await.0,
+        StatusCode::CONFLICT
     );
     bootstrap.kill().await.unwrap();
     db.execute(
@@ -571,7 +578,7 @@ async fn receiver_registers_pinned_binary_in_networkless_lab() {
         .get(0);
     assert_eq!(count, 0);
     let agent_pin = digest(&SHA256, &cert.contents).as_ref().try_into().unwrap();
-    verify_binary_pull(&agent_dir, &cfg, &ca, ca_pin, uuid, agent_pin, &db).await;
+    verify_binary_pull(&agent_dir, &cfg, &ca, ca_pin, (uuid, agent_pin), agent_port, &db).await;
     let renewed = tokio::time::timeout(
         Duration::from_secs(15),
         tokio::process::Command::new("/input/cmkagent")
@@ -692,15 +699,15 @@ async fn verify_binary_pull(
     cfg: &std::path::Path,
     ca: &std::path::Path,
     ca_pin: Fingerprint,
-    uuid: &str,
-    agent_pin: Fingerprint,
+    identity: (&str, Fingerprint),
+    port: std::net::TcpListener,
     db: &Client,
 ) {
     use std::{process::Stdio, time::Duration};
 
+    let (uuid, agent_pin) = identity;
     let poller = ca.parent().unwrap().join("poller");
     let poller_pin = issue_local(ca, &poller, "site-a", ca_pin, LocalRole::Poller).unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = port.local_addr().unwrap();
     let config = fs::read_to_string(cfg).unwrap().replace(
         "hostname = \"lab-node\"",
@@ -774,12 +781,12 @@ async fn verify_binary_pull(
     assert!(payload.lines().any(|line| line == "Hostname: lab-node"));
     let settings = json!({
         "site": "site-a", "ca": ca, "poller": poller,
+        "dynamic_ports":[address.port()],
         "ca_pin": data_encoding::HEXLOWER.encode(&ca_pin),
         "poller_pin": data_encoding::HEXLOWER.encode(&poller_pin)
     });
-    let target = format!("site-a/lab-node=cmkagent-mtls:{address}");
     let (mut scheduler, admin_addr) =
-        candidate_server(ca.parent().unwrap(), &target, &settings, None, true).await;
+        candidate_server(ca.parent().unwrap(), "", &settings, None, true).await;
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let stored: bool = db

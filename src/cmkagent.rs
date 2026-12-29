@@ -177,6 +177,8 @@ pub struct PullLab {
     ca_pin: String,
     poller: std::path::PathBuf,
     poller_pin: String,
+    #[serde(default)]
+    pub dynamic_ports: Vec<u16>,
 }
 
 #[cfg(unix)]
@@ -193,7 +195,9 @@ impl PullLab {
                 && config.ca.is_absolute()
                 && config.poller.is_absolute()
                 && super::receiver_lab::pin(&config.ca_pin).is_some()
-                && super::receiver_lab::pin(&config.poller_pin).is_some(),
+                && super::receiver_lab::pin(&config.poller_pin).is_some()
+                && config.dynamic_ports.len() <= 32
+                && config.dynamic_ports.iter().all(|port| *port != 0),
             "invalid pull lab identity configuration"
         );
         Some(config)

@@ -235,7 +235,7 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48)") != "32":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49)") != "33":
         raise RuntimeError("missing migrations")
     if request("auth-policy", admin) != {
         "revision": 1, "google_oidc_enabled": False, "totp_enabled": False
@@ -514,15 +514,15 @@ def poll_window_check(sql):
         CREATE FUNCTION pg_temp.targets() RETURNS text[] LANGUAGE SQL AS $targets$
             SELECT array_agg('window/node-'||n) FROM generate_series(1,10000) n WHERE n<>6
         $targets$;
-        PREPARE take_hosts(text[]) AS """ + claim + """;
-        EXECUTE take_hosts(pg_temp.targets());
-        EXECUTE take_hosts(pg_temp.targets());
+        PREPARE take_hosts(text[],text,text[]) AS """ + claim + """;
+        EXECUTE take_hosts(pg_temp.targets(), '', ARRAY[]::text[]);
+        EXECUTE take_hosts(pg_temp.targets(), '', ARRAY[]::text[]);
         SELECT count(*) FROM monitored_hosts WHERE next_poll=now()+interval '60 seconds';
         ROLLBACK;
     """).splitlines()
     assert result[-1] == "32", result[-1:]
     for batch, start in enumerate((7, 23)):
-        expected = {f"window|node-{i}|1" for i in range(start, start+16)}
+        expected = {f"window|node-{i}|1|" for i in range(start, start+16)}
         assert set(result[16*batch:16*(batch+1)]) == expected, result
     print("PASS 10000 synthetic candidates, two disjoint poll windows and hybrid eligibility")
 

@@ -1196,6 +1196,17 @@ async fn main() {
                 .await
                 .expect("validated pull endpoint storage");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (49) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("dynamic pull migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../dynamic-pull.sql"))
+                .await
+                .expect("authorized dynamic lab pull");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();
@@ -1206,7 +1217,8 @@ async fn main() {
             !std::env::var("PULL_TARGETS")
                 .unwrap_or_default()
                 .trim()
-                .is_empty(),
+                .is_empty()
+                || !pull.dynamic_policy().1.is_empty(),
             "worker requires targets"
         );
     }
