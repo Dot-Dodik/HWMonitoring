@@ -528,9 +528,10 @@ async fn m_tls_fleet_100_distinct_identities_and_faults() {
     )
     .await;
     let mut copy_stdout = copy_server.stdout.take().unwrap();
-    let copy_drain = tokio::spawn(async move {
-        tokio::io::copy(&mut copy_stdout, &mut tokio::io::sink()).await
-    });
+    let copy_drain =
+        tokio::spawn(
+            async move { tokio::io::copy(&mut copy_stdout, &mut tokio::io::sink()).await },
+        );
     let copy_exe = format!("/proc/{}/exe", copy_server.id().unwrap());
     assert_eq!(
         binary_sha.as_ref(),
