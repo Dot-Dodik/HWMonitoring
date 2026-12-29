@@ -100,13 +100,15 @@ def exercise(port, agent, _admin, sql, _server):
 
 def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=True, cadence=False):
     """Run pinned native agents in bounded waves; fault mode also exercises the real spool."""
-    assert (host_count, fault) in ((100, True), (1000, True), (10000, False))
+    assert (host_count, fault) in ((100, True), (1000, True), (10000, False), (10000, True))
     assert not cadence or (host_count == 10000 and not fault)
     from benchmark_storage import binary_digest, state_digest
 
     hosts = [f"spool-{i:04d}" for i in range(host_count)]
     lost_hosts = set(hosts[::2]) if fault else set()
-    clients = 128 if cadence else 10 if host_count == 100 else 20
+    large_fault = fault and host_count == 10000
+    natural_stale = not fault or large_fault
+    clients = 128 if cadence or large_fault else 10 if host_count == 100 else 20
     rounds = 2 if cadence else 1
     upstream_limit = min(clients, 48)
     launched = inflight = peak_inflight = 0
@@ -122,6 +124,9 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
     upstream_active = peak_upstream = 0
     receipts = {host: [] for host in hosts}
     wave_starts, wave_metrics = [], []
+    offline_wave_seconds = []
+    retry_wave_seconds = None
+    replay_receipts = []
 
     def send(path, body, stamp):
         nonlocal upstream_active, peak_upstream
@@ -168,6 +173,8 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
                 forwarded[host].append((self.path, stamp, body, status))
                 if self.path == "/api/ingest":
                     receipts[host].append(elapsed_ms)
+                else:
+                    replay_receipts.append(elapsed_ms)
                 if self.path == "/api/replay" and status == 204 and host in lost_hosts and host not in lost:
                     lost.add(host)
                     self.close_connection = True
@@ -224,7 +231,9 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
         start = time.monotonic()
         if fault:
             for count in (1, 2):
+                wave_started = time.monotonic()
                 list(pool.map(lambda h: launch(h, False), hosts))
+                offline_wave_seconds.append(round(time.monotonic() - wave_started, 3))
                 assert all(len(queued(h)) == count for h in hosts)
         backlog = {host: queued(host) for host in hosts}
         if fault:
@@ -265,9 +274,16 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
             assert lost == lost_hosts
             assert all(queued(h) == (backlog[h] if h in lost_hosts else []) for h in hosts)
             if fault:
-                assert sql("SELECT count(*) FROM samples") == str((3 * host_count - len(lost_hosts)) * 3)
+                # Each unaffected host committed one fresh and two historical
+                # reports; an affected host committed only fresh + first replay.
+                committed = (3 * host_count - len(lost_hosts)) * 3
+                assert sql("SELECT count(*),count(DISTINCT (check_id,sample_ms)) FROM samples") == (
+                    f"{committed}|{committed}")
+                assert sql("SELECT count(*) FROM monitored_hosts") == str(host_count)
                 # Exactly one committed replay has lost its ACK for each affected host.
+                retry_started = time.monotonic()
                 list(pool.map(lambda h: launch(h, True), sorted(lost_hosts)))
+                retry_wave_seconds = round(time.monotonic() - retry_started, 3)
             assert all(not queued(h) for h in hosts)
             report_wave_seconds = time.monotonic() - recovered
         finally:
@@ -314,6 +330,8 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
         historical_reports = host_count * 2 if fault else 0
         unique_samples = (fresh_reports + historical_reports) * 3
         assert len(expected) == unique_samples
+        assert len(replay_receipts) == historical_reports + len(lost_hosts)
+        assert sum(map(len, receipts.values())) == fresh_reports
         assert launched == host_count * rounds + historical_reports + len(lost_hosts)
         assert inflight == 0 and 1 < peak_inflight <= clients
 
@@ -355,7 +373,7 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
                 stamps = ",".join(f"('{h}',{ts})" for h, ts in sorted(latest.items()) if h in batch)
                 if stale:
                     state_condition = "c.state='UNKNOWN' AND c.seen<now()-interval '180 seconds'"
-                elif fault:
+                elif not natural_stale:
                     state_condition = "c.state=s.state"
                 else:
                     # Long native wave: reports age on a single runner. The
@@ -388,7 +406,7 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
 
         audit()
         stale_wait = 0.0
-        if not fault:
+        if natural_stale:
             # Wait for the actual 180-second stale window and maintenance
             # tick, not an SQL rewrite of timestamps or a shortened timeout.
             # This also gives the digest a stable baseline before replay.
@@ -410,10 +428,16 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
         sample_hash = sql("""SELECT encode(sha256(convert_to(string_agg(to_jsonb(s)::text,chr(10)
             ORDER BY check_id,sample_ms),'UTF8')),'hex') FROM samples s""")
         assert len(sample_hash) == 64
+        explicit_replay_started = time.monotonic()
         if fault:
-            for host in hosts:
+            def duplicate_backlog(host):
                 for stamp, body in backlog[host]:
                     assert send("/api/replay", body, stamp) == 204
+            if large_fault:
+                list(pool.map(duplicate_backlog, hosts))
+            else:
+                for host in hosts:
+                    duplicate_backlog(host)
         else:
             # Re-submit the exact fresh report with its original timestamp.
             # Use /api/replay, never a new sample or a mutated receipt.
@@ -421,7 +445,8 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
                 for _, stamp, body, _ in forwarded[host]:
                     assert send("/api/replay", body, stamp) == 204
             list(pool.map(duplicate, hosts))
-        audit(stale=not fault)
+        explicit_replay_seconds = time.monotonic() - explicit_replay_started
+        audit(stale=natural_stale)
         assert state_digest(sql) == before
         assert sql("""SELECT encode(sha256(convert_to(string_agg(to_jsonb(s)::text,chr(10)
             ORDER BY check_id,sample_ms),'UTF8')),'hex') FROM samples s""") == sample_hash
@@ -436,18 +461,27 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
                    and not w["unknown_active_checks_at_boundary"] for w in wave_metrics)
                and all(120-.001 <= gap <= 121 for gap in wave_gaps)) if cadence else None
         assert upstream_active == 0 and peak_upstream <= upstream_limit
-        print(json.dumps(dict(profile="native-agent-spool-fleet" if fault else
+        print(json.dumps(dict(profile="native-agent-spool-10k" if large_fault else
+            "native-agent-spool-fleet" if fault else
             "native-agent-cadence-10k" if cadence else "native-agent-ingest-10k",
             hosts=len(hosts), agent_processes=launched, max_parallel_launches=clients,
             upstream_limit=upstream_limit, peak_upstream_requests=peak_upstream,
             rounds=rounds, waves=wave_metrics, wave_start_gaps_seconds=wave_gaps,
+            offline_wave_seconds=offline_wave_seconds,
+            recovery_first_wave_seconds=round(wave_duration,3) if fault else None,
+            retry_wave_seconds=retry_wave_seconds,
+            replay_receipt_p95_ms=percentile(replay_receipts,.95) if replay_receipts else None,
+            replay_receipt_p99_ms=percentile(replay_receipts,.99) if replay_receipts else None,
+            explicit_replay_seconds=round(explicit_replay_seconds,3),
             wave_target_120s_met=met, host_interval_p95_seconds=percentile(intervals,.95) if intervals else None,
             host_interval_p99_seconds=percentile(intervals,.99) if intervals else None,
             host_interval_max_seconds=max(intervals) if intervals else None,
             hosts_sample_interval_over_120s=sum(x>120 for x in intervals) if intervals else None,
             runner_logical_cpus=os.cpu_count(),
             peak_inflight_launches=peak_inflight, connection_refused=historical_reports,
-            offline_files=historical_reports, replay_ack_lost=len(lost),
+            offline_files=historical_reports,
+            offline_payload_bytes=sum(len(body) for items in backlog.values() for _, body in items),
+            replay_ack_lost=len(lost),
             fresh_reports=fresh_reports, historical_reports=historical_reports,
             replay_requests_including_lost_and_retry=historical_reports+len(lost),
             explicit_duplicate_replay_requests=historical_reports if fault else fresh_reports,
@@ -455,7 +489,7 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
             current_samples=fresh_reports*3, active_services=host_count*3,
             pending_discovered_services=len(pending), pending_samples=0, backlog_drained=True,
             exact_values_timestamps_units_and_historical_states=True,
-            sample_and_live_state_unchanged=True, stale_active_checks_verified=0 if fault else host_count*3,
+            sample_and_live_state_unchanged=True, stale_active_checks_verified=host_count*3 if natural_stale else 0,
             natural_stale_wait_seconds=round(stale_wait,3),
             agent_executable_sha256=agent_sha, agent_build_profile=build_profile, agent_executed_pinned_elf_fd=True,
             server_binary_sha256=server_sha,
@@ -471,14 +505,18 @@ if __name__ == "__main__":
     parser.add_argument("--scale", type=int, choices=(1000, 10000))
     parser.add_argument("--cadence", action="store_true",
                         help="two native 10000-host waves at the real 120-second target")
+    parser.add_argument("--spool", action="store_true",
+                        help="10,000 native hosts, two refused reports and recovery with lost replay ACK")
     args = parser.parse_args()
-    if args.cadence and args.scale != 10000:
-        parser.error("--cadence requires --scale 10000")
+    if (args.cadence or args.spool) and args.scale != 10000:
+        parser.error("--cadence and --spool require --scale 10000")
+    if args.cadence and args.spool:
+        parser.error("--cadence and --spool are separate profiles")
     if args.scale is None:
         with tempfile.TemporaryDirectory() as directory:
             run(Path(directory), exercise)
         selected = fleet_exercise
     else:
-        selected = partial(fleet_exercise, host_count=args.scale, fault=args.scale == 1000, cadence=args.cadence)
+        selected = partial(fleet_exercise, host_count=args.scale, fault=args.scale == 1000 or args.spool, cadence=args.cadence)
     with tempfile.TemporaryDirectory() as directory:
         run(Path(directory), selected)

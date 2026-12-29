@@ -229,6 +229,8 @@ jobs:
             profile: single
           - hosts: 10000
             profile: cadence
+          - hosts: 10000
+            profile: spool
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -258,6 +260,8 @@ jobs:
           export PATH="$(pg_config --bindir):$PATH"
           if [ "${{ matrix.profile }}" = cadence ]; then
             python3 scripts/test-agent-network-recovery.py --scale 10000 --cadence
+          elif [ "${{ matrix.hosts }}" = 10000 ] && [ "${{ matrix.profile }}" = spool ]; then
+            python3 scripts/test-agent-network-recovery.py --scale 10000 --spool
           else
             python3 scripts/test-agent-network-recovery.py --scale ${{ matrix.hosts }}
           fi
