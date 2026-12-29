@@ -256,7 +256,11 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
                     value = float(data[field])
                     assert math.isfinite(value) and 0 <= value <= 100
                     key = (host, service, stamp)
-                    row = (value, path == "/api/ingest")
+                    # Core usage metrics use inclusive WARN=80/CRIT=95.
+                    # Historical replay must leave the sample state NULL.
+                    state = ("CRIT" if value >= 95 else "WARN" if value >= 80 else "OK"
+                             ) if path == "/api/ingest" else None
+                    row = (value, state)
                     assert key not in expected or expected[key] == row
                     expected[key] = row
         fresh_reports = host_count + len(lost_hosts)
@@ -266,7 +270,7 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
         assert launched == host_count + historical_reports + len(lost_hosts)
         assert inflight == 0 and 1 < peak_inflight <= clients
 
-        def audit():
+        def audit(*, stale=False):
             # Bound each SQL argument below Linux's per-argument size limit.
             # A complete per-host oracle plus exact global counts also rejects
             # an extra row outside any expected host set.
@@ -276,12 +280,14 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
             for offset in range(0, host_count, 100):
                 batch = set(hosts[offset:offset + 100])
                 host_literals = ",".join(f"'{h}'" for h in sorted(batch))
-                values = ",".join(f"('{h}','{svc}',{ts},'{value!r}'::float8,{str(active).lower()})"
-                                  for (h, svc, ts), (value, active) in sorted(expected.items())
-                                  if h in batch)
+                values = ",".join(
+                    f"('{h}','{svc}',{ts},'{value!r}'::float8,"
+                    + ("NULL::text" if state is None else f"'{state}'::text") + ")"
+                    for (h, svc, ts), (value, state) in sorted(expected.items()) if h in batch)
+
                 assert len(values.encode()) < 100000
-                mismatches = sql(f"""WITH expected(host,service,stamp,value,active) AS (VALUES {values}),
-                    actual AS (SELECT c.host,c.service,s.sample_ms,s.value,s.state,s.ts
+                mismatches = sql(f"""WITH expected(host,service,stamp,value,state) AS (VALUES {values}),
+                    actual AS (SELECT c.host,c.service,s.sample_ms,s.value,s.state,s.ts,s.unit
                      FROM samples s JOIN checks c ON c.id=s.check_id
                      WHERE c.site='spoollab' AND c.host IN ({host_literals}))
                     SELECT count(*) FILTER (WHERE a.host IS NULL),
@@ -291,19 +297,33 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
                      count(*) FILTER (WHERE a.host IS NOT NULL AND e.host IS NOT NULL
                          AND a.ts IS DISTINCT FROM to_timestamp(e.stamp::bigint/1000.0)),
                      count(*) FILTER (WHERE a.host IS NOT NULL AND e.host IS NOT NULL
-                         AND (a.state IS NOT NULL) IS DISTINCT FROM e.active),
+                         AND a.state IS DISTINCT FROM e.state),
+                     count(*) FILTER (WHERE a.host IS NOT NULL AND a.unit IS DISTINCT FROM '%'),
                      coalesce(max(abs(a.value-e.value)),0)
                     FROM expected e FULL JOIN actual a
                      ON a.host=e.host AND a.service=e.service AND a.sample_ms=e.stamp""")
                 fields = mismatches.split("|")
-                assert len(fields) == 6 and fields[:5] == ["0"] * 5, (
-                    "sample audit missing|unexpected|value|timestamp|state|max_abs_value_delta", mismatches)
+                assert len(fields) == 7 and fields[:6] == ["0"] * 6, (
+                    "sample audit missing|unexpected|value|timestamp|state|unit|max_abs_value_delta", mismatches)
                 stamps = ",".join(f"('{h}',{ts})" for h, ts in sorted(latest.items()) if h in batch)
-                assert sql(f"""WITH expected(host,stamp) AS (VALUES {stamps})
+                if stale:
+                    state_condition = "c.state='UNKNOWN' AND c.seen<now()-interval '180 seconds'"
+                elif fault:
+                    state_condition = "c.state=s.state"
+                else:
+                    # Long native wave: reports age on a single runner. The
+                    # real 15-second maintenance loop can change an expired
+                    # current check to UNKNOWN, never its historical sample.
+                    state_condition = """(c.state=s.state OR
+                     (c.state='UNKNOWN' AND c.seen<now()-interval '180 seconds'))"""
+                matched = sql(f"""WITH expected(host,stamp) AS (VALUES {stamps})
                     SELECT count(*) FROM checks c JOIN expected e ON e.host=c.host
                     JOIN samples s ON s.check_id=c.id AND s.sample_ms=e.stamp
                     WHERE c.site='spoollab' AND c.value IS NOT DISTINCT FROM s.value
-                     AND c.state=s.state AND c.decision='active'""") == str(len(batch) * 3)
+                     AND c.unit=s.unit AND c.seen>=s.ts-interval '1 second'
+                     AND c.seen<=s.ts+interval '180 seconds'
+                     AND ({state_condition}) AND c.decision='active'""")
+                assert matched == str(len(batch) * 3), ("latest audit", offset, matched, len(batch)*3, stale)
                 fixtures = ",".join(f"('{h}','{svc}','{decision}')"
                                    for h, svc, decision in sorted(inventory) if h in batch)
                 assert sql(f"""WITH expected(host,service,decision) AS (VALUES {fixtures}),
@@ -320,6 +340,25 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
             assert sql("SELECT count(*) FROM monitored_hosts") == str(host_count)
 
         audit()
+        stale_wait = 0.0
+        if not fault:
+            # Wait for the actual 180-second stale window and maintenance
+            # tick, not an SQL rewrite of timestamps or a shortened timeout.
+            # This also gives the digest a stable baseline before replay.
+            entered = time.monotonic()
+            deadline = entered + 225
+            expected_stale = f"{host_count*3}|{host_count*3}|{host_count*3}"
+            while True:
+                counts = sql("""SELECT count(*) FILTER (WHERE seen<now()-interval '180 seconds'),
+                    count(*) FILTER (WHERE state='UNKNOWN'),count(*)
+                    FROM checks WHERE site='spoollab' AND decision='active'""")
+                if counts == expected_stale:
+                    break
+                if time.monotonic() >= deadline:
+                    raise AssertionError(("natural stale transition", counts, expected_stale))
+                time.sleep(3)
+            stale_wait = time.monotonic() - entered
+            audit(stale=True)
         before = state_digest(sql)
         sample_hash = sql("""SELECT encode(sha256(convert_to(string_agg(to_jsonb(s)::text,chr(10)
             ORDER BY check_id,sample_ms),'UTF8')),'hex') FROM samples s""")
@@ -335,7 +374,7 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
                 _, stamp, body, _ = forwarded[host][0]
                 assert send("/api/replay", body, stamp) == 204
             list(pool.map(duplicate, hosts))
-        audit()
+        audit(stale=not fault)
         assert state_digest(sql) == before
         assert sql("""SELECT encode(sha256(convert_to(string_agg(to_jsonb(s)::text,chr(10)
             ORDER BY check_id,sample_ms),'UTF8')),'hex') FROM samples s""") == sample_hash
@@ -354,7 +393,9 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
             replay_ack_retry_duplicates=len(lost), unique_samples=unique_samples,
             current_samples=fresh_reports*3, active_services=host_count*3,
             pending_discovered_services=len(pending), pending_samples=0, backlog_drained=True,
-            exact_values_and_timestamps=True, sample_and_live_state_unchanged=True,
+            exact_values_timestamps_units_and_historical_states=True,
+            sample_and_live_state_unchanged=True, stale_active_checks_verified=0 if fault else host_count*3,
+            natural_stale_wait_seconds=round(stale_wait,3),
             agent_executable_sha256=agent_sha, agent_build_profile=build_profile, agent_executed_pinned_elf_fd=True,
             server_binary_sha256=server_sha,
             offline_seconds=round(refused_seconds,3),
