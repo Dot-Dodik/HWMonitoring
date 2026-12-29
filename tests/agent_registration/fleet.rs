@@ -443,6 +443,161 @@ async fn m_tls_fleet_100_distinct_identities_and_faults() {
     );
     server.kill().await.unwrap();
     drain.await.unwrap().unwrap();
+
+    // v20: restore the entire registry, PKI and history into an independent
+    // cluster; peers retain their original keys and never enroll again.
+    let recovery_started = Instant::now();
+    let source_inventory = recovery_inventory(&db).await;
+    let dump = lab.dir.join("fleet.dump");
+    assert!(Command::new("pg_dump")
+        .args(["-Fc", "-U", "postgres", "-h"])
+        .arg(&lab.dir)
+        .args(["-p", "5432", "-f"])
+        .arg(&dump)
+        .arg("postgres")
+        .status()
+        .unwrap()
+        .success());
+    let backup_ca = lab.dir.join("backup-ca");
+    let backup_leaf = lab.dir.join("backup-receiver");
+    let backup_poller = lab.dir.join("backup-poller");
+    rustmon::agent_pki::restore(&ca, &backup_ca, SITE, ca_pin).unwrap();
+    copy_recovery_leaf(&leaf, &backup_leaf);
+    copy_recovery_leaf(&poller, &backup_poller);
+    let copy = Lab::new();
+    let copy_ca = copy.dir.join("fleet-ca");
+    let copy_leaf = copy.dir.join("fleet-receiver");
+    let copy_poller = copy.dir.join("fleet-poller");
+    rustmon::agent_pki::restore(&backup_ca, &copy_ca, SITE, ca_pin).unwrap();
+    copy_recovery_leaf(&backup_leaf, &copy_leaf);
+    copy_recovery_leaf(&backup_poller, &copy_poller);
+    assert!(Command::new("pg_restore")
+        .args([
+            "--single-transaction",
+            "--exit-on-error",
+            "-U",
+            "postgres",
+            "-h"
+        ])
+        .arg(&copy.dir)
+        .args(["-p", "5432", "-d", "postgres"])
+        .arg(&dump)
+        .status()
+        .unwrap()
+        .success());
+    let (restored, restored_task) = copy.connect().await;
+    assert!(
+        recovery_inventory(&restored).await == source_inventory,
+        "restored registry, hosts, checks and samples differ"
+    );
+    let registry_query = "SELECT jsonb_agg(to_jsonb(r) ORDER BY host_id)::text
+                          FROM agent_registrations r";
+    let registry: String = restored
+        .query_one(registry_query, &[])
+        .await
+        .unwrap()
+        .get(0);
+    let old_samples: String = restored
+        .query_one(
+            "SELECT jsonb_agg(to_jsonb(s) ORDER BY check_id,ts)::text FROM samples s",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let reserve = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let copy_receiver = reserve.local_addr().unwrap();
+    let copy_pull_config = json!({
+        "site":SITE, "ca":copy_ca, "poller":copy_poller,
+        "ca_pin":data_encoding::HEXLOWER.encode(&ca_pin),
+        "poller_pin":data_encoding::HEXLOWER.encode(&poller_pin)
+    });
+    let copy_receiver_config = json!({
+        "bind":copy_receiver.to_string(), "site":SITE, "ca":copy_ca, "leaf":copy_leaf,
+        "ca_pin":data_encoding::HEXLOWER.encode(&ca_pin),
+        "leaf_pin":data_encoding::HEXLOWER.encode(&receiver_pin)
+    });
+    drop(reserve);
+    let (mut copy_server, copy_api) = candidate_server_at(
+        binary,
+        &copy.dir,
+        &targets.join(","),
+        &copy_pull_config,
+        Some(&copy_receiver_config),
+        false,
+    )
+    .await;
+    let mut copy_stdout = copy_server.stdout.take().unwrap();
+    let copy_drain = tokio::spawn(async move {
+        tokio::io::copy(&mut copy_stdout, &mut tokio::io::sink()).await
+    });
+    let copy_exe = format!("/proc/{}/exe", copy_server.id().unwrap());
+    assert_eq!(
+        binary_sha.as_ref(),
+        digest(&SHA256, &fs::read(&copy_exe).unwrap()).as_ref()
+    );
+    for (i, peer) in peers.iter().enumerate() {
+        let path = format!("/api/hosts/{}/agent-enrollment", peer.id);
+        let (status, data, _) = admin_api(copy_api, &path, LAB_ADMIN, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(data["status"], if i < 5 { "revoked" } else { "registered" });
+        if i < 5 {
+            let path = format!("/api/hosts/{}/poll", peer.id);
+            assert_eq!(
+                admin_api(copy_api, &path, LAB_ADMIN, Some("{}")).await.0,
+                StatusCode::CONFLICT
+            );
+            assert!(
+                tokio::time::timeout(Duration::from_millis(200), peer.listener.accept())
+                    .await
+                    .is_err()
+            );
+        }
+    }
+    // Timestamp cutoff taken after restore, before any new successful pull.
+    let cutoff: String = restored
+        .query_one("SELECT clock_timestamp()::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let active: Vec<_> = (5..HOSTS).collect();
+    let restored_seconds = wave(&peers, &active, copy_api, poller_pin, 40, false).await;
+    for i in active {
+        expected
+            .get_mut(&hostname(i))
+            .unwrap()
+            .push(f64::from(40 + (i % 50) as u32));
+    }
+    audit(&restored, &expected).await;
+    let previous: String = restored
+        .query_one(
+            "SELECT jsonb_agg(to_jsonb(s) ORDER BY check_id,ts)::text
+             FROM samples s WHERE ts < $1::text::timestamptz",
+            &[&cutoff],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(previous == old_samples, "restore modified original history");
+    let after_registry: String = restored
+        .query_one(registry_query, &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(after_registry == registry, "pull changed restored registry");
+    assert!(
+        recovery_inventory(&db).await == source_inventory,
+        "source inventory changed during copy recovery"
+    );
+    assert_eq!(
+        binary_sha.as_ref(),
+        digest(&SHA256, &fs::read(copy_exe).unwrap()).as_ref()
+    );
+    copy_server.kill().await.unwrap();
+    copy_drain.await.unwrap().unwrap();
+    drop(restored);
+    restored_task.await.unwrap().unwrap();
+    let recovery_seconds = recovery_started.elapsed().as_secs_f64();
     drop(db);
     db_task.await.unwrap().unwrap();
     println!(
@@ -459,6 +614,11 @@ async fn m_tls_fleet_100_distinct_identities_and_faults() {
             "discovery_seconds":discovery_seconds, "fault_wave_seconds":faults_seconds,
             "retry_seconds":retry_seconds, "second_seconds":second_seconds,
             "server_binary_sha256":data_encoding::HEXLOWER.encode(binary_sha.as_ref()),
+            "restore_registry_and_prior_history_exact":true,
+            "restored_active_pulls":95, "restored_revoked_rejected_without_tcp":5,
+            "restored_samples":295, "source_unchanged":true,
+            "restore_no_reenrollment":true, "recovery_seconds":recovery_seconds,
+            "restored_poll_seconds":restored_seconds,
             "synthetic_tls_peers":true, "manual_poll_not_scheduler":true,
             "endurance_24h":false
         })
