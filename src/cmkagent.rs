@@ -215,7 +215,9 @@ impl PullLab {
     }
 
     pub fn network_policy(&self) -> &rustmon::agent_pull::PullNetworkPolicy {
-        self.network_policy.as_ref().expect("validated network policy")
+        self.network_policy
+            .as_ref()
+            .expect("validated network policy")
     }
 
     pub async fn collect(

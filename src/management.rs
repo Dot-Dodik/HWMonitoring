@@ -225,7 +225,9 @@ async fn collect(
         #[cfg(unix)]
         {
             let config = a.pull.mtls.as_ref().ok_or(Code::UNPROCESSABLE_ENTITY)?;
-            return config.collect(a, endpoint, site, host, revision, true).await;
+            return config
+                .collect(a, endpoint, site, host, revision, true)
+                .await;
         }
         #[cfg(not(unix))]
         return Err(Code::UNPROCESSABLE_ENTITY);
@@ -237,7 +239,9 @@ async fn collect(
     #[cfg(unix)]
     if let Some(endpoint) = addr.strip_prefix("cmkagent-mtls:") {
         let config = a.pull.mtls.as_ref().ok_or(Code::UNPROCESSABLE_ENTITY)?;
-        return config.collect(a, endpoint, site, host, revision, false).await;
+        return config
+            .collect(a, endpoint, site, host, revision, false)
+            .await;
     }
     if let Some(endpoint) = addr.strip_prefix("cmkagent:") {
         return cmkagent::collect(a, endpoint, site, host, revision).await;
