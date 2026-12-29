@@ -1,0 +1,48 @@
+"""Check the merged Compose model without starting containers or using real keys."""
+import json
+import os
+import subprocess
+import tempfile
+
+with tempfile.TemporaryDirectory() as folder:
+    env = dict(PATH=os.environ["PATH"], LAB_OWNER="synthetic", LAB_IP="127.0.0.1",
+               LAB_REV="synthetic", LAB_SERVER_PKI=folder, LAB_CA_PIN="ab"*32,
+               LAB_POLLER_PIN="cd"*32, LAB_RECEIVER_PIN="ef"*32,
+               ADMIN_TOKEN="fixture", AGENT_TOKEN="fixture-agent",
+               TOTP_STORAGE_KEY="fixture", DB_PASSWORD="fixture")
+    cmd = ["docker", "compose", "--env-file", "/dev/null", "-p", "pull-model-test",
+           "-f", "compose.omv-lab.yaml"]
+
+    def model(extra, variables):
+        return subprocess.run(cmd + extra + ["config", "--format", "json"],
+                              env=variables, capture_output=True, text=True)
+
+    base = json.loads(model([], env).stdout)
+    extra = ["-f", "compose.pull-lab.yaml"]
+    merged = json.loads(model(extra, env).stdout)
+    assert "pull_lab" not in base["networks"]
+    assert "HWMON_AGENT_PULL_LAB" not in base["services"]["server"]["environment"]
+    for service in ("gateway", "db"):
+        assert merged["services"][service] == base["services"][service]
+    server = merged["services"]["server"]
+    assert not server.get("ports") and server["read_only"]
+    assert set(server["networks"]) == {"backend", "pull_lab"}
+    assert all(merged["networks"][n]["internal"] for n in server["networks"])
+    mount, = server["volumes"]
+    assert mount["source"] == folder and mount["target"] == "/run/pull" and mount["read_only"]
+    config = server["environment"]
+    assert config["POLL_ROLE"] == "embedded" and config["PULL_TARGETS"] == ""
+    pull = json.loads(config["HWMON_AGENT_PULL_LAB"])
+    receiver = json.loads(config["HWMON_AGENT_RECEIVER_LAB"])
+    assert pull["site"] == receiver["site"] == "lab"
+    assert pull["ca_pin"] == receiver["ca_pin"] == env["LAB_CA_PIN"]
+    assert pull["poller_pin"] == env["LAB_POLLER_PIN"]
+    assert receiver["leaf_pin"] == env["LAB_RECEIVER_PIN"]
+    assert pull["dynamic_ports"] == [6556]
+    assert pull["dynamic_cidrs"] == ["192.168.250.0/28"]
+    ip = server["networks"]["pull_lab"]["ipv4_address"]
+    assert receiver["bind"] == ip + ":8001"
+    assert receiver["private_cidrs"] == [ip + "/32", *pull["dynamic_cidrs"]]
+    for key in ("LAB_SERVER_PKI", "LAB_CA_PIN", "LAB_POLLER_PIN", "LAB_RECEIVER_PIN"):
+        assert model(extra, {**env, key: ""}).returncode != 0
+    print("Isolated Pull LAN Compose configuration verified")

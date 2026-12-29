@@ -34,6 +34,7 @@ jobs:
           cargo +1.88.0 test --locked
           python3 tests/test-cmkagent-wire.py
           python3 tests/test-omv-lab-owner.py
+          python3 tests/test-pull-lab-compose.py
           python3 tests/test-cmkagent-binary.py --self-test
           python3 scripts/release-check.py 0.3.0
 
