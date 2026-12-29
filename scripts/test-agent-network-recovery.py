@@ -129,6 +129,8 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
     replay_receipts = []
     second_wave_receipts = []
     mixed_read_metrics = None
+    probe_thresholds = list(range(250, 9750, 475))
+    probe_ready = [threading.Event() for _ in probe_thresholds]
 
     def send(path, body, stamp):
         nonlocal upstream_active, peak_upstream
@@ -183,7 +185,7 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
         # The first wave already created all hosts. Probe once per roughly
         # 500 actual receipts in wave two; select only hosts whose new
         # reports have committed, so the expected usage values are exact.
-        for threshold in range(250, 9750, 475):
+        for threshold, ready in zip(probe_thresholds, probe_ready):
             deadline = time.monotonic() + 150
             while True:
                 with lock:
@@ -195,6 +197,7 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
             assert len(selected) == 20
             host, _stamp, body, relay_started, _received = selected[-1]
             group_started = time.perf_counter()
+            ready.set()
             data = json.loads(body)
             result, visible_at = get("dashboard?site=spoollab&q=" + host + "%20CPU", "exact_search")
             result = json.loads(result)
@@ -202,6 +205,16 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
             assert result["matches"] == 1 and row["host"] == host and row["site"] == site
             assert row["service"] == "CPU" and row["value"] == data["cpu"]
             all_timings["visible"].append((visible_at-relay_started)*1000)
+
+            # Require a new actual committed ingestion inside the group
+            # before issuing the remaining reads. No receipt is fabricated,
+            # delayed by the relay, or inferred from an idle process.
+            while True:
+                with lock:
+                    if len(second_wave_receipts) > threshold:
+                        break
+                assert not done.is_set() and time.monotonic() < deadline, ("overlap receipt", threshold)
+                time.sleep(.025)
 
             result = json.loads(get("dashboard?site=spoollab", "dashboard")[0])
             assert (result["hosts"], result["matches"], len(result["rows"])) == (host_count, host_count*3, 50)
@@ -369,7 +382,22 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
                     with ThreadPoolExecutor(max_workers=1) as reader:
                         probe = reader.submit(concurrent_native_reads, done)
                         try:
-                            list(pool.map(lambda h: launch(h, h not in lost_hosts), hosts))
+                            # Bound submission at each probe threshold, then
+                            # release the next batch only after its read group
+                            # begins. This keeps the genuine ingest workload
+                            # concurrent even when the reader is descheduled.
+                            # All waits count in the measured wave duration.
+                            offset = 0
+                            for threshold, ready in zip(probe_thresholds, probe_ready):
+                                list(pool.map(lambda h: launch(h, True), hosts[offset:threshold]))
+                                offset = threshold
+                                deadline = time.monotonic() + 150
+                                while not ready.wait(.1):
+                                    if probe.done():
+                                        probe.result()
+                                        raise AssertionError("probe ended before threshold")
+                                    assert time.monotonic() < deadline, ("probe start", threshold)
+                            list(pool.map(lambda h: launch(h, True), hosts[offset:]))
                             wave_duration = time.monotonic() - wave_starts[-1]
                         finally:
                             done.set()
@@ -397,7 +425,9 @@ def fleet_exercise(port, agent, _admin, sql, server, *, host_count=100, fault=Tr
                         groups=len(groups), overlapping_groups=overlapping_groups,
                         endpoint_overlapping_reads=endpoints, verified_workbook_service_rows=verified_rows,
                         verified_event_rows=verified_events, verified_historical_only_events=historical_events,
-                        exact_post_ack_native_value=True, visible_from_relay_start=True)
+                        exact_post_ack_native_value=True, visible_from_relay_start=True,
+                        submission_profile="threshold_coordinated_batches",
+                        all_submission_waits_in_wave_seconds=True)
                 else:
                     list(pool.map(lambda h: launch(h, h not in lost_hosts), hosts))
                     wave_duration = time.monotonic() - wave_starts[-1]

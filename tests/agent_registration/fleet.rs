@@ -267,9 +267,8 @@ async fn m_tls_fleet_100_distinct_identities_and_faults() {
     )
     .await;
     let mut stdout = server.stdout.take().unwrap();
-    let drain = tokio::spawn(async move {
-        tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await
-    });
+    let drain =
+        tokio::spawn(async move { tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await });
     let exe = format!("/proc/{}/exe", server.id().unwrap());
     let binary_sha = digest(&SHA256, &fs::read(&exe).unwrap());
     assert_eq!(
@@ -318,6 +317,9 @@ async fn m_tls_fleet_100_distinct_identities_and_faults() {
     let mut peers = Vec::with_capacity(HOSTS);
     let mut certificates = HashSet::new();
     for (i, csr, key) in identities {
+        // Keep this functional fleet test below the receiver's 32 accepts/s
+        // limit. The existing receiver rate-limit test is a separate gate.
+        tokio::time::sleep(Duration::from_millis(50)).await;
         let host = hostname(i);
         let input = json!({
             "site":SITE,"host":host,"mode":"pull","status":"enabled","alias":"Fleet lab"
@@ -327,8 +329,8 @@ async fn m_tls_fleet_100_distinct_identities_and_faults() {
         assert_eq!(status, StatusCode::OK);
         let id = data["id"].as_i64().unwrap();
         let token = stage(&db, SITE, &host, ca_pin).await;
-        let payload = serde_json::to_vec(&json!({"uuid":uuid(i),"host_name":host,"csr":csr}))
-            .unwrap();
+        let payload =
+            serde_json::to_vec(&json!({"uuid":uuid(i),"host_name":host,"csr":csr})).unwrap();
         assert_eq!(
             request(
                 receiver,
@@ -339,7 +341,8 @@ async fn m_tls_fleet_100_distinct_identities_and_faults() {
             )
             .await
             .0,
-            StatusCode::OK
+            StatusCode::OK,
+            "enrollment failed for {host}"
         );
         let row = db
             .query_one(
@@ -378,8 +381,10 @@ async fn m_tls_fleet_100_distinct_identities_and_faults() {
     }
     assert_eq!(certificates.len(), HOSTS);
     let enrollment_seconds = enrollment_started.elapsed().as_secs_f64();
+    println!("100 synthetic enrollments complete");
     let indices: Vec<_> = (0..HOSTS).collect();
     let discovery_seconds = wave(&peers, &indices, api, poller_pin, 10, false).await;
+    println!("100 discovery polls complete");
     audit(&db, &HashMap::new()).await;
     assert_eq!(
         db.execute(
