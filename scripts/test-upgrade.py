@@ -235,7 +235,7 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46)") != "30":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48)") != "32":
         raise RuntimeError("missing migrations")
     if request("auth-policy", admin) != {
         "revision": 1, "google_oidc_enabled": False, "totp_enabled": False
@@ -1723,10 +1723,18 @@ def custom_agent_lab():
         api("hosts", dict(config, pull_endpoint="invalid"), 400)
         api("hosts", dict(config, pull_endpoint=endpoint.replace("127.0.0.1", "127.0.0.2")), 422)
         host = api("hosts", dict(config, pull_endpoint=endpoint))
+        assert host["pull_endpoint"] == endpoint
         path = "hosts/" + str(host["id"])
+        assert api(path)["host"]["pull_endpoint"] == endpoint
+        update = dict(config, id=host["id"], revision=host["revision"], alias="Endpoint fixture")
+        api("hosts", dict(update, pull_endpoint=endpoint.replace("127.0.0.1", "127.0.0.2")), 422)
+        assert api(path)["host"]["revision"] == host["revision"]
+        host = api("hosts", update)
+        assert host["pull_endpoint"] == endpoint
         api(path + "/poll", {}, 204)
         result = api(path)
         assert result["cmkagent"]
+        assert result["host"]["pull_endpoint"] == endpoint
         checks = result["services"]
         assert {c["name"] for c in checks} == {"Info_CPU", "Health_Battery", "Health_Storage (SSD)"}
         assert all(c["decision"] == "new" for c in checks)

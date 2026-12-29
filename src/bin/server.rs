@@ -1185,6 +1185,17 @@ async fn main() {
                 .await
                 .expect("folder activation guard");
         }
+        let revision = "INSERT INTO rustmon_migrations VALUES (48) ON CONFLICT DO NOTHING";
+        if tx
+            .execute(revision, &[])
+            .await
+            .expect("pull endpoint migration")
+            == 1
+        {
+            tx.batch_execute(include_str!("../pull-endpoint.sql"))
+                .await
+                .expect("validated pull endpoint storage");
+        }
         tx.commit().await.expect("commit migration");
     }
     let pull = management::Pull::load();

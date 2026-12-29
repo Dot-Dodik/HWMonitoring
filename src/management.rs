@@ -403,7 +403,8 @@ pub async fn save(
     validate_config(&a, &c)?;
     let row = if let Some(id) = c.id {
         a.db.query_opt(
-            "UPDATE monitored_hosts SET alias=$3,mode=$4,status=$5,revision=revision+1
+            "UPDATE monitored_hosts SET alias=$3,mode=$4,status=$5,revision=revision+1,
+          pull_endpoint=CASE WHEN $4='pull' THEN coalesce($8,pull_endpoint) ELSE NULL END
           WHERE site=$1 AND host=$2 AND id=$6 AND revision=$7 RETURNING to_jsonb(monitored_hosts)",
             &[
                 &c.site,
@@ -413,14 +414,22 @@ pub async fn save(
                 &c.status,
                 &id,
                 &c.revision,
+                &c.pull_endpoint,
             ],
         )
         .await
     } else {
         a.db.query_opt(
-            "INSERT INTO monitored_hosts(site,host,alias,mode,status) VALUES($1,$2,$3,$4,$5)
+            "INSERT INTO monitored_hosts(site,host,alias,mode,status,pull_endpoint) VALUES($1,$2,$3,$4,$5,$6)
           ON CONFLICT DO NOTHING RETURNING to_jsonb(monitored_hosts)",
-            &[&c.site, &c.host, &c.alias, &c.mode, &c.status],
+            &[
+                &c.site,
+                &c.host,
+                &c.alias,
+                &c.mode,
+                &c.status,
+                &c.pull_endpoint,
+            ],
         )
         .await
     }

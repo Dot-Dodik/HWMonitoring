@@ -3087,6 +3087,7 @@
  <legend>Alamat agen Pull</legend>
  <div class="hostFields"><label>IPv4 agen<input id="pullIPv4" placeholder="192.168.250.10" maxlength="15" autocomplete="off"></label>
  <label>Port agen<input id="pullPort" type="number" min="1" max="65535" value="6556"></label></div>
+ <p id="savedPullEndpoint" class="muted" hidden></p>
  <p class="muted">Masukkan IPv4 untuk mencocokkan alamat dengan target server. Kosongkan untuk memakai pemetaan yang sudah ada, termasuk DNS. Port hanya digunakan bersama IPv4.</p>
  </fieldset>
  <p id="modeHelp" class="muted"></p>
@@ -3107,6 +3108,10 @@
       $("siteName").readOnly = $("hostName").readOnly = !!h.id;
       $("alias").value = h.alias;
       $("mode").value = h.mode;
+      if (h.pull_endpoint) {
+        $("savedPullEndpoint").textContent = "Alamat terakhir diverifikasi: " + h.pull_endpoint;
+        $("savedPullEndpoint").hidden = false;
+      }
       const syncNetwork = () => {
         $("pullNetwork").hidden = $("pullNetwork").disabled = $("mode").value !== "pull";
         $("pullHelp").hidden = $("mode").value !== "pull";
@@ -3154,6 +3159,9 @@
         }
         const fields = [["alias","Alias"],["mode","Mode"],["status","Status"]]
           .filter(([key]) => !h.id || h[key] !== draft[key]);
+        if (draft.pull_endpoint && draft.pull_endpoint !== h.pull_endpoint) {
+          fields.push(["pull_endpoint", "Alamat agen"]);
+        }
         if (!fields.length) {
           error.textContent = "Tidak ada perubahan.";
           return;
