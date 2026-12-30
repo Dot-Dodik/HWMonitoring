@@ -1225,3 +1225,21 @@ Uji lanjutan mengganti hanya kontainer server dengan image yang sama di proyek s
 Pada c029ca8, kelima workflow lulus. [Log CI](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52690766580/job/163066750718) membuktikan registrasi dan layanan aktif bertahan serta Pull terjadwal kembali menghasilkan data setelah penggantian kontainer server di jaringan internal.
 
 Edit Host mengisi IPv4 dan port dari target dinamis. Jika alamat tidak berubah, formulir tidak mengirim ulang alamat saat menyunting atribut lain. Pratinjau memperlihatkan alamat lama dan baru atau penghapusan saat pengguna memilih Push. Uji fungsi lokal dengan elemen simulasi lulus. Integrasi dashboard menunggu Actions. LAN fisik, OMV dan endurance v9 tetap terbuka.
+
+## Pull LAN · PKI offline untuk lab terisolasi · 30 Desember 2026
+
+Pada c91fafe, kelima workflow lulus. Perubahan berikut menyediakan perintah
+`server provision-pull-lab-pki <direktori> <IPv4 receiver>` pada image server
+0.3.0 (Unix). Site ditetapkan ke `lab`. Direktori harus absolut, kosong,
+bukan symlink, dan berizin 0700; receiver harus IPv4 privat. Perintah tidak
+membuka listener, menghubungi jaringan, atau menggunakan database. Jika
+gagal, buang direktori lab yang baru dibuat dan jangan menggunakannya ulang.
+
+Uji integrasi Compose mengganti fixture provisioning dengan perintah pada
+image kandidat yang sama, tanpa jaringan dan dengan filesystem root
+read-only. Pin CA, poller, dan receiver diperiksa sebelum pendaftaran agen
+sintetis. Uji Rust menambahkan penolakan IP nonprivat/tidak valid, izin
+direktori yang salah, serta penolakan penerbitan ulang ke direktori berisi
+identitas. Sintaks shell lulus lokal; kompilasi, Clippy dan eksekusi
+kontainer menunggu Actions. Ini bukan alat provisioning CA produksi dan
+belum membuktikan Pull pada LAN fisik/OMV, paritas Ultimate atau endurance v9.

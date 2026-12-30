@@ -872,8 +872,59 @@ async fn active_folders(
     Ok(Json(row.get(0)))
 }
 
+#[cfg(unix)]
+fn provision_pull_lab_pki() -> std::io::Result<()> {
+    use rustmon::agent_pki::{issue_local, provision, LocalRole};
+    use std::{fs, io, net::Ipv4Addr, os::unix::fs::MetadataExt, path::PathBuf};
+
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid lab PKI arguments");
+    let mut args = std::env::args_os().skip(2);
+    let root = PathBuf::from(args.next().ok_or_else(invalid)?);
+    let receiver = args.next().ok_or_else(invalid)?;
+    let ip: Ipv4Addr = receiver
+        .to_str()
+        .ok_or_else(invalid)?
+        .parse()
+        .map_err(|_| invalid())?;
+    if args.next().is_some() || !root.is_absolute() || !ip.is_private() {
+        return Err(invalid());
+    }
+    let meta = fs::symlink_metadata(&root)?;
+    if !meta.is_dir() || meta.mode() & 0o7777 != 0o700 || fs::read_dir(&root)?.next().is_some() {
+        return Err(invalid());
+    }
+    let ca = root.join("ca");
+    let pin = provision(&ca, "lab")?;
+    let poller = issue_local(&ca, &root.join("poller"), "lab", pin, LocalRole::Poller)?;
+    let receiver = issue_local(
+        &ca,
+        &root.join("receiver"),
+        "lab",
+        pin,
+        LocalRole::Receiver(&ip.to_string()),
+    )?;
+    for (name, value) in [
+        ("LAB_CA_PIN", pin),
+        ("LAB_POLLER_PIN", poller),
+        ("LAB_RECEIVER_PIN", receiver),
+    ] {
+        println!("{name}={}", data_encoding::HEXLOWER.encode(&value));
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() {
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("provision-pull-lab-pki"))
+    {
+        #[cfg(unix)]
+        if provision_pull_lab_pki().is_ok() {
+            return;
+        }
+        eprintln!("Lab PKI: use an empty absolute directory (0700) and a private IPv4 receiver");
+        std::process::exit(1);
+    }
     let role = std::env::var("POLL_ROLE").unwrap_or("embedded".into());
     assert!(
         matches!(role.as_str(), "embedded" | "central" | "worker"),

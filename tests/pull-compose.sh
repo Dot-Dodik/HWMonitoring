@@ -18,14 +18,23 @@ cleanup() {
 trap cleanup EXIT
 python3 scripts/render-pull-lab.py 192.168.250.0/24 192.168.250.20 192.168.250.10/32 \
     --port 6557 > "$tmp/pull.yaml"
-cargo +1.88.0 test --locked --test pull_compose -- --ignored --exact provision_pull_lab
-LAB_CA_PIN=$(cat "$tmp/CA")
-LAB_POLLER_PIN=$(cat "$tmp/POLLER")
-LAB_RECEIVER_PIN=$(cat "$tmp/RECEIVER")
+image=$(docker image inspect -f '{{.Id}}' "hwmonitoring:omv-lab-$(git rev-parse --short=12 HEAD)")
+sudo chown 10001:10001 "$LAB_SERVER_PKI"
+docker run --rm --pull never --network none --read-only --cap-drop ALL \
+    --security-opt no-new-privileges \
+    --mount "type=bind,src=$LAB_SERVER_PKI,dst=/run/pull" \
+    --entrypoint server "$image" provision-pull-lab-pki /run/pull 192.168.250.20 > "$tmp/pins"
+test "$(wc -l < "$tmp/pins")" -eq 3
+for key in LAB_CA_PIN LAB_POLLER_PIN LAB_RECEIVER_PIN; do
+    grep -Ex "${key}=[0-9a-f]{64}" "$tmp/pins" >/dev/null
+done
+LAB_CA_PIN=$(sed -n 's/^LAB_CA_PIN=//p' "$tmp/pins")
+LAB_POLLER_PIN=$(sed -n 's/^LAB_POLLER_PIN=//p' "$tmp/pins")
+LAB_RECEIVER_PIN=$(sed -n 's/^LAB_RECEIVER_PIN=//p' "$tmp/pins")
 export LAB_CA_PIN LAB_POLLER_PIN LAB_RECEIVER_PIN
-openssl x509 -inform DER -in "$LAB_SERVER_PKI/ca/ca.der" -out "$tmp/public.pem"
+sudo openssl x509 -inform DER -in "$LAB_SERVER_PKI/ca/ca.der" > "$tmp/public.pem"
 chmod 0444 "$tmp/public.pem"
-sudo chown -R 10001:10001 "$LAB_SERVER_PKI"
+echo "PASS offline lab PKI from the packaged server image"
 curl --proto '=https' --proto-redir '=https' -fsSL --max-time 90 --max-filesize 4194304 \
     https://github.com/Dot-Dodik/public-rilis/releases/download/auto-latest/cmkagent-linux-x86_64 -o "$tmp/cmkagent"
 echo "0c9373547c6d6510abb2584ec1934e566f766a6d74aee3fc2edf9ef7e889441f  $tmp/cmkagent" | sha256sum -c -
@@ -37,7 +46,7 @@ started=yes
 compose up -d --no-build --pull never --wait --wait-timeout 90 db server
 network="${project}_pull_lab"
 test "$(docker network inspect -f '{{.Internal}}' "$network")" = true
-image=$(docker inspect -f '{{.Image}}' "$(compose ps -q server)")
+test "$image" = "$(docker inspect -f '{{.Image}}' "$(compose ps -q server)")"
 probe() {
     docker run --rm --pull never --network "$network" --ip "$1" --read-only \
         --cap-drop ALL --security-opt no-new-privileges \
