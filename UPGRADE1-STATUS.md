@@ -561,3 +561,11 @@ Discovery menampilkan status identitas untuk Admin dan Operator pada host Pull d
 Checkpoint `c213e9691739adebbc11a4f87276829263ee76602e774f34bd976db403b04555` lulus lima workflow, termasuk [Rust/Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52797391627) dan [OIDC](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52797391575). Saat Accept All ditolak dengan HTTP 409, Discovery mengambil ulang daftar dan membuka tinjauan sambil mempertahankan pencarian serta filter. Persetujuan memerlukan klik baru. Respons terlambat tidak membuka kembali dialog yang telah diganti.
 
 Simulasi DOM lokal lulus untuk satu pengiriman, konflik, pemuatan ulang dan cakupan layanan di luar filter. Sintaks JavaScript dan Python lulus. Fixture Compose menambahkan satu timestamp lama di antara layanan baru setelah Pull terjadwal dan Rescan, memeriksa penolakan atomik, lalu menyetujui snapshot baru. Eksekusi integrasi menunggu Actions. Tidak ada perubahan pada mode host atau versi paket. Isolasi dua site pada binary terpin tetap gagal. Endurance v9 dan paritas Ultimate tetap terbuka.
+
+### Pull LAN v19–v20 · pemisahan Pull dan Push · 31 Desember 2026
+
+Checkpoint `50df043c40c35b8859c1f32f5a90aebf5c5bf9a6286812f11f8e4945745b78b4` lulus lima workflow. [Log Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52808330677/job/163463315227) mengonfirmasi registrasi lintas kontainer, Pull terjadwal, Rescan, penolakan batch kedaluwarsa sebelum Accept All, perubahan alamat, penggantian server dan pencabutan. [OIDC](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52808330547) juga lulus.
+
+Fixture CI melakukan permintaan satu kali dari loopback kontainer server dengan kredensial agen sintetis. Sebelum registrasi, sesudah penggantian server dan setelah pencabutan, host Pull harus menolak ingest dan replay (409) serta inventaris (404). Mode, revisi dan endpoint harus tetap sama. Setelah pilihan Push eksplisit ketiga jalur harus menerima permintaan (204) dan data CPU serta inventaris harus terlihat. Push periodik pada agen tetap mati.
+
+Pemeriksaan lokal sintaks Python dan shell serta simulasi respons dua mode lulus termasuk enam kasus status salah. Docker tidak tersedia lokal. Integrasi Compose menunggu Actions. Bukti ini tidak mencakup isolasi mTLS dua site, endurance v9, produksi atau paritas Ultimate.

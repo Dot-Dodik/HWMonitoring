@@ -28,6 +28,39 @@ def api(path, body=None, *, expect_status=None):
     return json.loads(result.stdout) if result.stdout else None
 
 
+def verify_transport(path, host, *, push=False):
+    # One-shot API fixtures from server loopback only. The native agent never pushes.
+    expected_mode = "push" if push else "pull"
+    assert host["mode"] == expected_mode and host["status"] == "enabled"
+    base = dict(site="lab", host="lab-node")
+    report = dict(base, cpu=31, memory=42, disk=53)
+    for route, body, denied in (
+        ("ingest", report, 409),
+        ("replay", report, 409),
+        ("inventory", dict(base, model="synthetic-push-only"), 404),
+    ):
+        cmd = ["docker", "exec", "-i", server, "sh", "-ec",
+               'exec curl --noproxy "*" -sS --max-time 8 -o /dev/null -w "%{http_code}" '
+               '-H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: application/json" '
+               '--data-binary @- "$@"', "transport"]
+        if route == "replay":
+            cmd.extend(["-H", f"x-hw-sample-ms: {time.time_ns() // 1_000_000 - 60000}"])
+        cmd.append("http://127.0.0.1:8080/api/" + route)
+        result = sp.run(cmd, input=json.dumps(body).encode(), stdout=sp.PIPE,
+                        check=True, timeout=12)
+        assert result.stdout == str(204 if push else denied).encode(), (route, result.stdout)
+
+    snapshot = api(path)
+    for key in ("mode", "revision", "dynamic_pull_endpoint"):
+        assert snapshot["host"][key] == host[key], f"unexpected change to {key}"
+    if push:
+        assert snapshot["inventory"]["data"]["model"] == "synthetic-push-only"
+        assert any(s["name"] == "CPU" and s["value"] == 31 for s in snapshot["services"])
+    else:
+        assert snapshot["inventory"] is None
+    print("PASS synthetic ingest, replay and inventory policy for", expected_mode)
+
+
 def active_services(inventory):
     return {str(s["id"]): s["seen"] for s in inventory["services"]
             if s["decision"] == "active"}
@@ -70,6 +103,7 @@ if agent == "--verify-recovery":
     assert host["revision"] == saved["revision"] and host["mode"] == "pull"
     assert host["dynamic_pull_endpoint"] == saved["endpoint"]
     assert active_services(inventory).keys() == saved["active"].keys()
+    verify_transport(path, host)
     # Establish a new baseline after startup. Only the scheduler may trigger a poll.
     baseline = active_services(inventory)[saved["status_id"]]
     wait_fresh(path, saved["active"], saved["status_id"], baseline)
@@ -84,10 +118,12 @@ if agent == "--verify-recovery":
     assert state["leaf_pin"] == saved["identity"]["leaf_pin"]
     api(path + "/poll", {}, expect_status=409)
     assert active_services(api(path)).keys() == saved["active"].keys()
+    verify_transport(path, revoked)
     # Only an explicit Push selection clears the stored endpoint.
     pushed = api("", settings(revoked, mode="push"))
     assert pushed["mode"] == "push" and pushed["dynamic_pull_endpoint"] is None
     assert pushed["pull_endpoint"] is None and api(enrollment)["status"] == "disabled"
+    verify_transport(path, pushed, push=True)
     print("PASS revoked identity stayed revoked across edit; explicit Push cleared endpoint")
     sys.exit(0)
 
@@ -105,6 +141,7 @@ host = api("", dict(site="lab", host="lab-node", alias="Synthetic LAN", mode="pu
 assert host["dynamic_pull_endpoint"] == "192.168.250.10:6557"
 path = "/" + str(host["id"])
 enrollment = path + "/agent-enrollment"
+verify_transport(path, host)
 target = api(enrollment)
 assert target["receiver"] == "192.168.250.20:8001"
 assert target["receiver_pin"] == os.environ["LAB_RECEIVER_PIN"]
