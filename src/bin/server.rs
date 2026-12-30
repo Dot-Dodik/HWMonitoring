@@ -915,8 +915,7 @@ fn provision_pull_lab_pki() -> std::io::Result<()> {
 
 #[tokio::main]
 async fn main() {
-    if std::env::args_os().nth(1).as_deref()
-        == Some(std::ffi::OsStr::new("provision-pull-lab-pki"))
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("provision-pull-lab-pki"))
     {
         #[cfg(unix)]
         if provision_pull_lab_pki().is_ok() {
