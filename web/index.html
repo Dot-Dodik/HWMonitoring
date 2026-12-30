@@ -3108,8 +3108,14 @@
       $("siteName").readOnly = $("hostName").readOnly = !!h.id;
       $("alias").value = h.alias;
       $("mode").value = h.mode;
-      if (h.pull_endpoint) {
-        $("savedPullEndpoint").textContent = "Alamat agen tersimpan: " + h.pull_endpoint;
+      const savedEndpoint = h.dynamic_pull_endpoint || h.pull_endpoint;
+      if (h.dynamic_pull_endpoint) {
+        const [ip, port] = savedEndpoint.split(":");
+        $("pullIPv4").value = ip;
+        $("pullPort").value = port;
+      }
+      if (savedEndpoint) {
+        $("savedPullEndpoint").textContent = "Alamat agen tersimpan: " + savedEndpoint;
         $("savedPullEndpoint").hidden = false;
       }
       const syncNetwork = () => {
@@ -3146,8 +3152,8 @@
           mode: $("mode").value, status: $("managedStatus").value,
         };
         const ip = $("pullIPv4").value.trim();
-        if (draft.mode === "pull" && !ip && $("pullPort").value !== "6556") {
-          error.textContent = "Isi IPv4 agen untuk mengubah port.";
+        if (draft.mode === "pull" && !ip && (h.dynamic_pull_endpoint || $("pullPort").value !== "6556")) {
+          error.textContent = "Isi IPv4 agen untuk menyimpan alamat dan port.";
           $("pullIPv4").focus();
           draft = null;
           return;
@@ -3162,11 +3168,12 @@
             draft = null;
             return;
           }
-          draft.pull_endpoint = ip + ":" + port;
+          const endpoint = ip + ":" + port;
+          if (endpoint !== savedEndpoint) draft.pull_endpoint = endpoint;
         }
         const fields = [["alias","Alias"],["mode","Mode"],["status","Status"]]
           .filter(([key]) => !h.id || h[key] !== draft[key]);
-        if (draft.pull_endpoint && draft.pull_endpoint !== h.pull_endpoint) {
+        if (draft.pull_endpoint || (savedEndpoint && draft.mode !== "pull")) {
           fields.push(["pull_endpoint", "Alamat agen"]);
         }
         if (!fields.length) {
@@ -3178,7 +3185,7 @@
           (h.id ? " · revisi " + h.revision : " · host baru") +
           (draft.pull_endpoint ? " · Agen " + draft.pull_endpoint : "");
         $("hostDiff").innerHTML = fields.map(([key,label]) =>
-          "<tr><td>" + label + "</td><td>" + esc(h.id ? h[key] || "—" : "—") +
+          "<tr><td>" + label + "</td><td>" + esc(h.id ? (key === "pull_endpoint" ? savedEndpoint : h[key]) || "—" : "—") +
           "</td><td>" + esc(draft[key] || "—") + "</td></tr>").join("");
         $("hostImpact").textContent = draft.status !== "enabled"
           ? "Pemantauan dinonaktifkan. Riwayat tetap disimpan."

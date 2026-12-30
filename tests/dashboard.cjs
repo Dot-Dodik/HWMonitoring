@@ -1292,6 +1292,21 @@ async function test() {
   decision("ignored").click();
   await wait(() => extra().cells[1].textContent === "ignored");
   $("modal").close();
+  w.editHost({id: 42, revision: 1, site: "lab", host: "lab-node", alias: "",
+    mode: "pull", status: "enabled", dynamic_pull_endpoint: "192.168.250.10:6557"});
+  assert.equal($("pullIPv4").value, "192.168.250.10");
+  assert.equal($("pullPort").value, "6557");
+  $("hostForm").requestSubmit();
+  assert.match($("hostError").textContent, /Tidak ada perubahan/);
+  $("pullPort").value = "6556";
+  $("hostForm").requestSubmit();
+  assert.match($("hostDiff").textContent, /192\.168\.250\.10:6557192\.168\.250\.10:6556/);
+  $("reviseHost").click();
+  $("mode").value = "push";
+  $("mode").dispatchEvent(new w.Event("change", {bubbles:true}));
+  $("hostForm").requestSubmit();
+  assert.match($("hostDiff").textContent, /192\.168\.250\.10:6557—/);
+  $("discardHost").click();
   $("addHost").click();
   assert.equal($("mode").value, "pull");
   assert.equal($("pullNetwork").hidden, false);

@@ -1219,3 +1219,9 @@ Pemeriksaan lokal meliputi sintaks shell dan Python, konfigurasi TOML dan 512 ko
 Pada f767454, lima workflow lulus. [Log pengujian](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52683133103/job/163041825087) mencatat penolakan IP tetangga dan port bawaan, registrasi agen Linux, Pull terjadwal pada port 6557, Rescan dan Accept All.
 
 Uji lanjutan mengganti hanya kontainer server dengan image yang sama di proyek sintetis sementara. Database, PKI dan agen tetap dipertahankan. Uji memeriksa registrasi, mode Pull, alamat tersimpan, ID layanan aktif serta waktu Agent_Status yang lebih baru dari pembacaan pertama setelah server sehat. Tidak ada poll manual setelah penggantian. Pemeriksaan sintaks dan lima simulasi respons API lulus lokal. Eksekusi Docker menunggu Actions. Pengujian ini belum mencakup pemulihan dari cadangan, VM, OMV, LAN fisik atau endurance v9.
+
+## Pull LAN · penyuntingan alamat · 30 Desember 2026
+
+Pada c029ca8, kelima workflow lulus. [Log CI](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52690766580/job/163066750718) membuktikan registrasi dan layanan aktif bertahan serta Pull terjadwal kembali menghasilkan data setelah penggantian kontainer server di jaringan internal.
+
+Edit Host mengisi IPv4 dan port dari target dinamis. Jika alamat tidak berubah, formulir tidak mengirim ulang alamat saat menyunting atribut lain. Pratinjau memperlihatkan alamat lama dan baru atau penghapusan saat pengguna memilih Push. Uji fungsi lokal dengan elemen simulasi lulus. Integrasi dashboard menunggu Actions. LAN fisik, OMV dan endurance v9 tetap terbuka.
