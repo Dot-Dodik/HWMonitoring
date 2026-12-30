@@ -1251,7 +1251,8 @@ async function test() {
       if (!path.startsWith(binding)) return originalFetch(path, opts);
       if (opts.method === "GET") {
         return Response.json(w.document.body.dataset.role === "admin"
-          ? {status, revision:7, leaf_pin:fixturePin, uuid:"synthetic-agent"}
+          ? {status, revision:7, leaf_pin:fixturePin, uuid:"synthetic-agent",
+             receiver:"10.73.0.20:8001", receiver_pin:"cd".repeat(32)}
           : {status, expires_at:null});
       }
       lastRequest = {path, body:JSON.parse(opts.body)};
@@ -1265,11 +1266,15 @@ async function test() {
       assert.match($("agentEnrollmentHelp").textContent,/isolasi sertifikat antar-site/);
       assert.equal($("agentIdentity").querySelector("b"),null);
       assert.equal($("agentEnrollmentAction"),null);
+      assert.equal($("agentReceiverInfo").hidden,true);
       assert.equal($("agentTokenBox").hidden,true);
 
       w.document.body.dataset.role = "admin";
       status = "revoked";
       await w.agentEnrollment(123, "site-a / fixture", () => {});
+      assert.equal($("agentReceiverInfo").hidden,false);
+      assert.equal($("agentReceiverAddress").textContent,"10.73.0.20:8001");
+      assert.equal($("agentReceiverPin").textContent,Array(32).fill("CD").join(":"));
       assert.equal($("agentEnrollmentAction").textContent,"Terbitkan token pengganti");
       await $("agentEnrollmentAction").onclick();
       assert.deepEqual(lastRequest, {
@@ -1295,6 +1300,8 @@ async function test() {
       };
       await $("agentEnrollmentAction").onclick();
       assert.equal($("agentEnrollmentStatus").textContent,"Terdaftar");
+      assert.equal($("agentReceiverInfo").hidden,true);
+      assert.equal($("agentReceiverPin").textContent,"");
       assert.match($("agentEnrollmentHelp").textContent,/Rescan.*Accept All/);
       assert.equal($("agentEnrollmentToken").value,"");
       assert.equal($("agentTokenBox").hidden,true);

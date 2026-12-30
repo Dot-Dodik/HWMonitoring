@@ -46,6 +46,8 @@ pub(super) fn pin(value: &str) -> Option<Fingerprint> {
 pub(super) struct EnrollmentSite {
     site: String,
     pin: Fingerprint,
+    receiver: SocketAddr,
+    receiver_pin: String,
 }
 
 #[derive(Deserialize)]
@@ -106,6 +108,8 @@ pub(super) async fn enrollment_status(
     }
     let mut data = serde_json::json!({"status": status, "expires_at": expires_at});
     if user.require(Role::Admin).is_ok() {
+        data["receiver"] = serde_json::json!(site.receiver.to_string());
+        data["receiver_pin"] = serde_json::json!(site.receiver_pin);
         data["revision"] = serde_json::json!(row.get::<_, i64>(0));
         data["uuid"] = serde_json::json!(row.get::<_, Option<&str>>(2));
         data["leaf_pin"] = serde_json::json!(row.get::<_, Option<&str>>(3));
@@ -248,7 +252,13 @@ pub(super) async fn recover_enrollment(
 
 impl LabConfig {
     pub(super) fn enrollment_site(&self) -> EnrollmentSite {
+        let mut receiver = self.bind;
+        if let Some(ip) = self.published_ip {
+            receiver.set_ip(ip.into());
+        }
         EnrollmentSite {
+            receiver,
+            receiver_pin: self.leaf_pin.clone(),
             site: self.site.clone(),
             pin: pin(&self.ca_pin).expect("validated CA pin"),
         }
@@ -351,6 +361,9 @@ mod tests {
         });
         let config = LabConfig::parse(&fixture.to_string()).unwrap();
         assert_eq!(config.bind, default_bind());
+        let site = config.enrollment_site();
+        assert_eq!(site.receiver, default_bind());
+        assert_eq!(site.receiver_pin, "cd".repeat(32));
         fixture["bind"] = "::1:8002".into();
         assert!(LabConfig::parse(&fixture.to_string()).is_none());
         fixture["bind"] = "[::1]:8002".into();
@@ -361,6 +374,12 @@ mod tests {
         assert!(LabConfig::parse(&fixture.to_string()).is_none());
         fixture["private_cidrs"] = serde_json::json!(["192.168.250.20/32", "192.168.250.10/32"]);
         assert!(LabConfig::parse(&fixture.to_string()).is_some());
+        fixture["published_ip"] = "10.73.0.20".into();
+        let config = LabConfig::parse(&fixture.to_string()).unwrap();
+        let site = config.enrollment_site();
+        assert_eq!(site.receiver.to_string(), "10.73.0.20:8001");
+        assert_eq!(config.bind.to_string(), "192.168.250.20:8001");
+        fixture["published_ip"] = serde_json::Value::Null;
         fixture["bind"] = "192.168.250.21:8001".into();
         assert!(LabConfig::parse(&fixture.to_string()).is_none());
         fixture["bind"] = "0.0.0.0:8001".into();

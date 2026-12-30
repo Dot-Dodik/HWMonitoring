@@ -3826,6 +3826,11 @@
           <p id="agentEnrollmentStatus" role="status">Memuat status agen…</p>
           <p id="agentEnrollmentHelp" class="muted"></p>
           <p id="agentEnrollmentDetail" hidden></p>
+          <div id="agentReceiverInfo" hidden>
+            <p>Receiver mTLS <code id="agentReceiverAddress"></code></p>
+            <p>Bandingkan SHA-256 berikut dengan sidik jari yang ditampilkan agen. Batalkan jika berbeda.</p>
+            <code id="agentReceiverPin" style="overflow-wrap:anywhere"></code>
+          </div>
           <div id="agentEnrollmentActions"></div>
           <label id="agentTokenBox" hidden>Token sekali pakai
             <input id="agentEnrollmentToken" type="text" readonly autocomplete="off" spellcheck="false">
@@ -3837,6 +3842,7 @@
       const dialog = $("modal");
       const status = $("agentEnrollmentStatus");
       const detail = $("agentEnrollmentDetail");
+      const receiver = $("agentReceiverInfo");
       const actions = $("agentEnrollmentActions");
       const tokenField = $("agentEnrollmentToken");
       const tokenBox = $("agentTokenBox");
@@ -3860,6 +3866,9 @@
       async function load() {
         actions.replaceChildren();
         detail.hidden = true;
+        receiver.hidden = true;
+        $("agentReceiverAddress").textContent = "";
+        $("agentReceiverPin").textContent = "";
         help.textContent = "";
         refresh.disabled = true;
         try {
@@ -3894,6 +3903,11 @@
             : data.status === "revoked" ? "recover"
             : ["registered", "invalid"].includes(data.status) ? "revoke" : "";
           if (!kind || (kind !== "issue" && !/^[0-9a-f]{64}$/.test(data.leaf_pin || ""))) return;
+          if (kind !== "revoke" && data.receiver && /^[0-9a-f]{64}$/i.test(data.receiver_pin || "")) {
+            $("agentReceiverAddress").textContent = data.receiver;
+            $("agentReceiverPin").textContent = data.receiver_pin.toUpperCase().match(/../g).join(":");
+            receiver.hidden = false;
+          }
           const verbs = {issue:"Terbitkan token", recover:"Terbitkan token pengganti", revoke:"Cabut sertifikat"};
           const button = document.createElement("button");
           button.type = "button";

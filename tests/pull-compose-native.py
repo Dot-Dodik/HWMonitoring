@@ -105,6 +105,9 @@ host = api("", dict(site="lab", host="lab-node", alias="Synthetic LAN", mode="pu
 assert host["dynamic_pull_endpoint"] == "192.168.250.10:6557"
 path = "/" + str(host["id"])
 enrollment = path + "/agent-enrollment"
+target = api(enrollment)
+assert target["receiver"] == "192.168.250.20:8001"
+assert target["receiver_pin"] == os.environ["LAB_RECEIVER_PIN"]
 token = api(enrollment, dict(revision=host["revision"], ttl_seconds=120))["token"]
 assert token and not any(c.isspace() for c in token)
 pin = bytes.fromhex(os.environ["LAB_RECEIVER_PIN"]).hex(":").upper()

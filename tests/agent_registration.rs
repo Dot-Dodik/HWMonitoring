@@ -1551,6 +1551,8 @@ async fn server_issues_enrollment_only_to_admin_and_audits_without_token() {
     assert_eq!(data["status"], "unregistered");
     assert!(no_store);
     assert!(data.get("leaf_pin").is_none());
+    assert!(data.get("receiver_pin").is_none());
+    assert!(data.get("receiver").is_none());
     assert_eq!(
         admin_api(addr, &path, VIEWER, None).await.0,
         StatusCode::FORBIDDEN
