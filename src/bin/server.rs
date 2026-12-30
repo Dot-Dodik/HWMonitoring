@@ -886,6 +886,11 @@ fn provision_pull_lab_pki() -> std::io::Result<()> {
         .ok_or_else(invalid)?
         .parse()
         .map_err(|_| invalid())?;
+    let site = args.next().unwrap_or_else(|| "lab".into());
+    let site = site.into_string().map_err(|_| invalid())?;
+    if !rustmon::valid_id(&site) || matches!(site.as_str(), "." | "..") {
+        return Err(invalid());
+    }
     if args.next().is_some() || !root.is_absolute() || !ip.is_private() {
         return Err(invalid());
     }
@@ -894,12 +899,12 @@ fn provision_pull_lab_pki() -> std::io::Result<()> {
         return Err(invalid());
     }
     let ca = root.join("ca");
-    let pin = provision(&ca, "lab")?;
-    let poller = issue_local(&ca, &root.join("poller"), "lab", pin, LocalRole::Poller)?;
+    let pin = provision(&ca, &site)?;
+    let poller = issue_local(&ca, &root.join("poller"), &site, pin, LocalRole::Poller)?;
     let receiver = issue_local(
         &ca,
         &root.join("receiver"),
-        "lab",
+        &site,
         pin,
         LocalRole::Receiver(&ip.to_string()),
     )?;
@@ -1411,6 +1416,7 @@ async fn main() {
         )
         .route("/api/hosts/{id}/services/{check}", post(management::decide))
         .route("/api/workers", get(management::workers))
+        .route("/api/pull-policy", get(management::pull_policy))
         .route("/api/reports", get(management::reporting))
         .route("/api/reports/metrics", get(scoped_export::metrics))
         .route("/api/reports/xlsx", get(scoped_export::download))

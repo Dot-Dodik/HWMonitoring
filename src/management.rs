@@ -358,6 +358,16 @@ pub async fn schedule(a: Arc<App>, name: String) {
         }
     }
 }
+pub async fn pull_policy(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+) -> Result<impl axum::response::IntoResponse> {
+    user.require(Role::Admin)?;
+    let (site, cidrs, ports) = a.pull.dynamic_policy();
+    let data = serde_json::json!({"site": site, "cidrs": cidrs, "ports": ports});
+    Ok(([("cache-control", "no-store")], Json(data)))
+}
+
 pub async fn workers(State(a): Shared, Extension(user): Extension<User>) -> Result<Json<Value>> {
     user.require(Role::Viewer)?;
     let row=a.db.query_one("SELECT coalesce(jsonb_agg(to_jsonb(w)||jsonb_build_object('online',heartbeat>now()-interval '45 seconds') ORDER BY name),'[]') FROM poll_workers w",&[]).await.map_err(db_err)?;
