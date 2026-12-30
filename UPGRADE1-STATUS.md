@@ -577,3 +577,11 @@ Pada `3f88d87067503f15f6056f6b4bf0e9411199bb86e8c5512436550eaab338f770` kelima w
 Setelah jeda, sertifikat lama tetap tidak berlaku. Untuk target Pull dinamis aktif dengan site, hostname dan CA yang sama, admin dapat mengonfirmasi pencabutan dengan revisi host terkini, revisi lama dan sidik jari sertifikat. Token pengganti tetap memerlukan tindakan terpisah. Mode host tidak berubah otomatis.
 
 Simulasi DOM, predikat SQL di SQLite dan pemeriksaan sintaks fixture Python serta JavaScript lulus lokal. Validasi Rust, PostgreSQL dan Compose menunggu Actions. Isolasi dua site mTLS, endurance v9 dan paritas Ultimate belum dibuktikan.
+
+### Pull LAN v20 · agen pengganti setelah pencabutan · 31 Desember 2026
+
+Enam workflow pada `d9dfc80856da092e2d04f1da85b92bec3b63673f2501392bb82c5f5ba3d9c355` lulus, termasuk [Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52829237337/job/163534385626) dan [OIDC](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52829237326). Log Compose mengonfirmasi penolakan polling setelah jeda dan aktivasi kembali, pencabutan dengan dua revisi serta pin leaf, dan pemisahan Push.
+
+Uji lanjutan mengganti hanya kontainer agen sintetis dengan tmpfs baru di IP yang sama setelah pencabutan. Token pengganti hanya diterbitkan untuk revisi dan pin yang sesuai. Permintaan pemulihan berulang harus ditolak. Setelah registrasi dengan verifikasi pin receiver, UUID dan pin leaf harus berubah. Pin lama tidak boleh mencabut identitas baru. Tanpa Rescan manual, waktu Agent_Status harus maju dan himpunan ID layanan aktif tetap sama sebelum pengujian pencabutan dan pilihan Push eksplisit. Push, pembaruan otomatis dan impor legacy agen tetap mati.
+
+Sintaks shell dan Python serta simulasi lokal lulus. Simulasi mendeteksi penggunaan kembali UUID atau pin, hilangnya layanan aktif dan penerimaan permintaan pemulihan berulang. Eksekusi Docker/PostgreSQL dengan binary terpin menunggu Actions. Cakupan hanya satu site sintetis, belum membuktikan isolasi dua site, LAN fisik, endurance v9 atau paritas Ultimate.

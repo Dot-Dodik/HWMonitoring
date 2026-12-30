@@ -63,7 +63,8 @@ case "$code" in 35|56) ;; *) exit 1 ;; esac
 test "$(probe 192.168.250.10)" = 401
 echo "PASS isolated cross-container TLS, missing token and denied source"
 
-agent=$(docker run -d --pull never --network "$network" --ip 192.168.250.10 \
+start_fixture_agent() {
+agent=$(docker run -d --pull never --network "$network" --ip "$1" \
     --read-only --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 \
     --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 -e HOME=/tmp -w /tmp \
     --mount "type=bind,src=$tmp/cmkagent,dst=/cmkagent,readonly" \
@@ -108,6 +109,8 @@ network_info = false
 os_office_info = false
 remote_support = false
 CFG
+}
+start_fixture_agent 192.168.250.10
 before=$(compose ps -q server)
 db=$(compose ps -q db)
 timeout 330 python3 tests/pull-compose-native.py "$before" "$agent" "$tmp/accepted.json" "$network"
@@ -118,3 +121,8 @@ test -n "$after" && test "$before" != "$after" || exit 1
 test "$db" = "$(compose ps -q db)"
 test "$image" = "$(docker inspect -f '{{.Image}}' "$after")"
 timeout 190 python3 tests/pull-compose-native.py "$after" --verify-recovery "$tmp/accepted.json"
+# Only replace the disposable agent after the server confirms revocation.
+docker rm -f "$agent" >/dev/null
+agent=
+start_fixture_agent 192.168.250.11
+timeout 230 python3 tests/pull-compose-native.py "$after" --replace-agent "$tmp/accepted.json" "$agent"

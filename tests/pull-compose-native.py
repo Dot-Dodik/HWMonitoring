@@ -91,6 +91,33 @@ def wait_fresh(path, active, status_id, baseline):
         time.sleep(3)
 
 
+def register_agent(agent, enrollment, token):
+    assert token and not any(c.isspace() for c in token)
+    pin = bytes.fromhex(os.environ["LAB_RECEIVER_PIN"]).hex(":").upper()
+    cmd = ["docker", "exec", "-i", agent, "sh", "-ec",
+           "read -r CMKAGENT_TLS_OTT; export CMKAGENT_TLS_OTT; "
+           "exec /cmkagent register --server 192.168.250.20:8001 --site lab "
+           "--hostname lab-node --config /tmp/agent.toml"]
+    with sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL) as proc:
+        try:
+            proc.stdin.write((token + "\n").encode())
+            proc.stdin.flush()
+            output = bytearray()
+            while b"Percayai sertifikat server ini untuk registrasi TLS?" not in output:
+                chunk = proc.stdout.read1(1024)
+                assert chunk and len(output) < 16384, "missing agent confirmation"
+                output.extend(chunk)
+            assert ("SHA-256    : " + pin).encode() in output, "receiver pin mismatch"
+            proc.communicate(b"y\n", timeout=30)
+            assert proc.returncode == 0, "agent registration failed"
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    assert api(enrollment)["status"] == "registered"
+    sp.run(["docker", "exec", "-d", agent, "/cmkagent", "run", "--config", "/tmp/agent.toml"],
+           check=True)
+
+
 if agent == "--verify-recovery":
     assert not extra
     with open(checkpoint, encoding="utf-8") as stream:
@@ -136,12 +163,53 @@ if agent == "--verify-recovery":
     api(path + "/poll", {}, expect_status=409)
     assert active_services(api(path)).keys() == saved["active"].keys()
     verify_transport(path, revoked)
+    print("PASS revoked identity stayed revoked across edit")
+    sys.exit(0)
+
+
+if agent == "--replace-agent":
+    replacement, = extra
+    assert re.fullmatch("[0-9a-f]{64}", replacement)
+    with open(checkpoint, encoding="utf-8") as stream:
+        saved = json.load(stream)
+    path = "/" + str(int(saved["id"]))
+    enrollment = path + "/agent-enrollment"
+    revoked = api(path)["host"]
+    assert revoked["dynamic_pull_endpoint"] == saved["endpoint"] == "192.168.250.11:6557"
+    prior = api(enrollment)
+    assert prior["status"] == "revoked" and prior["uuid"] == saved["identity"]["uuid"]
+    assert prior["receiver_pin"] == os.environ["LAB_RECEIVER_PIN"]
+    recover = enrollment + "/recover"
+    request = dict(revision=revoked["revision"], ttl_seconds=120,
+                   leaf_pin=saved["identity"]["leaf_pin"])
+    api(recover, dict(request, revision=saved["revision"]), expect_status=409)
+    api(recover, dict(request, leaf_pin="ab" * 32), expect_status=409)
+    assert api(enrollment)["status"] == "revoked"
+    token = api(recover, request)["token"]
+    api(recover, request, expect_status=409)
+    assert api(enrollment)["status"] == "pending"
+    api(path + "/poll", {}, expect_status=409)
+    register_agent(replacement, enrollment, token)
+    current = identity(api(enrollment))
+    assert current["uuid"] != saved["identity"]["uuid"]
+    assert current["leaf_pin"] != saved["identity"]["leaf_pin"]
+    revoke = enrollment + "/revoke"
+    api(revoke, dict(revision=revoked["revision"], leaf_pin=request["leaf_pin"]), expect_status=409)
+    assert identity(api(enrollment)) == current
+    baseline = active_services(api(path))[saved["status_id"]]
+    wait_fresh(path, saved["active"], saved["status_id"], baseline)
+    verify_transport(path, revoked)
+    print("PASS replacement agent with new UUID and leaf resumed scheduled Pull with accepted services")
+
+    api(revoke, dict(revision=revoked["revision"], leaf_pin=current["leaf_pin"]))
+    assert api(enrollment)["status"] == "revoked"
+    api(path + "/poll", {}, expect_status=409)
     # Only an explicit Push selection clears the stored endpoint.
     pushed = api("", settings(revoked, mode="push"))
     assert pushed["mode"] == "push" and pushed["dynamic_pull_endpoint"] is None
     assert pushed["pull_endpoint"] is None and api(enrollment)["status"] == "disabled"
     verify_transport(path, pushed, push=True)
-    print("PASS revoked identity stayed revoked across edit; explicit Push cleared endpoint")
+    print("PASS explicit Push cleared endpoint after replacement revocation")
     sys.exit(0)
 
 
@@ -163,30 +231,7 @@ target = api(enrollment)
 assert target["receiver"] == "192.168.250.20:8001"
 assert target["receiver_pin"] == os.environ["LAB_RECEIVER_PIN"]
 token = api(enrollment, dict(revision=host["revision"], ttl_seconds=120))["token"]
-assert token and not any(c.isspace() for c in token)
-pin = bytes.fromhex(os.environ["LAB_RECEIVER_PIN"]).hex(":").upper()
-cmd = ["docker", "exec", "-i", agent, "sh", "-ec",
-       "read -r CMKAGENT_TLS_OTT; export CMKAGENT_TLS_OTT; "
-       "exec /cmkagent register --server 192.168.250.20:8001 --site lab "
-       "--hostname lab-node --config /tmp/agent.toml"]
-with sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL) as proc:
-    try:
-        proc.stdin.write((token + "\n").encode())
-        proc.stdin.flush()
-        output = bytearray()
-        while b"Percayai sertifikat server ini untuk registrasi TLS?" not in output:
-            chunk = proc.stdout.read1(1024)
-            assert chunk and len(output) < 16384, "missing agent confirmation"
-            output.extend(chunk)
-        assert ("SHA-256    : " + pin).encode() in output, "receiver pin mismatch"
-        proc.communicate(b"y\n", timeout=30)
-        assert proc.returncode == 0, "agent registration failed"
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-assert api(enrollment)["status"] == "registered"
-sp.run(["docker", "exec", "-d", agent, "/cmkagent", "run", "--config", "/tmp/agent.toml"],
-       check=True)
+register_agent(agent, enrollment, token)
 # No manual poll until the server scheduler has discovered the native service.
 deadline = time.monotonic() + 100
 while True:
