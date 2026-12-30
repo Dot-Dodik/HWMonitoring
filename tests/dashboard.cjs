@@ -1262,6 +1262,7 @@ async function test() {
       w.document.body.dataset.role = "operator";
       await w.agentEnrollment(123, "site-a / fixture <b>", () => {});
       assert.equal($("agentEnrollmentStatus").textContent,"Belum terdaftar");
+      assert.match($("agentEnrollmentHelp").textContent,/isolasi sertifikat antar-site/);
       assert.equal($("agentIdentity").querySelector("b"),null);
       assert.equal($("agentEnrollmentAction"),null);
       assert.equal($("agentTokenBox").hidden,true);
@@ -1277,10 +1278,27 @@ async function test() {
       assert.equal($("agentEnrollmentStatus").textContent,"Menunggu agen");
       assert.equal($("agentEnrollmentToken").value,"e." + "a".repeat(64));
       assert.equal($("agentTokenBox").hidden,false);
+      assert.match($("agentEnrollmentHelp").textContent,/Muat ulang/);
       $("modal").close();
       $("modal").dispatchEvent(new w.Event("close"));
       assert.equal($("agentEnrollmentToken").value,"");
       assert.equal($("agentTokenBox").hidden,true);
+
+      // Registration can complete between the token POST and the status GET.
+      status = "unregistered";
+      await w.agentEnrollment(123, "site-a / fixture", () => {});
+      const issue = w.fetch;
+      w.fetch = async (path, opts) => {
+        const response = await issue(path, opts);
+        if (path === binding && opts.method === "POST") status = "registered";
+        return response;
+      };
+      await $("agentEnrollmentAction").onclick();
+      assert.equal($("agentEnrollmentStatus").textContent,"Terdaftar");
+      assert.match($("agentEnrollmentHelp").textContent,/Rescan.*Accept All/);
+      assert.equal($("agentEnrollmentToken").value,"");
+      assert.equal($("agentTokenBox").hidden,true);
+      $("modal").close();
     } finally {
       w.fetch = originalFetch;
     }

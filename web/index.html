@@ -3789,6 +3789,7 @@
       openHostDialog(`<h2>Identitas agen mTLS</h2><p>${esc(host)}</p>
         <section id="agentIdentity">
           <p id="agentEnrollmentStatus" role="status">Memuat status agen…</p>
+          <p id="agentEnrollmentHelp" class="muted"></p>
           <p id="agentEnrollmentDetail" hidden></p>
           <div id="agentEnrollmentActions"></div>
           <label id="agentTokenBox" hidden>Token sekali pakai
@@ -3805,7 +3806,11 @@
       const tokenField = $("agentEnrollmentToken");
       const tokenBox = $("agentTokenBox");
       const current = () => root.isConnected && dialog.open;
+      const help = $("agentEnrollmentHelp");
+      const tokenTTL = 300;
+      let expiryTimer;
       function clearToken() {
+        clearTimeout(expiryTimer);
         tokenField.value = "";
         tokenBox.hidden = true;
       }
@@ -3820,11 +3825,26 @@
       async function load() {
         actions.replaceChildren();
         detail.hidden = true;
+        help.textContent = "";
         refresh.disabled = true;
         try {
           const data = await api(path);
           if (!current()) return;
           status.textContent = labels[data.status] || "Status tidak dikenal";
+          if (data.status !== "pending") clearToken();
+          const warning = "Gunakan agen lab terisolasi. Jika agen sudah terhubung ke site lain, jangan daftarkan ulang sebelum isolasi sertifikat antar-site terverifikasi.";
+          switch (data.status) {
+            case "unregistered":
+            case "revoked":
+              help.textContent = warning + " Token sekali pakai berlaku 5 menit.";
+              break;
+            case "pending":
+              help.textContent = warning + " Setelah registrasi, pilih Muat ulang. Menerbitkan token baru membatalkan token sebelumnya.";
+              break;
+            case "registered":
+              help.textContent = "Server menjadwalkan Pull. Kembali ke discovery, pilih Rescan, lalu Accept All setelah layanan ditemukan.";
+              break;
+          }
           const metadata = [];
           if (Number.isFinite(data.expires_at)) {
             metadata.push("Berlaku hingga " + new Date(data.expires_at * 1000).toLocaleString("id-ID"));
@@ -3850,12 +3870,15 @@
             clearToken();
             button.disabled = refresh.disabled = true;
             const body = {revision:data.revision};
-            if (kind !== "revoke") body.ttl_seconds = 300;
+            if (kind !== "revoke") body.ttl_seconds = tokenTTL;
             if (kind !== "issue") body.leaf_pin = data.leaf_pin;
+            const deadline = Date.now() + tokenTTL * 1000;
             try {
               const result = await api(path + (kind === "issue" ? "" : "/" + kind), body);
               if (!current()) return;
-              if (result && typeof result.token === "string") {
+              const remaining = deadline - Date.now();
+              if (remaining > 0 && result && typeof result.token === "string") {
+                expiryTimer = setTimeout(clearToken, remaining);
                 tokenField.value = result.token;
                 tokenBox.hidden = false;
                 tokenField.focus();
@@ -3870,6 +3893,7 @@
             }
           };
         } catch (error) {
+          clearToken();
           if (current()) status.textContent = error.status === 404
             ? "Receiver mTLS lab belum tersedia untuk host ini."
             : error.message;
