@@ -88,7 +88,12 @@ def receive(raw, ctx, sni):
             if remaining <= 0:
                 raise TimeoutError("payload deadline exceeded")
             tls.settimeout(min(remaining, 3))
-            chunk = tls.recv(4096)
+            try:
+                chunk = tls.recv(4096)
+            except ssl.SSLError as error:
+                if frame:
+                    raise ValueError("TLS failure after receiving application data") from error
+                raise
             if not chunk:
                 return bytes(frame)
             frame.extend(chunk)
@@ -96,7 +101,68 @@ def receive(raw, ctx, sni):
                 raise ValueError("oversized compressed payload")
 
 
+def cross_site_result(exchange):
+    """Only a peer's explicit unknown-CA alert proves rejection by issuer."""
+    try:
+        decode(exchange())
+    except ssl.SSLError as error:
+        if getattr(error, "reason", None) == "TLSV1_ALERT_UNKNOWN_CA":
+            return "rejected"
+        # Local certificate validation failures and unexpected EOF prove nothing.
+        return "inconclusive"
+    return "accepted"
+
+
+def verified_isolation(results):
+    directions = {"second_to_first", "first_to_second"}
+    if set(results) != directions:
+        raise ValueError("incomplete site matrix")
+    return all(result == "rejected" for result in results.values())
+
+
+def site_report(results, digest, strict):
+    isolated = verified_isolation(results)
+    report = {"binary_sha256": digest, "cross_site": results,
+              "authorized_before_and_after": True, "site_isolation_verified": isolated}
+    print(json.dumps(report, sort_keys=True), flush=True)
+    if not isolated:
+        if strict:
+            raise SystemExit("Site isolation not verified")
+        print("WARNING: audit only, site isolation NOT verified")
+
+
+def synthetic_sites():
+    # Two independent synthetic listeners on socket pairs, no executable or TCP.
+    with tempfile.TemporaryDirectory() as temp:
+        sites = (("lab", UUID), ("second", OTHER_UUID))
+        for ca, sni in sites:
+            WIRE["make_ca"](temp, ca)
+            WIRE["make_leaf"](temp, ca + "-server", ca, sni, "serverAuth",
+                              f"subjectAltName=DNS:{sni}\n")
+            WIRE["make_leaf"](temp, ca + "-client", ca, "poller", "clientAuth")
+        for (ca, sni), (other, _) in (sites, sites[::-1]):
+            server = WIRE["context"](temp, ssl.PROTOCOL_TLS_SERVER, ca + "-server", ca)
+            own = WIRE["context"](temp, ssl.PROTOCOL_TLS_CLIENT, ca + "-client", ca)
+            cross = WIRE["context"](temp, ssl.PROTOCOL_TLS_CLIENT, other + "-client", ca)
+            decode(WIRE["exchange"](server, own, sni))
+            assert cross_site_result(lambda: WIRE["exchange"](server, cross, sni)) == "rejected"
+            decode(WIRE["exchange"](server, own, sni))
+            # A shared trust store must not be classified as isolated.
+            server.load_verify_locations(cafile=str(Path(temp, other + ".crt")))
+            assert cross_site_result(lambda: WIRE["exchange"](server, cross, sni)) == "accepted"
+
+    def interrupted():
+        raise ssl.SSLEOFError("incomplete TLS exchange")
+
+    assert cross_site_result(interrupted) == "inconclusive"
+
+
 def self_test():
+    synthetic_sites()
+    for first in ("accepted", "rejected", "inconclusive"):
+        for second in ("accepted", "rejected", "inconclusive"):
+            matrix = {"first_to_second": first, "second_to_first": second}
+            assert verified_isolation(matrix) == (first == second == "rejected")
     sample = WIRE["BODY"]
     assert decode(b"\x00\x00\x01" + zlib.compress(sample)).encode() == sample
     bad = (
@@ -122,8 +188,9 @@ def main():
         self_test()
         return
     require_isolation()
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: test-cmkagent-binary.py BINARY EXPECTED_SHA256")
+    strict = sys.argv[3:] == ["--require-site-isolation"]
+    if not strict and len(sys.argv) != 3:
+        raise SystemExit("usage: test-cmkagent-binary.py BINARY EXPECTED_SHA256 [--require-site-isolation]")
     binary = Path(sys.argv[1]).resolve(strict=True)
     with binary.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -207,22 +274,18 @@ def main():
                 # actual behavior, but never treat cross-site acceptance as a
                 # security success or evidence of site isolation in HWMonitoring.
                 cross_cases = [
-                    ("second client -> first agent", "poller-second", "lab", UUID),
-                    ("first client -> second agent", "poller", "second", OTHER_UUID),
+                    ("second_to_first", "poller-second", "lab", UUID),
+                    ("first_to_second", "poller", "second", OTHER_UUID),
                 ]
-                for label, leaf, ca, sni in cross_cases:
+                results = {}
+                for direction, leaf, ca, sni in cross_cases:
                     cross = context(temp, ssl.PROTOCOL_TLS_CLIENT, leaf, ca)
                     with connect(port) as raw:
-                        try:
-                            decode(receive(raw, cross, sni))
-                        except ssl.SSLError:
-                            print("OBSERVED: cross-site rejected:", label)
-                        else:
-                            print("OBSERVED: cross-site accepted:", label)
+                        results[direction] = cross_site_result(lambda: receive(raw, cross, sni))
                 for ctx, sni in ((good, UUID), (second, OTHER_UUID)):
                     with connect(port) as raw:
                         decode(receive(raw, ctx, sni))
-                print("PASS: both authorized pulls after rejections; SHA256=" + digest)
+                site_report(results, digest, strict)
             finally:
                 if process.poll() is None:
                     process.terminate()
