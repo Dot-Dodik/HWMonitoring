@@ -147,6 +147,11 @@ class Agents:
             assert not self.errors, self.errors
             return set(self.held), set(self.abandoned), list(self.requests), list(self.sent)
 
+    def unaffected_sent(self, hosts):
+        with self.lock:
+            assert not self.errors, self.errors
+            return 0 not in self.sent[CLAIMS:hosts]
+
     def fault_snapshot(self):
         with self.lock:
             assert not self.errors, self.errors
@@ -453,7 +458,10 @@ def exercise_fault(folder, env, port, _agent, admin, _sql, central, *, storage=F
         assert 45 < expiry-time.time() <= 60
         assert all(binary_digest(proc) == server_sha for proc in workers)
         try:
-            wait_until(lambda: sql("SELECT count(*) FROM samples") == str((hosts-CLAIMS)*3),
+            # Avoid repeated full table scans during ingestion. Responses alone
+            # never establish success: require the exact persisted sample count.
+            wait_until(lambda: agents.unaffected_sent(hosts) and
+                       sql("SELECT count(*) FROM samples") == str((hosts-CLAIMS)*3),
                        35, "unaffected hosts incomplete", workers)
         except AssertionError:
             try:

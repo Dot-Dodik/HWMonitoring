@@ -1174,3 +1174,9 @@ Formulir kini meminta IPv4 saat port diubah agar perubahan port tidak diabaikan.
 ## Pull LAN · 30 Desember 2026
 
 Pada 1c77c0a, lima workflow lulus termasuk [Rust and Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52641592075). Formulir kini memeriksa digit port sebelum konversi agar 1e3 tidak menjadi 1000. Delapan kasus lokal dengan input sintetis lulus di Node. Uji dashboard terbaru menunggu CI. LAN fisik dan endurance v9 tetap terbuka.
+
+## Pull LAN v19 · 30 Desember 2026
+
+Pada 226f54d4a736e2177d327a0bf0c3076af01dcba471fbdbe9e713758dac24a7b7, [percobaan awal](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52649458233/job/162930872791) mencatat 29.880 dari 29.904 sampel saat diagnosis walaupun 9.968 agen tanpa gangguan sudah merespons. [Uji ulang](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52649458233) lulus, kelima workflow hijau. Penyebab timeout belum terkonfirmasi.
+
+Skrip lab kini menunda kueri hitung sampel sampai semua agen tanpa gangguan merespons. Batas 35 detik tetap berlaku untuk keseluruhan penantian. Uji lokal memastikan respons yang belum lengkap tidak memicu kueri dan jumlah sampel kurang maupun berlebih ditolak. Pengukuran skala menunggu CI. Endurance v9 tetap terbuka.
