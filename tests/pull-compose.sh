@@ -8,7 +8,7 @@ project="pullfixture-$(openssl rand -hex 8)"
 export LAB_SERVER_PKI="$tmp/pki"
 mkdir "$LAB_SERVER_PKI"
 compose() {
-    docker compose --env-file .env -p "$project" -f compose.omv-lab.yaml -f compose.pull-lab.yaml "$@"
+    docker compose --env-file .env -p "$project" -f compose.omv-lab.yaml -f "$tmp/pull.yaml" "$@"
 }
 cleanup() {
     if [ -n "${agent:-}" ]; then docker rm -f "$agent" >/dev/null || true; fi
@@ -16,6 +16,8 @@ cleanup() {
     sudo rm -rf -- "$tmp"
 }
 trap cleanup EXIT
+python3 scripts/render-pull-lab.py 192.168.250.0/24 192.168.250.20 192.168.250.10/32 \
+    --port 6557 > "$tmp/pull.yaml"
 cargo +1.88.0 test --locked --test pull_compose -- --ignored --exact provision_pull_lab
 LAB_CA_PIN=$(cat "$tmp/CA")
 LAB_POLLER_PIN=$(cat "$tmp/POLLER")
@@ -28,6 +30,9 @@ curl --proto '=https' --proto-redir '=https' -fsSL --max-time 90 --max-filesize 
     https://github.com/Dot-Dodik/public-rilis/releases/download/auto-latest/cmkagent-linux-x86_64 -o "$tmp/cmkagent"
 echo "0c9373547c6d6510abb2584ec1934e566f766a6d74aee3fc2edf9ef7e889441f  $tmp/cmkagent" | sha256sum -c -
 chmod 0555 "$tmp/cmkagent"
+compose config --format json > "$tmp/model.json"
+python3 scripts/check-pull-lab.py lab 192.168.250.10 6557 < "$tmp/model.json"
+rm "$tmp/model.json"
 started=yes
 compose up -d --no-build --pull never --wait --wait-timeout 90 db server
 network="${project}_pull_lab"
@@ -43,7 +48,7 @@ probe() {
 }
 # A trusted TLS response still requires a one-time enrollment token.
 test "$(probe 192.168.250.10)" = 401
-if status=$(probe 192.168.250.30); then exit 1; else code=$?; fi
+if status=$(probe 192.168.250.11); then exit 1; else code=$?; fi
 test "$status" = 000
 case "$code" in 35|56) ;; *) exit 1 ;; esac
 test "$(probe 192.168.250.10)" = 401
@@ -57,7 +62,7 @@ agent=$(docker run -d --pull never --network "$network" --ip 192.168.250.10 \
 docker exec -i "$agent" sh -ec 'umask 077; mkdir /tmp/data; cat > /tmp/agent.toml' <<'CFG'
 [agent]
 hostname = "lab-node"
-port = 6556
+port = 6557
 [network]
 allowed_servers = "192.168.250.20"
 allow_all_private = false

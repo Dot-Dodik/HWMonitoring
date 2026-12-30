@@ -1207,3 +1207,9 @@ python3 scripts/check-pull-lab.py lab 10.73.0.10 6557
 ```
 
 Gunakan hasil generator sebagai pengganti compose.pull-lab.yaml. Variabel PKI lab tetap diperlukan. Di Add Host pilih site lab, isi hostname agen sintetis, IPv4 dan port sesuai profil. Jaringan tetap internal tanpa publikasi port baru. Uji offline mencakup 768 alamat sintetis dan 21 kasus konfigurasi ditolak. Penggabungan Compose menunggu CI. Belum membuktikan koneksi LAN fisik, OMV atau endurance v9.
+
+## Pull LAN · profil terbuat dan agen asli · 30 Desember 2026
+
+Pada 1bd20f8, lima workflow lulus ([Actions](https://github.com/Dot-Dodik/HWMonitoring/pull/36/checks)). Skenario lintas kontainer kini memakai profil hasil generator dengan satu alamat 192.168.250.10/32 dan port 6557. Pemeriksa membaca hasil Compose sebelum server dimulai. Receiver harus menolak sumber .11 dan API harus menolak .11:6557 serta .10:6556 dengan HTTP 422 sebelum host yang sama disimpan pada .10:6557. Registrasi, Pull terjadwal, Rescan dan Accept All tetap wajib dengan Push mati.
+
+Pemeriksaan lokal meliputi sintaks shell dan Python, konfigurasi TOML dan 512 kombinasi IP/port pada model sintetis. Eksekusi Docker dengan binary Linux terpin menunggu Actions. Profil dasar tetap memakai 6556. Belum membuktikan LAN fisik, OMV atau endurance v9.
