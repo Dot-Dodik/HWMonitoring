@@ -3143,6 +3143,7 @@
         hint.hidden = !hint.textContent;
       };
       let portEdited = false;
+      let suggestedPort = portField.value;
       portField.oninput = () => { portEdited = true; };
       if (policyInfo) api("pull-policy").then(policy => {
         if (!policyInfo.isConnected) return;
@@ -3157,6 +3158,7 @@
           if (!siteField.value && document.activeElement !== siteField) siteField.value = policy.site;
           if (!portEdited && document.activeElement !== portField && policy.ports.length === 1) {
             portField.value = policy.ports[0];
+            suggestedPort = portField.value;
           }
         }
         policyInfo.textContent = "Site " + policy.site + " · IPv4 yang diizinkan " +
@@ -3208,7 +3210,9 @@
           mode: $("mode").value, status: $("managedStatus").value,
         };
         const ip = $("pullIPv4").value.trim();
-        if (draft.mode === "pull" && !ip && (h.dynamic_pull_endpoint || $("pullPort").value !== "6556")) {
+        // An untouched policy suggestion is not an explicit endpoint.
+        const customPort = portField.value !== suggestedPort;
+        if (draft.mode === "pull" && !ip && (h.dynamic_pull_endpoint || customPort)) {
           error.textContent = "Isi IPv4 agen untuk menyimpan alamat dan port.";
           $("pullIPv4").focus();
           draft = null;
@@ -3248,6 +3252,7 @@
           ? "Pemantauan dinonaktifkan. Riwayat tetap disimpan."
           : draft.mode === "push" ? "Pemantauan aktif. Server menunggu laporan agen."
           : draft.pull_endpoint ? "Server akan memeriksa izin alamat saat menyimpan. Untuk agen baru, daftarkan identitas mTLS setelah host tersimpan."
+          : draft.mode === "pull" && !savedEndpoint ? "Tanpa IPv4, server akan memeriksa pemetaan site dan hostname. Port saran tidak dikirim."
           : "Pemantauan aktif. Pastikan target pull terdaftar dan mode agen sesuai.";
         form.hidden = true;
         preview.hidden = false;

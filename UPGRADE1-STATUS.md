@@ -585,3 +585,11 @@ Enam workflow pada `d9dfc80856da092e2d04f1da85b92bec3b63673f2501392bb82c5f5ba3d9
 Uji lanjutan mengganti hanya kontainer agen sintetis dengan tmpfs baru di IP yang sama setelah pencabutan. Token pengganti hanya diterbitkan untuk revisi dan pin yang sesuai. Permintaan pemulihan berulang harus ditolak. Setelah registrasi dengan verifikasi pin receiver, UUID dan pin leaf harus berubah. Pin lama tidak boleh mencabut identitas baru. Tanpa Rescan manual, waktu Agent_Status harus maju dan himpunan ID layanan aktif tetap sama sebelum pengujian pencabutan dan pilihan Push eksplisit. Push, pembaruan otomatis dan impor legacy agen tetap mati.
 
 Sintaks shell dan Python serta simulasi lokal lulus. Simulasi mendeteksi penggunaan kembali UUID atau pin, hilangnya layanan aktif dan penerimaan permintaan pemulihan berulang. Eksekusi Docker/PostgreSQL dengan binary terpin menunggu Actions. Cakupan hanya satu site sintetis, belum membuktikan isolasi dua site, LAN fisik, endurance v9 atau paritas Ultimate.
+
+### Pull LAN v19–v20 · port saran dan pemetaan hostname · 31 Desember 2026
+
+Kelima workflow pada `edca57c726b3f31ec084b3c6c010dd2812d467b5b78049fe5f6a376ef884837e` lulus. [Log Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52838202126/job/163564799938) menunjukkan UUID dan pin leaf baru setelah penggantian agen, Pull terjadwal kembali dengan layanan aktif yang sama, pilihan Push eksplisit serta pemulihan TOTP. [OIDC](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52838203123) lulus.
+
+Add Host sebelumnya mewajibkan IPv4 ketika kebijakan otomatis mengisi port selain 6556. Jika IPv4 kosong dan port masih sesuai saran, formulir mengirim site dan hostname tanpa endpoint untuk diperiksa server. Port yang berbeda atau penyuntingan target dinamis tetap memerlukan IPv4. Penolakan 422 memungkinkan admin kembali mengisi IPv4 dan port. Otorisasi dan mode host tetap mengikuti aturan server.
+
+Simulasi DOM lokal mereproduksi kegagalan sebelumnya dan lulus setelah perbaikan, termasuk pemeriksaan kedua payload. Sintaks JavaScript lulus. Uji dashboard lengkap menunggu Actions. Bukti satu site sintetis tidak mencakup isolasi mTLS dua site, produksi, endurance v9 atau paritas Ultimate.

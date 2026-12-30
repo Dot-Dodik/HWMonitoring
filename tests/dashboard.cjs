@@ -1433,6 +1433,50 @@ async function test() {
       w.fetch = originalFetch;
     }
   }
+  {
+    const originalFetch = w.fetch;
+    const sent = [];
+    w.fetch = async (path, opts) => {
+      if (path === "/api/pull-policy") {
+        return Response.json({site:"LAB", cidrs:["192.168.250.10/31"], ports:["6557"]});
+      }
+      if (path === "/api/hosts" && opts.method === "POST") {
+        sent.push(JSON.parse(opts.body));
+        return new Response(null, {status:422});
+      }
+      return originalFetch(path, opts);
+    };
+    try {
+      w.editHost();
+      await wait(() => $("pullPort").value === "6557");
+      $("siteName").value = "LAB";
+      $("hostName").value = "mapped-node";
+      $("hostForm").requestSubmit();
+      assert.equal($("hostPreview").hidden, false);
+      assert.match($("hostImpact").textContent, /pemetaan site dan hostname/);
+      $("applyHost").click();
+      await wait(() => sent.length === 1 && !$("applyHost").disabled);
+      assert.deepEqual(sent[0], {site:"LAB", host:"mapped-node", alias:"", mode:"pull", status:"enabled"});
+      assert.match($("hostError").textContent, /terotorisasi/);
+      $("reviseHost").click();
+      $("pullPort").value = "6558";
+      $("pullPort").dispatchEvent(new w.Event("input"));
+      $("hostForm").requestSubmit();
+      assert.match($("hostError").textContent, /Isi IPv4/);
+      assert.equal($("hostPreview").hidden, true);
+      $("pullPort").value = "6557";
+      $("pullIPv4").value = "192.168.250.10";
+      $("hostForm").requestSubmit();
+      assert.match($("hostPolicyHint").textContent, /sesuai izin/);
+      $("applyHost").click();
+      await wait(() => sent.length === 2 && !$("applyHost").disabled);
+      assert.equal(sent[1].pull_endpoint, "192.168.250.10:6557");
+      $("discardHost").click();
+    } finally {
+      w.fetch = originalFetch;
+    }
+    console.log("PASS suggested LAN port supports mapped host and explicit endpoint after denial");
+  }
   w.editHost({id: 42, revision: 1, site: "lab", host: "lab-node", alias: "",
     mode: "pull", status: "enabled", dynamic_pull_endpoint: "192.168.250.10:6557"});
   assert.equal($("pullIPv4").value, "192.168.250.10");
