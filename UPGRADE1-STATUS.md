@@ -549,3 +549,9 @@ Checkpoint `bb13989b32f6eb13a7360ed145c47bbd9bb7b0ef98871b05a3af37a91c8bc9eb` lu
 Pada dialog Identitas agen mTLS, Admin dapat mencocokkan alamat receiver dan SHA-256 sertifikat receiver dengan konfirmasi agen sebelum menyetujui registrasi lab. Untuk bridge, gunakan alamat publikasi LAN yang dikonfigurasi. Pin sertifikat agen untuk pencabutan dan pemulihan tetap terpisah. Operator tidak menerima kedua field receiver. Pemeriksaan ini membantu memastikan tujuan registrasi saja. Hindari registrasi ganda pada agen dengan isolasi gagal.
 
 Simulasi Node lokal lulus untuk peran, alamat, pembedaan pin, perubahan status dan pin tidak valid. Sintaks dashboard dan fixture Python diperiksa. Unit Rust, API dan Compose menunggu CI. Endurance v9 dan paritas VM/Ultimate tetap terbuka.
+
+### Pull LAN v19–v20 · status identitas di Discovery · 30 Desember 2026
+
+Checkpoint `727fcf4c1405000581404e281eaacebe260a19dcb0092c963db53db1bdeb9821` lulus enam workflow termasuk [Rust/Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52785972242), [registrasi agen](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52785963404) dan [OIDC](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52785972266).
+
+Discovery menampilkan status identitas untuk Admin dan Operator pada host Pull dinamis aktif. Refresh membaca ulang status tanpa memicu polling. Status terdaftar tidak membuktikan laporan sudah masuk. Rescan mengikuti izin Operator pada API dan Accept All tetap untuk Admin. Viewer dan Push tidak mengirim permintaan tambahan untuk status mTLS. Simulasi Node lokal memeriksa peran, mode, status, error dan respons setelah panel dilepas. Integrasi dashboard menunggu Actions. Isolasi sertifikat silang pada binary terpin tetap gagal. Tidak ada perubahan pada mode host, agen, produksi, endurance v9 atau bukti paritas Ultimate.

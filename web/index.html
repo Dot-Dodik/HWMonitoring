@@ -3954,20 +3954,45 @@
       $("agentEnrollmentBack").onclick = () => { clearToken(); back(); };
       await load();
     }
+    async function showPullReadiness(path, panel, canDecide, pendingCount) {
+      const unavailable = "Status mTLS belum tersedia. Periksa Identitas agen mTLS lalu pilih Refresh.";
+      try {
+        const {status} = await api(path + "/agent-enrollment");
+        if (!panel.isConnected) return;
+        const states = {
+          unregistered: "Belum terdaftar. Buka Identitas agen mTLS sebelum Rescan.",
+          pending: "Menunggu registrasi agen. Pilih Refresh setelah registrasi selesai.",
+          revoked: "Sertifikat dicabut. Hubungi admin untuk pemulihan identitas.",
+          stale: "Identitas tidak sesuai dengan konfigurasi host. Periksa Identitas agen mTLS.",
+          invalid: "Sertifikat tidak valid. Periksa Identitas agen mTLS.",
+          disabled: "Pemantauan host tidak aktif.",
+          registered: pendingCount
+            ? (canDecide ? "Terdaftar. Tinjau layanan baru sebelum memilih Accept All."
+                         : "Terdaftar. Persetujuan layanan baru memerlukan admin.")
+            : "Terdaftar. Server menjadwalkan Pull. Pilih Rescan untuk memeriksa layanan sekarang.",
+        };
+        panel.textContent = Object.hasOwn(states, status) ? states[status] : unavailable;
+      } catch {
+        if (panel.isConnected) panel.textContent = unavailable;
+      }
+    }
     async function discover(id, edit = false, before = null, filter = "", search = "") {
       const path = "hosts/" + id;
       try {
         const { host: h, services, inventory, cmkagent } = await api(path);
         const canDecide = document.body.dataset.role === "admin";
+        const canPoll = canDecide || document.body.dataset.role === "operator";
         const pending = services.filter(s => s.decision === "new" && s.misses === 0);
         if (edit) return editHost(h);
         const active = h.status === "enabled";
         openHostDialog(`<small>Service discovery · ${esc(h.site)} · ${h.mode} · ${h.status}</small><h2>${esc(h.host)}</h2>
  ${["admin","operator"].includes(document.body.dataset.role) ? '<button id="bookOpen">Cardbook</button>' : ""}
- ${cmkagent && h.mode === "pull" && ["admin","operator"].includes(document.body.dataset.role) ? '<button id="agentEnrollmentOpen" type="button">Identitas agen mTLS</button>' : ""}
+ ${active && canPoll && h.mode === "pull" && h.dynamic_pull_endpoint
+    ? '<p id="pullReadiness" role="status">Memeriksa status mTLS…</p>' : ""}
+ ${cmkagent && h.mode === "pull" && canPoll ? '<button id="agentEnrollmentOpen" type="button">Identitas agen mTLS</button>' : ""}
  <p>Last report · ${h.last_seen ? new Date(h.last_seen).toLocaleString() : "Belum ada laporan"}</p>
  ${discoveryDiff(before, services)}\n ${inventoryTree(h, services, inventory)}
- <div class="row"><button id="reloadHost">Refresh</button><button id="editHost">Edit host</button><button id="configHistory" class="admin-only">Riwayat konfigurasi</button>${active && h.mode !== "push" ? '<button id="poll" class="green">Rescan</button>' : ""}</div>
+ <div class="row"><button id="reloadHost">Refresh</button><button id="editHost">Edit host</button><button id="configHistory" class="admin-only">Riwayat konfigurasi</button>${active && canPoll && h.mode !== "push" ? '<button id="poll" class="green">Rescan</button>' : ""}</div>
  ${active && canDecide && pending.length ?
    '<button id="acceptAll" class="green">Accept All (' + pending.length + ')</button>' : ""}
  ${cmkagent ? "<p>cmkagent-rust · Hanya local checks pilihan agen. Accept All mengaktifkan layanan baru yang terdeteksi. Layanan yang diabaikan tetap diabaikan.</p>" : ""}
@@ -3983,6 +4008,8 @@
  <p id="discoveryEmpty" hidden>Tidak ada layanan yang cocok.</p>
  <div class="scroll"><table><thead><tr><th>Service</th><th>Discovery</th><th>Last value</th><th>Status · waktu lokal</th><th>Action</th></tr></thead>
  <tbody id="inventory">${services.map((s, i) => `<tr><td>${s.lifecycle === "active" ? `<button type="button" class="chip" data-history="${i}">${esc(s.name)}</button>` : esc(s.name)}</td><td>${esc(s.lifecycle)}</td><td>${measurement(s)}</td><td>${badge(s.state)} · ${s.seen ? esc(new Date(s.seen).toLocaleString()) : "—"}</td><td>${active && canDecide && s.decision !== "active" && !s.misses ? '<button data-i="' + i + '" data-choice="active" class="chip active">Accept</button> ' : ""}${active && canDecide && s.decision !== "ignored" ? '<button data-i="' + i + '" data-choice="ignored" class="chip">Ignore</button>' : ""}</td></tr>`).join("")}</tbody></table></div>${services.length ? "" : "<p>Menunggu laporan agen.</p>"}`);
+        const readiness = $("pullReadiness");
+        if (readiness) void showPullReadiness(path, readiness, canDecide, pending.length);
         if ($("agentEnrollmentOpen")) $("agentEnrollmentOpen").onclick = () =>
           agentEnrollment(id, h.site + " / " + h.host, () => discover(id, false, null, filter, search));
         if ($("bookOpen")) $("bookOpen").onclick = () => cardbook(id,h.site+" / "+h.host,() => discover(id,false,null,filter,search));

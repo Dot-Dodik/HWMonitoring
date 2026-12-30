@@ -1243,6 +1243,49 @@ async function test() {
   }
   {
     const originalFetch = w.fetch;
+    const path = "/api/hosts/123";
+    const host = {id:123, site:"lab", host:"fixture", mode:"pull", status:"enabled",
+      revision:1, dynamic_pull_endpoint:"192.168.250.10:6557"};
+    const services = [{id:1, name:"CPU", lifecycle:"new", decision:"new", misses:0, state:"OK"}];
+    let state = "unregistered", reads = 0;
+    w.fetch = async (url, opts) => {
+      if (url === path) return Response.json({host, services, cmkagent:true, inventory:null});
+      if (url === path + "/agent-enrollment") {
+        reads++;
+        return Response.json({status:state});
+      }
+      return originalFetch(url, opts);
+    };
+    try {
+      w.document.body.dataset.role = "viewer";
+      await w.discover(123);
+      assert.equal($("poll"), null);
+      assert.equal($("pullReadiness"), null);
+      assert.equal(reads, 0);
+      w.document.body.dataset.role = "operator";
+      await w.discover(123);
+      await wait(() => $("pullReadiness")?.textContent.includes("Belum terdaftar"));
+      assert.ok($("poll"));
+      assert.equal($("acceptAll"), null);
+      state = "registered";
+      await w.discover(123);
+      await wait(() => $("pullReadiness")?.textContent.includes("memerlukan admin"));
+      w.document.body.dataset.role = "admin";
+      await w.discover(123);
+      await wait(() => $("pullReadiness")?.textContent.includes("Accept All"));
+      assert.ok($("acceptAll"));
+      host.mode = "push";
+      host.dynamic_pull_endpoint = null;
+      await w.discover(123);
+      assert.equal($("pullReadiness"), null);
+      assert.equal($("poll"), null);
+      assert.equal(reads, 3);
+    } finally {
+      w.fetch = originalFetch;
+    }
+  }
+  {
+    const originalFetch = w.fetch;
     const binding = "/api/hosts/123/agent-enrollment";
     let status = "unregistered";
     let lastRequest;
