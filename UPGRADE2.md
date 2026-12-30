@@ -1170,3 +1170,7 @@ LAB_SERVER_PKI menunjuk direktori khusus identitas server sintetis yang dipasang
 Pada 6a63a323d673f372a74e3e8a63573ec379ad6f6fc91d6043269b153230b95a20, lima workflow lulus. [Log agen Linux](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52632514520/job/162874202583) mencatat registrasi, Pull terjadwal, Rescan dan Accept All melalui API di jaringan Docker terisolasi. Pengujian ini belum mencakup LAN fisik, OMV atau endurance v9.
 
 Formulir kini meminta IPv4 saat port diubah agar perubahan port tidak diabaikan. Uji dashboard mencakup alamat tidak valid, penolakan alamat di luar izin server dan koreksi tanpa kehilangan isian. Sintaks JavaScript diperiksa dengan Node. Hasil integrasi menunggu Actions.
+
+## Pull LAN · 30 Desember 2026
+
+Pada 1c77c0a, lima workflow lulus termasuk [Rust and Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52641592075). Formulir kini memeriksa digit port sebelum konversi agar 1e3 tidak menjadi 1000. Delapan kasus lokal dengan input sintetis lulus di Node. Uji dashboard terbaru menunggu CI. LAN fisik dan endurance v9 tetap terbuka.

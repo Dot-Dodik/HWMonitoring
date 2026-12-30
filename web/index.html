@@ -3148,14 +3148,16 @@
         const ip = $("pullIPv4").value.trim();
         if (draft.mode === "pull" && !ip && $("pullPort").value !== "6556") {
           error.textContent = "Isi IPv4 agen untuk mengubah port.";
+          $("pullIPv4").focus();
           draft = null;
           return;
         }
         if (draft.mode === "pull" && ip) {
           const port = Number($("pullPort").value);
           const parts = ip.split(".");
-          if (parts.length !== 4 || !parts.every(part => /^(0|[1-9][0-9]{0,2})$/.test(part) && Number(part) <= 255) ||
-              !Number.isInteger(port) || port < 1 || port > 65535) {
+          const invalidIP = parts.length !== 4 || !parts.every(part => /^(0|[1-9][0-9]{0,2})$/.test(part) && Number(part) <= 255);
+          if (invalidIP || !/^[0-9]{1,5}$/.test($("pullPort").value) || port < 1 || port > 65535) {
+            $(invalidIP ? "pullIPv4" : "pullPort").focus();
             error.textContent = "Periksa IPv4 dan port agen (1–65535).";
             draft = null;
             return;

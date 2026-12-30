@@ -1321,6 +1321,14 @@ async function test() {
     assert.equal($("hostPreview").hidden, true);
   }
   $("pullIPv4").value = "192.168.250.10";
+  for (const port of ["", "1e3", "6556.0"]) {
+    $("pullPort").value = port;
+    $("hostForm").requestSubmit();
+    assert.match($("hostError").textContent, /Periksa IPv4/);
+    assert.equal($("hostPreview").hidden, true);
+    assert.equal(w.document.activeElement, $("pullPort"));
+  }
+  $("pullPort").value = "6557";
   $("hostForm").requestSubmit();
   assert.match($("hostDiff").textContent, /192\.168\.250\.10:6557/);
   $("applyHost").click();
