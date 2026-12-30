@@ -1194,3 +1194,16 @@ Kode keluar 0 berarti target cocok dengan konfigurasi yang diperiksa. Skrip tida
 ## Pull LAN · validasi seluruh daftar izin · 30 Desember 2026
 
 Pada bff7e3e, [push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52665824565) lulus dan [PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52665829062) masih berjalan saat pemeriksaan. Pemeriksa offline kini menolak CIDR di luar subnet privat lab dan port tidak valid sekalipun target yang diuji cocok. Pengujian lokal mencakup 256 alamat dan 13 kasus CLI pada model sintetis, tanpa koneksi ke agen. Validasi Docker Compose menunggu CI. Belum mencakup LAN fisik atau endurance v9.
+
+## Pull LAN · subnet lab alternatif · 30 Desember 2026
+
+Pada 3f76e61, kelima workflow lulus ([Actions](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52666693618)). Jika subnet bawaan bertabrakan dengan jaringan lain, buat satu profil untuk lab terisolasi. Gunakan CIDR privat yang tidak tumpang tindih. Receiver harus di luar rentang agen dan sertifikatnya harus cocok dengan IP baru. Port bawaan agen 6556.
+
+```sh
+overlay=$(mktemp --suffix=.yaml) || exit 1
+python3 scripts/render-pull-lab.py 10.73.0.0/24 10.73.0.20 10.73.0.0/28 --port 6557 > "$overlay" &&
+docker compose -f compose.omv-lab.yaml -f "$overlay" config --format json |
+python3 scripts/check-pull-lab.py lab 10.73.0.10 6557
+```
+
+Gunakan hasil generator sebagai pengganti compose.pull-lab.yaml. Variabel PKI lab tetap diperlukan. Di Add Host pilih site lab, isi hostname agen sintetis, IPv4 dan port sesuai profil. Jaringan tetap internal tanpa publikasi port baru. Uji offline mencakup 768 alamat sintetis dan 21 kasus konfigurasi ditolak. Penggabungan Compose menunggu CI. Belum membuktikan koneksi LAN fisik, OMV atau endurance v9.

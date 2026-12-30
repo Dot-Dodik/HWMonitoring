@@ -70,4 +70,16 @@ with tempfile.TemporaryDirectory() as folder:
         policy[field].append(extra_value)
         settings[key] = json.dumps(policy)
         assert probe(changed) == 1
+    generator = ["python3", "scripts/render-pull-lab.py"]
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml") as overlay:
+        subprocess.run(generator + ["10.73.0.0/24", "10.73.0.20", "10.73.0.0/28",
+                                    "--port", "6557"], stdout=overlay, check=True)
+        overlay.flush()
+        alternate = json.loads(model(["-f", overlay.name], env).stdout)
+        assert probe(alternate, "10.73.0.10", "6557") == 0
+        assert probe(alternate, "10.73.0.10") == 1
+        assert probe(alternate, "10.73.0.16", "6557") == 1
+        assert probe(alternate) == 1
+        assert alternate["services"]["db"] == base["services"]["db"]
+        assert alternate["services"]["gateway"] == base["services"]["gateway"]
     print("Isolated Pull LAN Compose configuration verified")
