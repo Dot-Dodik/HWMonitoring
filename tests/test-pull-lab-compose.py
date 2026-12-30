@@ -82,4 +82,39 @@ with tempfile.TemporaryDirectory() as folder:
         assert probe(alternate) == 1
         assert alternate["services"]["db"] == base["services"]["db"]
         assert alternate["services"]["gateway"] == base["services"]["gateway"]
+    # Parse both LAN profiles without creating networks or starting services.
+    with tempfile.NamedTemporaryFile(mode="w") as pins:
+        for key in ("LAB_CA_PIN", "LAB_POLLER_PIN", "LAB_RECEIVER_PIN"):
+            print(key, env[key], sep="=", file=pins)
+        pins.flush()
+        for mode, value in (("--bridge", "10.75.0.0/24"), ("--interface", "lab0")):
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as overlay:
+                subprocess.run(["python3", "scripts/render-pull-lan.py", mode, value,
+                                "--backend", "10.74.0.0/24", "--subnet", "10.73.0.0/24",
+                                "--receiver", "10.73.0.20", "--gateway", "10.73.0.1",
+                                "--site", "LAB", "--agents", "10.73.0.10/32",
+                                "--pki", folder, "--pins", pins.name], stdout=overlay, check=True)
+                overlay.flush()
+                lan = json.loads(model(["-f", overlay.name], env).stdout)
+                network = lan["networks"]["pull_lan"]
+                assert network["labels"]["org.hwmonitoring.lab.owner"] == env["LAB_OWNER"]
+                assert lan["volumes"] == base["volumes"]
+                for service in ("gateway", "db"):
+                    assert lan["services"][service] == base["services"][service]
+                server = lan["services"]["server"]
+                settings = server["environment"]
+                pull = json.loads(settings["HWMON_AGENT_PULL_LAB"])
+                receiver = json.loads(settings["HWMON_AGENT_RECEIVER_LAB"])
+                assert pull["dynamic_cidrs"] == ["10.73.0.10/32"]
+                assert pull["dynamic_ports"] == [6556]
+                assert settings["BIND_ADDR"] == "10.74.0.10:8080"
+                assert settings["POLL_ROLE"] == "embedded" and not settings["PULL_TARGETS"]
+                if mode == "--bridge":
+                    port, = server["ports"]
+                    assert port["host_ip"] == receiver["published_ip"] == "10.73.0.20"
+                    assert str(port["published"]) == "8001" and port["target"] == 8001
+                    assert receiver["bind"] == "10.75.0.10:8001"
+                else:
+                    assert not server.get("ports") and "published_ip" not in receiver
+                    assert receiver["bind"] == "10.73.0.20:8001"
     print("Isolated Pull LAN Compose configuration verified")

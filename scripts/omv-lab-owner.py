@@ -69,18 +69,20 @@ def owner(revision):
     return values["LAB_OWNER"]
 
 
-def guard(identity):
+def guard(identity, *, pull_lan=False):
     if os.environ.get("DOCKER_HOST") or os.environ.get("DOCKER_CONTEXT"):
         raise SystemExit("Override Docker daemon tidak diizinkan untuk lab.")
     if not docker("context", "inspect", "--format",
                   "{{.Endpoints.docker.Host}}").startswith("unix:///"):
         raise SystemExit("Docker lab harus memakai socket Unix lokal.")
 
+    # Reserve the exact network name even when Docker has no project label.
+    pull_name = f"{PROJECT}_pull_lan"
     kinds = {
         "container": (["-a"], "{{.ID}}\t{{.Names}}", "{{json .Config.Labels}}",
                       {f"{PROJECT}-{s}-1" for s in ("db", "server", "gateway")}),
         "network": ([], "{{.ID}}\t{{.Name}}", "{{json .Labels}}",
-                    {f"{PROJECT}_{s}" for s in ("backend", "frontend")}),
+                    {f"{PROJECT}_backend", f"{PROJECT}_frontend", pull_name}),
         "volume": ([], "{{.Name}}\t{{.Name}}", "{{json .Labels}}",
                    {f"{PROJECT}_{s}" for s in ("pgdata", "tlsdata", "tlsconfig")}),
     }
@@ -95,6 +97,8 @@ def guard(identity):
         candidates.update(tuple(row.split("\t")) for row in project_rows)
         seen = set()
         for object_id, name in sorted(candidates):
+            if kind == "network" and name == pull_name and not pull_lan:
+                raise SystemExit("Jaringan Pull LAN memerlukan pemeriksaan existing-pull.")
             if not object_id or name not in names or name in seen or identity is None:
                 raise SystemExit(f"Konflik resource Docker lab ({kind}); operasi dibatalkan.")
             seen.add(name)
@@ -104,10 +108,10 @@ def guard(identity):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] not in ("new", "existing"):
-        raise SystemExit("usage: omv-lab-owner.py new IP|existing REV")
+    if len(sys.argv) != 3 or sys.argv[1] not in ("new", "existing", "existing-pull"):
+        raise SystemExit("usage: omv-lab-owner.py new IP|existing REV|existing-pull REV")
     if sys.argv[1] == "new":
         local_ip(sys.argv[2])
         guard(None)
     else:
-        guard(owner(sys.argv[2]))
+        guard(owner(sys.argv[2]), pull_lan=sys.argv[1] == "existing-pull")

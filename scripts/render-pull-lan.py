@@ -95,6 +95,7 @@ def generate(args):
             "parent": args.interface, "ipvlan_mode": "l2"},
             "ipam": {"config": [{"subnet": str(lan), "gateway": str(gateway),
                                  "ip_range": f"{receiver}/32"}]}}
+    network["labels"] = {"org.hwmonitoring.lab.owner": "${LAB_OWNER:?}"}
     api = f"{backend[10]}:8080"
     model = {
         "services": {"server": {

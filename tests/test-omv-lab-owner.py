@@ -16,7 +16,7 @@ spec.loader.exec_module(guard)
 
 
 class Ownership(unittest.TestCase):
-    def verify(self, identity, objects=(), host="unix:///var/run/docker.sock"):
+    def verify(self, identity, objects=(), host="unix:///var/run/docker.sock", *, pull_lan=False):
         handles = []
         def docker(*args):
             if args[:2] == ("context", "inspect"):
@@ -32,7 +32,7 @@ class Ownership(unittest.TestCase):
             handles.append(args[-1])
             return json.dumps(next(row[3] for row in rows if row[1] == args[-1]))
         with patch.object(guard, "docker", docker), patch.dict("os.environ", {}, clear=True):
-            guard.guard(identity)
+            guard.guard(identity, pull_lan=pull_lan)
         return handles
 
     def labels(self, owner="ours"):
@@ -57,6 +57,23 @@ class Ownership(unittest.TestCase):
     def test_init_never_adopts(self):
         with self.assertRaises(SystemExit):
             self.verify(None, [("network", "abc", f"{guard.PROJECT}_backend", self.labels())])
+
+    def test_pull_network_requires_explicit_profile_and_owner(self):
+        name = f"{guard.PROJECT}_pull_lan"
+        ours = ("network", "abc", name, self.labels())
+        self.assertEqual(self.verify("ours", [ours], pull_lan=True), ["abc"])
+        with self.assertRaises(SystemExit):
+            self.verify("ours", [ours])
+        with self.assertRaises(SystemExit):
+            self.verify(None, [ours], pull_lan=True)
+        for labels in ({}, self.labels("other"), {guard.LABEL: "ours"},
+                       {guard.PROJECT_LABEL: guard.PROJECT}):
+            with self.subTest(labels=labels), self.assertRaises(SystemExit):
+                self.verify("ours", [("network", "abc", name, labels)], pull_lan=True)
+        for extra in (name, name + "_extra"):
+            with self.assertRaises(SystemExit):
+                self.verify("ours", [ours, ("network", "def", extra, self.labels())],
+                            pull_lan=True)
 
     def test_extra_project_container(self):
         with self.assertRaises(SystemExit):
