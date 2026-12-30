@@ -58,7 +58,7 @@ agent=$(docker run -d --pull never --network "$network" --ip 192.168.250.10 \
     --read-only --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 \
     --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 -e HOME=/tmp -w /tmp \
     --mount "type=bind,src=$tmp/cmkagent,dst=/cmkagent,readonly" \
-    --entrypoint sleep "$image" 240)
+    --entrypoint sleep "$image" 480)
 docker exec -i "$agent" sh -ec 'umask 077; mkdir /tmp/data; cat > /tmp/agent.toml' <<'CFG'
 [agent]
 hostname = "lab-node"
@@ -99,4 +99,13 @@ network_info = false
 os_office_info = false
 remote_support = false
 CFG
-timeout 180 python3 tests/pull-compose-native.py "$(compose ps -q server)" "$agent"
+before=$(compose ps -q server)
+db=$(compose ps -q db)
+timeout 180 python3 tests/pull-compose-native.py "$before" "$agent" "$tmp/accepted.json"
+# Keep the enrolled agent, database and read-only PKI, replace only the server.
+compose up -d --no-build --pull never --no-deps --force-recreate --wait --wait-timeout 60 server
+after=$(compose ps -q server)
+test -n "$after" && test "$before" != "$after" || exit 1
+test "$db" = "$(compose ps -q db)"
+test "$image" = "$(docker inspect -f '{{.Image}}' "$after")"
+timeout 190 python3 tests/pull-compose-native.py "$after" --verify-recovery "$tmp/accepted.json"

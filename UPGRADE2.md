@@ -1213,3 +1213,9 @@ Gunakan hasil generator sebagai pengganti compose.pull-lab.yaml. Variabel PKI la
 Pada 1bd20f8, lima workflow lulus ([Actions](https://github.com/Dot-Dodik/HWMonitoring/pull/36/checks)). Skenario lintas kontainer kini memakai profil hasil generator dengan satu alamat 192.168.250.10/32 dan port 6557. Pemeriksa membaca hasil Compose sebelum server dimulai. Receiver harus menolak sumber .11 dan API harus menolak .11:6557 serta .10:6556 dengan HTTP 422 sebelum host yang sama disimpan pada .10:6557. Registrasi, Pull terjadwal, Rescan dan Accept All tetap wajib dengan Push mati.
 
 Pemeriksaan lokal meliputi sintaks shell dan Python, konfigurasi TOML dan 512 kombinasi IP/port pada model sintetis. Eksekusi Docker dengan binary Linux terpin menunggu Actions. Profil dasar tetap memakai 6556. Belum membuktikan LAN fisik, OMV atau endurance v9.
+
+## Pull LAN v20 · penggantian kontainer server · 30 Desember 2026
+
+Pada f767454, lima workflow lulus. [Log pengujian](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52683133103/job/163041825087) mencatat penolakan IP tetangga dan port bawaan, registrasi agen Linux, Pull terjadwal pada port 6557, Rescan dan Accept All.
+
+Uji lanjutan mengganti hanya kontainer server dengan image yang sama di proyek sintetis sementara. Database, PKI dan agen tetap dipertahankan. Uji memeriksa registrasi, mode Pull, alamat tersimpan, ID layanan aktif serta waktu Agent_Status yang lebih baru dari pembacaan pertama setelah server sehat. Tidak ada poll manual setelah penggantian. Pemeriksaan sintaks dan lima simulasi respons API lulus lokal. Eksekusi Docker menunggu Actions. Pengujian ini belum mencakup pemulihan dari cadangan, VM, OMV, LAN fisik atau endurance v9.

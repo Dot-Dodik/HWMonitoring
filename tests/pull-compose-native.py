@@ -1,11 +1,12 @@
 """CI only. Enroll a pinned native agent on the isolated Compose bridge."""
+from datetime import datetime
 import json
 import os
 import subprocess as sp
 import sys
 import time
 
-server, agent = sys.argv[1:]
+server, agent, checkpoint = sys.argv[1:]
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
 
 
@@ -24,6 +25,35 @@ def api(path, body=None, *, expect_denial=False):
         assert result.returncode == 22 and result.stdout == b"422", "expected policy denial"
         return None
     return json.loads(result.stdout) if result.stdout else None
+
+
+def active_services(inventory):
+    return {str(s["id"]): s["seen"] for s in inventory["services"]
+            if s["decision"] == "active"}
+
+
+if agent == "--verify-recovery":
+    with open(checkpoint, encoding="utf-8") as stream:
+        saved = json.load(stream)
+    path = "/" + str(int(saved["id"]))
+    assert api(path + "/agent-enrollment")["status"] == "registered"
+    inventory = api(path)
+    assert inventory["host"]["mode"] == "pull"
+    assert inventory["host"]["dynamic_pull_endpoint"] == "192.168.250.10:6557"
+    assert active_services(inventory).keys() == saved["active"].keys()
+    # Establish a new baseline after startup. Only the scheduler may trigger a poll.
+    baseline = active_services(inventory)[saved["status_id"]]
+    deadline = time.monotonic() + 170
+    while True:
+        current = active_services(api(path))
+        assert current.keys() == saved["active"].keys()
+        seen = current[saved["status_id"]]
+        if seen and datetime.fromisoformat(seen) > datetime.fromisoformat(baseline):
+            break
+        assert time.monotonic() < deadline, "no fresh scheduled Agent_Status after recreation"
+        time.sleep(3)
+    print("PASS server replacement retained enrollment, accepted services and scheduled Pull")
+    sys.exit(0)
 
 
 # Both endpoints are inside the bridge, but neither matches the generated policy.
@@ -78,6 +108,9 @@ assert len(pending) >= 2
 ids = [s["id"] for s in pending]
 api(path + "/accept-all", dict(revision=inventory["host"]["revision"],
                                ids=ids, seen=[s["seen"] for s in pending]))
-active = {s["id"] for s in api(path)["services"] if s["decision"] == "active"}
-assert active == set(ids)
+active = active_services(api(path))
+assert set(active) == set(map(str, ids))
+status_id, = [str(s["id"]) for s in pending if s["name"] == "Agent_Status"]
+with open(checkpoint, "x", encoding="utf-8") as stream:
+    json.dump(dict(id=host["id"], active=active, status_id=status_id), stream)
 print("PASS native cross-container enrollment, scheduled Pull, rescan and Accept All")
