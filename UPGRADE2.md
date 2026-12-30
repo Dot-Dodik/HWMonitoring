@@ -1243,3 +1243,11 @@ direktori yang salah, serta penolakan penerbitan ulang ke direktori berisi
 identitas. Sintaks shell lulus lokal; kompilasi, Clippy dan eksekusi
 kontainer menunggu Actions. Ini bukan alat provisioning CA produksi dan
 belum membuktikan Pull pada LAN fisik/OMV, paritas Ultimate atau endurance v9.
+
+## Pull LAN · perubahan target dengan identitas yang sama · 30 Desember 2026
+
+HEAD 5232c79 lulus 6/6 workflow. [Log CI](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52708760231/job/163125520996) membuktikan provisioning PKI offline dari image kandidat, penolakan sumber di luar allowlist, enrollment binary Linux terpin, scheduler, Rescan dan Accept All serta data setelah penggantian server.
+
+Sebelumnya penyuntingan alamat/alias selalu menaikkan revisi host tetapi registrasi agent tetap pada revisi lama sehingga menjadi stale. Untuk penyuntingan langsung Admin pada host dinamis Pull yang tetap enabled, simpan konfigurasi dan majukan revisi identitas yang masih berlaku dalam satu transaksi dengan lock host. Site, hostname, UUID, pin leaf/CA dan keputusan discovery tidak berubah. Alamat baru tetap melalui validasi CIDR/port dan konflik revisi; token pending, identitas stale atau revoked tidak boleh memperoleh revisi baru. Transisi status atau mode tidak mendapat pengecualian ini. Push tetap pilihan eksplisit.
+
+Fixture Compose memakai jaringan internal privat dengan range agen yang mengizinkan .10 dan .11 pada port 6557; .12 dan port lain ditolak. Uji penyuntingan alias, konflik 409, alamat terlarang 422, pindah IP aktual kontainer agen terpin tanpa registrasi ulang, Poll terjadwal pada alamat baru, penggantian server dan pemulihan, token lama tidak pending, revocation tetap memblokir Pull dan pilihan Push eksplisit membersihkan endpoint. Pemeriksaan lokal AST Python, sintaks shell, struktur parameter/guard SQL serta oracle timestamp/identitas lulus; eksekusi Rust/PostgreSQL/Docker menunggu CI. Paket tetap 0.3.0; ini bukan bukti LAN fisik, VM/OMV, paritas Ultimate atau endurance v9.

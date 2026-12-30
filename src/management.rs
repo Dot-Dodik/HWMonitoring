@@ -492,10 +492,7 @@ pub async fn save(
     let dynamic = validate_config(&a, &c).await?;
     let row = if let Some(id) = c.id {
         a.db.query_opt(
-            "UPDATE monitored_hosts SET alias=$3,mode=$4,status=$5,revision=revision+1,
-          pull_endpoint=CASE WHEN $4='pull' THEN coalesce($8,pull_endpoint) ELSE NULL END,
-          dynamic_pull_endpoint=$9
-          WHERE site=$1 AND host=$2 AND id=$6 AND revision=$7 RETURNING to_jsonb(monitored_hosts)",
+            include_str!("host-save.sql"),
             &[
                 &c.site,
                 &c.host,

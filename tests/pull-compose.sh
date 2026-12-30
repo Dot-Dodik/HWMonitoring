@@ -16,7 +16,7 @@ cleanup() {
     sudo rm -rf -- "$tmp"
 }
 trap cleanup EXIT
-python3 scripts/render-pull-lab.py 192.168.250.0/24 192.168.250.20 192.168.250.10/32 \
+python3 scripts/render-pull-lab.py 192.168.250.0/24 192.168.250.20 192.168.250.10/31 \
     --port 6557 > "$tmp/pull.yaml"
 image=$(docker image inspect -f '{{.Id}}' "hwmonitoring:omv-lab-$(git rev-parse --short=12 HEAD)")
 sudo chown 10001:10001 "$LAB_SERVER_PKI"
@@ -57,7 +57,7 @@ probe() {
 }
 # A trusted TLS response still requires a one-time enrollment token.
 test "$(probe 192.168.250.10)" = 401
-if status=$(probe 192.168.250.11); then exit 1; else code=$?; fi
+if status=$(probe 192.168.250.12); then exit 1; else code=$?; fi
 test "$status" = 000
 case "$code" in 35|56) ;; *) exit 1 ;; esac
 test "$(probe 192.168.250.10)" = 401
@@ -67,7 +67,7 @@ agent=$(docker run -d --pull never --network "$network" --ip 192.168.250.10 \
     --read-only --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 \
     --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 -e HOME=/tmp -w /tmp \
     --mount "type=bind,src=$tmp/cmkagent,dst=/cmkagent,readonly" \
-    --entrypoint sleep "$image" 480)
+    --entrypoint sleep "$image" 720)
 docker exec -i "$agent" sh -ec 'umask 077; mkdir /tmp/data; cat > /tmp/agent.toml' <<'CFG'
 [agent]
 hostname = "lab-node"
@@ -110,7 +110,7 @@ remote_support = false
 CFG
 before=$(compose ps -q server)
 db=$(compose ps -q db)
-timeout 180 python3 tests/pull-compose-native.py "$before" "$agent" "$tmp/accepted.json"
+timeout 330 python3 tests/pull-compose-native.py "$before" "$agent" "$tmp/accepted.json" "$network"
 # Keep the enrolled agent, database and read-only PKI, replace only the server.
 compose up -d --no-build --pull never --no-deps --force-recreate --wait --wait-timeout 60 server
 after=$(compose ps -q server)

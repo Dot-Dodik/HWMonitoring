@@ -2,27 +2,28 @@
 from datetime import datetime
 import json
 import os
+import re
 import subprocess as sp
 import sys
 import time
 
-server, agent, checkpoint = sys.argv[1:]
+server, agent, checkpoint, *extra = sys.argv[1:]
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
 
 
-def api(path, body=None, *, expect_denial=False):
+def api(path, body=None, *, expect_status=None):
     cmd = ["docker", "exec", "-i", server, "sh", "-ec",
            'exec curl --noproxy "*" -fsS --max-time 8 -H "Authorization: Bearer $ADMIN_TOKEN" '
            '-H "Content-Type: application/json" "$@"', "api"]
     if body is not None:
         cmd.extend(["--data-binary", "@-"])
-    if expect_denial:
+    if expect_status is not None:
         cmd.extend(["-o", "/dev/null", "-w", "%{http_code}"])
     cmd.append("http://127.0.0.1:8080/api/hosts" + path)
     result = sp.run(cmd, input=json.dumps(body).encode() if body is not None else b"",
-                    stdout=sp.PIPE, check=not expect_denial, timeout=12)
-    if expect_denial:
-        assert result.returncode == 22 and result.stdout == b"422", "expected policy denial"
+                    stdout=sp.PIPE, check=expect_status is None, timeout=12)
+    if expect_status is not None:
+        assert result.returncode == 22 and result.stdout == str(expect_status).encode(), "expected policy denial"
         return None
     return json.loads(result.stdout) if result.stdout else None
 
@@ -32,34 +33,71 @@ def active_services(inventory):
             if s["decision"] == "active"}
 
 
-if agent == "--verify-recovery":
-    with open(checkpoint, encoding="utf-8") as stream:
-        saved = json.load(stream)
-    path = "/" + str(int(saved["id"]))
-    assert api(path + "/agent-enrollment")["status"] == "registered"
-    inventory = api(path)
-    assert inventory["host"]["mode"] == "pull"
-    assert inventory["host"]["dynamic_pull_endpoint"] == "192.168.250.10:6557"
-    assert active_services(inventory).keys() == saved["active"].keys()
-    # Establish a new baseline after startup. Only the scheduler may trigger a poll.
-    baseline = active_services(inventory)[saved["status_id"]]
+def settings(host, **changes):
+    result = {key: host[key] for key in
+              ("id", "revision", "site", "host", "alias", "mode", "status")}
+    result.update(changes)
+    return result
+
+
+def identity(registration):
+    assert registration["status"] == "registered"
+    assert registration["uuid"] and re.fullmatch("[0-9a-f]{64}", registration["leaf_pin"])
+    return {key: registration[key] for key in ("uuid", "leaf_pin")}
+
+
+def wait_fresh(path, active, status_id, baseline):
     deadline = time.monotonic() + 170
     while True:
         current = active_services(api(path))
-        assert current.keys() == saved["active"].keys()
-        seen = current[saved["status_id"]]
+        assert current.keys() == active.keys(), "service decision changed"
+        seen = current[status_id]
         if seen and datetime.fromisoformat(seen) > datetime.fromisoformat(baseline):
-            break
-        assert time.monotonic() < deadline, "no fresh scheduled Agent_Status after recreation"
+            return current
+        assert time.monotonic() < deadline, "no fresh scheduled Agent_Status"
         time.sleep(3)
-    print("PASS server replacement retained enrollment, accepted services and scheduled Pull")
+
+
+if agent == "--verify-recovery":
+    assert not extra
+    with open(checkpoint, encoding="utf-8") as stream:
+        saved = json.load(stream)
+    path = "/" + str(int(saved["id"]))
+    enrollment = path + "/agent-enrollment"
+    assert identity(api(enrollment)) == saved["identity"]
+    inventory = api(path)
+    host = inventory["host"]
+    assert host["revision"] == saved["revision"] and host["mode"] == "pull"
+    assert host["dynamic_pull_endpoint"] == saved["endpoint"]
+    assert active_services(inventory).keys() == saved["active"].keys()
+    # Establish a new baseline after startup. Only the scheduler may trigger a poll.
+    baseline = active_services(inventory)[saved["status_id"]]
+    wait_fresh(path, saved["active"], saved["status_id"], baseline)
+    print("PASS server replacement retained enrollment, accepted services and scheduled Pull at edited address")
+
+    # An edit must never carry a revoked registration to a new usable revision.
+    api(enrollment + "/revoke", dict(revision=host["revision"],
+                                    leaf_pin=saved["identity"]["leaf_pin"]))
+    revoked = api("", settings(host, alias="Revoked LAN"))
+    state = api(enrollment)
+    assert state["status"] == "revoked" and state["uuid"] == saved["identity"]["uuid"]
+    assert state["leaf_pin"] == saved["identity"]["leaf_pin"]
+    api(path + "/poll", {}, expect_status=409)
+    assert active_services(api(path)).keys() == saved["active"].keys()
+    # Only an explicit Push selection clears the stored endpoint.
+    pushed = api("", settings(revoked, mode="push"))
+    assert pushed["mode"] == "push" and pushed["dynamic_pull_endpoint"] is None
+    assert pushed["pull_endpoint"] is None and api(enrollment)["status"] == "disabled"
+    print("PASS revoked identity stayed revoked across edit; explicit Push cleared endpoint")
     sys.exit(0)
 
 
+network, = extra
+assert re.fullmatch(r"pullfixture-[0-9a-f]{16}_pull_lab", network)
 # Both endpoints are inside the bridge, but neither matches the generated policy.
-for endpoint in ("192.168.250.11:6557", "192.168.250.10:6556"):
+for endpoint in ("192.168.250.12:6557", "192.168.250.10:6556"):
     api("", dict(site="lab", host="lab-node", alias="Synthetic LAN", mode="pull",
-                 status="enabled", pull_endpoint=endpoint), expect_denial=True)
+                 status="enabled", pull_endpoint=endpoint), expect_status=422)
 print("PASS denied neighboring IP and default port before enrollment")
 
 host = api("", dict(site="lab", host="lab-node", alias="Synthetic LAN", mode="pull",
@@ -111,6 +149,46 @@ api(path + "/accept-all", dict(revision=inventory["host"]["revision"],
 active = active_services(api(path))
 assert set(active) == set(map(str, ids))
 status_id, = [str(s["id"]) for s in pending if s["name"] == "Agent_Status"]
-with open(checkpoint, "x", encoding="utf-8") as stream:
-    json.dump(dict(id=host["id"], active=active, status_id=status_id), stream)
 print("PASS native cross-container enrollment, scheduled Pull, rescan and Accept All")
+
+# Address and alias edits preserve the current registered identity, not a token.
+before = api(path)["host"]
+registered = identity(api(enrollment))
+alias = api("", settings(before, alias="Synthetic LAN moved"))
+assert alias["revision"] == before["revision"] + 1
+assert alias["dynamic_pull_endpoint"] == "192.168.250.10:6557"
+assert identity(api(enrollment)) == registered
+api("", settings(before, pull_endpoint="192.168.250.11:6557"), expect_status=409)
+api("", settings(alias, pull_endpoint="192.168.250.12:6557"), expect_status=422)
+unchanged = api(path)["host"]
+assert unchanged["revision"] == alias["revision"]
+assert unchanged["dynamic_pull_endpoint"] == alias["dynamic_pull_endpoint"]
+assert identity(api(enrollment)) == registered
+moved = api("", settings(alias, pull_endpoint="192.168.250.11:6557"))
+assert moved["revision"] == alias["revision"] + 1 and moved["mode"] == "pull"
+assert moved["dynamic_pull_endpoint"] == "192.168.250.11:6557"
+assert identity(api(enrollment)) == registered
+
+# Keep the live agent and its certificate, move only its synthetic bridge IP.
+sp.run(["docker", "network", "disconnect", network, agent], check=True, timeout=20)
+sp.run(["docker", "network", "connect", "--ip", "192.168.250.11", network, agent],
+       check=True, timeout=20)
+baseline = active_services(api(path))[status_id]
+active = wait_fresh(path, active, status_id, baseline)
+assert identity(api(enrollment)) == registered
+print("PASS alias and allowlisted address edits retained mTLS identity; stale/forbidden edits denied; scheduled Pull resumed")
+
+# An outstanding enrollment token must remain bound to its original revision.
+pending = api("", dict(site="lab", host="pending-node", alias="Pending", mode="pull",
+                       status="enabled", pull_endpoint="192.168.250.10:6557"))
+pending_path = "/" + str(pending["id"]) + "/agent-enrollment"
+api(pending_path, dict(revision=pending["revision"], ttl_seconds=120))
+assert api(pending_path)["status"] == "pending"
+api("", settings(pending, alias="Pending revised"))
+assert api(pending_path)["status"] == "unregistered"
+print("PASS old enrollment token no longer pending after host edit")
+
+with open(checkpoint, "x", encoding="utf-8") as stream:
+    json.dump(dict(id=host["id"], active=active, status_id=status_id,
+                   identity=registered, endpoint=moved["dynamic_pull_endpoint"],
+                   revision=moved["revision"]), stream)
