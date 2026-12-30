@@ -593,3 +593,11 @@ Kelima workflow pada `edca57c726b3f31ec084b3c6c010dd2812d467b5b78049fe5f6a376ef8
 Add Host sebelumnya mewajibkan IPv4 ketika kebijakan otomatis mengisi port selain 6556. Jika IPv4 kosong dan port masih sesuai saran, formulir mengirim site dan hostname tanpa endpoint untuk diperiksa server. Port yang berbeda atau penyuntingan target dinamis tetap memerlukan IPv4. Penolakan 422 memungkinkan admin kembali mengisi IPv4 dan port. Otorisasi dan mode host tetap mengikuti aturan server.
 
 Simulasi DOM lokal mereproduksi kegagalan sebelumnya dan lulus setelah perbaikan, termasuk pemeriksaan kedua payload. Sintaks JavaScript lulus. Uji dashboard lengkap menunggu Actions. Bukti satu site sintetis tidak mencakup isolasi mTLS dua site, produksi, endurance v9 atau paritas Ultimate.
+
+### Pull LAN v19–v20 · kesiapan Rescan · 31 Desember 2026
+
+Kelima workflow `6df39389d031e8472d2e2f2212293315fb5d067064caa535194e732db8b8507a` lulus. [Log Compose dan dashboard](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52848050670/job/163598382068) memverifikasi port saran untuk pemetaan hostname, registrasi agen, Pull terjadwal, Rescan, Accept All, penggantian agen dan pemulihan TOTP. [OIDC](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52848050508) juga lulus.
+
+Pada Discovery target Pull dinamis, tombol Rescan menunggu status mTLS registered. Admin juga harus memuat ulang jika revisi host berbeda. Operator tetap memakai status tanpa metadata admin. Respons lama tidak boleh mengaktifkan tombol pada dialog pengganti. Otorisasi server, penjadwalan, keputusan layanan dan mode host tetap sama.
+
+Simulasi DOM lokal dan sintaks JavaScript lulus. Uji mencakup respons terlambat, 503, status tidak dikenal, sertifikat dicabut, revisi berbeda, serta regresi Pull statis, Push dan konflik Accept All. Uji dashboard penuh menunggu Actions. Batas bukti tetap satu site sintetis, tanpa klaim isolasi mTLS dua site, endurance v9 atau paritas Ultimate.

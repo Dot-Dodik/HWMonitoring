@@ -3966,11 +3966,19 @@
       $("agentEnrollmentBack").onclick = () => { clearToken(); back(); };
       await load();
     }
-    async function showPullReadiness(path, panel, canDecide, pendingCount) {
+    async function showPullReadiness(path, panel, canDecide, pendingCount, poll, hostRevision) {
+      poll.disabled = true;
+      poll.setAttribute("aria-describedby", panel.id);
       const unavailable = "Status mTLS belum tersedia. Periksa Identitas agen mTLS lalu pilih Refresh.";
       try {
-        const {status} = await api(path + "/agent-enrollment");
+        const {status, revision} = await api(path + "/agent-enrollment");
         if (!panel.isConnected) return;
+        // Operators receive only the status. Admins can also detect a stale preview.
+        if (canDecide && revision !== hostRevision) {
+          panel.textContent = "Konfigurasi host berubah. Pilih Refresh sebelum Rescan.";
+          return;
+        }
+        poll.disabled = status !== "registered";
         const states = {
           unregistered: "Belum terdaftar. Buka Identitas agen mTLS sebelum Rescan.",
           pending: "Menunggu registrasi agen. Pilih Refresh setelah registrasi selesai.",
@@ -4023,7 +4031,7 @@
  <div class="scroll"><table><thead><tr><th>Service</th><th>Discovery</th><th>Last value</th><th>Status · waktu lokal</th><th>Action</th></tr></thead>
  <tbody id="inventory">${services.map((s, i) => `<tr><td>${s.lifecycle === "active" ? `<button type="button" class="chip" data-history="${i}">${esc(s.name)}</button>` : esc(s.name)}</td><td>${esc(s.lifecycle)}</td><td>${measurement(s)}</td><td>${badge(s.state)} · ${s.seen ? esc(new Date(s.seen).toLocaleString()) : "—"}</td><td>${active && canDecide && s.decision !== "active" && !s.misses ? '<button data-i="' + i + '" data-choice="active" class="chip active">Accept</button> ' : ""}${active && canDecide && s.decision !== "ignored" ? '<button data-i="' + i + '" data-choice="ignored" class="chip">Ignore</button>' : ""}</td></tr>`).join("")}</tbody></table></div>${services.length ? "" : "<p>Menunggu laporan agen.</p>"}`);
         const readiness = $("pullReadiness");
-        if (readiness) void showPullReadiness(path, readiness, canDecide, pending.length);
+        if (readiness) void showPullReadiness(path, readiness, canDecide, pending.length, $("poll"), h.revision);
         if ($("agentEnrollmentOpen")) $("agentEnrollmentOpen").onclick = () =>
           agentEnrollment(id, h.site + " / " + h.host, () => discover(id, false, null, filter, search));
         if ($("bookOpen")) $("bookOpen").onclick = () => cardbook(id,h.site+" / "+h.host,() => discover(id,false,null,filter,search));

@@ -1247,7 +1247,7 @@ async function test() {
     const host = {id:123, site:"lab", host:"fixture", mode:"pull", status:"enabled",
       revision:1, dynamic_pull_endpoint:"192.168.250.10:6557"};
     const services = [{id:1, name:"CPU", lifecycle:"new", decision:"new", misses:0, state:"OK"}];
-    let state = "unregistered", reads = 0;
+    let state = "unregistered", reads = 0, polls = 0, revision = 1, release;
     const submissions = [];
     services[0].seen = "2026-01-01T00:00:00Z";
     w.fetch = async (url, opts) => {
@@ -1260,7 +1260,16 @@ async function test() {
       }
       if (url === path + "/agent-enrollment") {
         reads++;
-        return Response.json({status:state});
+        if (state === "delayed") return new Promise(resolve => {
+          release = () => resolve(Response.json({status:"registered", revision}));
+        });
+        if (state === "offline") return new Response(null, {status:503});
+        return Response.json(w.document.body.dataset.role === "admin"
+          ? {status:state, revision} : {status:state});
+      }
+      if (url === path + "/poll") {
+        polls++;
+        return new Response(null, {status:409});
       }
       return originalFetch(url, opts);
     };
@@ -1273,14 +1282,37 @@ async function test() {
       w.document.body.dataset.role = "operator";
       await w.discover(123);
       await wait(() => $("pullReadiness")?.textContent.includes("Belum terdaftar"));
-      assert.ok($("poll"));
+      assert.equal($("poll").disabled, true);
       assert.equal($("acceptAll"), null);
       state = "registered";
       await w.discover(123);
       await wait(() => $("pullReadiness")?.textContent.includes("memerlukan admin"));
+      assert.equal($("poll").disabled, false);
       w.document.body.dataset.role = "admin";
+      state = "delayed";
+      await w.discover(123);
+      assert.equal($("poll").disabled, true);
+      assert.equal($("poll").getAttribute("aria-describedby"), "pullReadiness");
+      $("poll").click();
+      for (state of ["pending", "revoked", "stale", "invalid", "disabled", "offline", "unknown"]) {
+        await w.discover(123);
+        await wait(() => !$("pullReadiness").textContent.includes("Memeriksa"));
+        assert.equal($("poll").disabled, true);
+        $("poll").click();
+      }
+      release();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      assert.equal($("poll").disabled, true);
+      assert.equal(polls, 0);
+      state = "registered";
+      revision = 2;
+      await w.discover(123);
+      await wait(() => $("pullReadiness").textContent.includes("Konfigurasi host berubah"));
+      assert.equal($("poll").disabled, true);
+      revision = 1;
       await w.discover(123);
       await wait(() => $("pullReadiness")?.textContent.includes("Accept All"));
+      assert.equal($("poll").disabled, false);
       $("discoveryQuery").value = "CPU";
       $("discoveryQuery").oninput();
       $("acceptAll").click();
@@ -1290,12 +1322,17 @@ async function test() {
       assert.equal($("acceptReview").open, true);
       assert.match($("acceptReview").textContent, /Memory.*di luar filter/);
       assert.equal($("acceptAll").textContent,"Accept All (2)");
-      host.mode = "push";
+      const previousReads = reads;
       host.dynamic_pull_endpoint = null;
       await w.discover(123);
       assert.equal($("pullReadiness"), null);
+      assert.equal($("poll").disabled, false);
+      host.mode = "push";
+      await w.discover(123);
+      assert.equal($("pullReadiness"), null);
       assert.equal($("poll"), null);
-      assert.equal(reads, 4);
+      assert.equal(reads, previousReads);
+      console.log("PASS dynamic Pull Rescan waits for mTLS and ignores stale responses");
     } finally {
       w.fetch = originalFetch;
     }
