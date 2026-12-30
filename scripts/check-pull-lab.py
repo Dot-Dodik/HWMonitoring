@@ -1,0 +1,52 @@
+"""Read docker compose config --format json on stdin. Never contact the target."""
+import argparse
+import ipaddress
+import json
+import sys
+
+
+def check(model, site, address, port):
+    server = model["services"]["server"]
+    env = server["environment"]
+    if not env.get("HWMON_AGENT_PULL_LAB") or not env.get("HWMON_AGENT_RECEIVER_LAB"):
+        return "Profil Pull belum aktif. Periksa compose.pull-lab.yaml."
+    nets = server["networks"]
+    if set(nets) != {"backend", "pull_lab"} or not all(
+            model["networks"][n].get("internal") is True for n in nets):
+        return "Jaringan server tidak sesuai dengan lab terisolasi."
+    if server.get("ports") or env.get("POLL_ROLE") != "embedded" or env.get("PULL_TARGETS") != "":
+        return "Periksa port server dan pengaturan scheduler lab."
+    pull = json.loads(env["HWMON_AGENT_PULL_LAB"])
+    receiver = json.loads(env["HWMON_AGENT_RECEIVER_LAB"])
+    if site != pull["site"] or site != receiver["site"]:
+        return "Site tidak cocok."
+    local = ipaddress.IPv4Address(nets["pull_lab"]["ipv4_address"])
+    if receiver["bind"] != f"{local}:8001":
+        return "Alamat receiver tidak cocok."
+    subnet, = model["networks"]["pull_lab"]["ipam"]["config"]
+    network = ipaddress.IPv4Network(subnet["subnet"])
+    ip = ipaddress.IPv4Address(address)
+    if ip not in network or ip in (network.network_address, network.broadcast_address,
+                                    local, ipaddress.IPv4Address(subnet.get("gateway") or network[1])):
+        return "Alamat di luar jaringan lab atau sudah dicadangkan."
+    if not 1 <= port <= 65535 or port not in pull["dynamic_ports"]:
+        return "Port agen tidak diizinkan."
+    for ranges in (pull["dynamic_cidrs"], receiver["private_cidrs"]):
+        if not any(ip in ipaddress.IPv4Network(cidr) for cidr in ranges):
+            return "IPv4 tidak diizinkan untuk Pull atau registrasi."
+    return None
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("site")
+    parser.add_argument("address")
+    parser.add_argument("port", type=int)
+    args = parser.parse_args()
+    try:
+        error = check(json.load(sys.stdin), args.site, args.address, args.port)
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+        error = "Periksa JSON Compose dan format IPv4."
+    if error:
+        sys.exit(error)
+    print("Target sesuai konfigurasi lab. Konektivitas dan mTLS belum diuji.")

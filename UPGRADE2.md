@@ -1180,3 +1180,13 @@ Pada 1c77c0a, lima workflow lulus termasuk [Rust and Compose](https://github.com
 Pada 226f54d4a736e2177d327a0bf0c3076af01dcba471fbdbe9e713758dac24a7b7, [percobaan awal](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52649458233/job/162930872791) mencatat 29.880 dari 29.904 sampel saat diagnosis walaupun 9.968 agen tanpa gangguan sudah merespons. [Uji ulang](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52649458233) lulus, kelima workflow hijau. Penyebab timeout belum terkonfirmasi.
 
 Skrip lab kini menunda kueri hitung sampel sampai semua agen tanpa gangguan merespons. Batas 35 detik tetap berlaku untuk keseluruhan penantian. Uji lokal memastikan respons yang belum lengkap tidak memicu kueri dan jumlah sampel kurang maupun berlebih ditolak. Pengukuran skala menunggu CI. Endurance v9 tetap terbuka.
+
+## Pemeriksaan target Pull sebelum uji lab · 30 Desember 2026
+
+Pada 050621e, [CI](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52658959991) dan empat workflow lainnya lulus. Untuk proyek sintetis terpisah dengan variabel lab dan PKI yang sudah disiapkan, jalankan dari akar repositori. Alirkan JSON langsung ke skrip karena isinya dapat memuat rahasia.
+
+```sh
+docker compose -f compose.omv-lab.yaml -f compose.pull-lab.yaml config --format json | python3 scripts/check-pull-lab.py lab 192.168.250.10 6556
+```
+
+Kode keluar 0 berarti target cocok dengan konfigurasi yang diperiksa. Skrip tidak menghubungi agen, memeriksa sertifikat, atau mengubah jaringan. Sembilan kasus lokal memakai model sintetis. Uji hasil penggabungan Docker Compose menunggu Actions. Profil ini tetap khusus lab internal dan tidak membuka akses ke LAN fisik.

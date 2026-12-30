@@ -45,4 +45,17 @@ with tempfile.TemporaryDirectory() as folder:
     assert receiver["private_cidrs"] == [ip + "/32", *pull["dynamic_cidrs"]]
     for key in ("LAB_SERVER_PKI", "LAB_CA_PIN", "LAB_POLLER_PIN", "LAB_RECEIVER_PIN"):
         assert model(extra, {**env, key: ""}).returncode != 0
+    def probe(model, ip="192.168.250.10", port="6556", site="lab"):
+        result = subprocess.run(["python3", "scripts/check-pull-lab.py", site, ip, port],
+                                input=json.dumps(model), capture_output=True, text=True)
+        assert "fixture" not in result.stdout + result.stderr
+        assert "Traceback" not in result.stderr
+        return result.returncode
+
+    assert probe(merged) == 0
+    assert probe(base) == 1
+    assert probe(merged, site="other") == 1
+    assert probe(merged, port="6557") == 1
+    for ip in ("192.168.250.1", "192.168.250.16", "192.168.250.20", "192.168.251.10", "invalid"):
+        assert probe(merged, ip) == 1
     print("Isolated Pull LAN Compose configuration verified")
