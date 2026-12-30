@@ -1190,3 +1190,7 @@ docker compose -f compose.omv-lab.yaml -f compose.pull-lab.yaml config --format 
 ```
 
 Kode keluar 0 berarti target cocok dengan konfigurasi yang diperiksa. Skrip tidak menghubungi agen, memeriksa sertifikat, atau mengubah jaringan. Sembilan kasus lokal memakai model sintetis. Uji hasil penggabungan Docker Compose menunggu Actions. Profil ini tetap khusus lab internal dan tidak membuka akses ke LAN fisik.
+
+## Pull LAN · validasi seluruh daftar izin · 30 Desember 2026
+
+Pada bff7e3e, [push](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52665824565) lulus dan [PR](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52665829062) masih berjalan saat pemeriksaan. Pemeriksa offline kini menolak CIDR di luar subnet privat lab dan port tidak valid sekalipun target yang diuji cocok. Pengujian lokal mencakup 256 alamat dan 13 kasus CLI pada model sintetis, tanpa koneksi ke agen. Validasi Docker Compose menunggu CI. Belum mencakup LAN fisik atau endurance v9.

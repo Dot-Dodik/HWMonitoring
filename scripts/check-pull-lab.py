@@ -25,6 +25,13 @@ def check(model, site, address, port):
         return "Alamat receiver tidak cocok."
     subnet, = model["networks"]["pull_lab"]["ipam"]["config"]
     network = ipaddress.IPv4Network(subnet["subnet"])
+    private = [ipaddress.IPv4Network(block) for block in
+               ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+    if local not in network or not any(network.subnet_of(block) for block in private):
+        return "Jaringan lab harus privat dan mencakup receiver."
+    ports = pull["dynamic_ports"]
+    if not isinstance(ports, list) or any(type(p) is not int or not 1 <= p <= 65535 for p in ports):
+        return "Daftar port agen tidak valid."
     ip = ipaddress.IPv4Address(address)
     if ip not in network or ip in (network.network_address, network.broadcast_address,
                                     local, ipaddress.IPv4Address(subnet.get("gateway") or network[1])):
@@ -32,7 +39,12 @@ def check(model, site, address, port):
     if not 1 <= port <= 65535 or port not in pull["dynamic_ports"]:
         return "Port agen tidak diizinkan."
     for ranges in (pull["dynamic_cidrs"], receiver["private_cidrs"]):
-        if not any(ip in ipaddress.IPv4Network(cidr) for cidr in ranges):
+        if not isinstance(ranges, list) or not all(isinstance(c, str) and "/" in c for c in ranges):
+            return "Daftar CIDR tidak valid."
+        blocks = [ipaddress.IPv4Network(c) for c in ranges]
+        if not all(block.subnet_of(network) for block in blocks):
+            return "CIDR melampaui jaringan lab."
+        if not any(ip in block for block in blocks):
             return "IPv4 tidak diizinkan untuk Pull atau registrasi."
     return None
 

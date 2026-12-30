@@ -58,4 +58,16 @@ with tempfile.TemporaryDirectory() as folder:
     assert probe(merged, port="6557") == 1
     for ip in ("192.168.250.1", "192.168.250.16", "192.168.250.20", "192.168.251.10", "invalid"):
         assert probe(merged, ip) == 1
+    for key, field, extra_value in (
+        ("HWMON_AGENT_PULL_LAB", "dynamic_cidrs", "0.0.0.0/0"),
+        ("HWMON_AGENT_RECEIVER_LAB", "private_cidrs", "192.168.251.0/24"),
+        ("HWMON_AGENT_PULL_LAB", "dynamic_ports", 0),
+        ("HWMON_AGENT_PULL_LAB", "dynamic_ports", True),
+    ):
+        changed = json.loads(json.dumps(merged))
+        settings = changed["services"]["server"]["environment"]
+        policy = json.loads(settings[key])
+        policy[field].append(extra_value)
+        settings[key] = json.dumps(policy)
+        assert probe(changed) == 1
     print("Isolated Pull LAN Compose configuration verified")
