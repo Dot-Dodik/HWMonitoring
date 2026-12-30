@@ -3073,6 +3073,30 @@
         html + '<p role="alert" class="err" id="hostError"></p>';
       if (!$("modal").open) $("modal").showModal();
     }
+    // Advisory only. The server may have an exact static mapping for this host.
+    function pullPolicyHint(policy, site, endpoint) {
+      if (!endpoint || !policy) return "";
+      if (!policy.site || !policy.ports.length) {
+        return "Pull LAN dinamis belum aktif. Periksa pemetaan host di server.";
+      }
+      const [ip, port] = endpoint.split(":");
+      const number = address => address.split(".").reduce((n, octet) => n * 256 + Number(octet), 0);
+      const address = number(ip);
+      const issues = [];
+      if (site !== policy.site) issues.push("site (gunakan " + policy.site + ")");
+      if (!policy.cidrs.some(cidr => {
+        const [base, prefix] = cidr.split("/");
+        const offset = address - number(base);
+        const size = 2 ** (32 - Number(prefix));
+        // Match PullNetworkPolicy: /31 and /32 allow explicit endpoints.
+        const edge = size > 2 ? 1 : 0;
+        return offset >= edge && offset < size - edge;
+      })) issues.push("IPv4 (" + ip + ")");
+      if (!policy.ports.includes(port)) issues.push("port (pilih " + policy.ports.join(", ") + ")");
+      return issues.length
+        ? "Di luar izin Pull LAN dinamis: " + issues.join(" · ") + ". Periksa kembali atau pastikan ada pemetaan statis yang cocok."
+        : "Site, IPv4 dan port sesuai izin Pull LAN dinamis.";
+    }
     function editHost(
       h = { site: "", host: "", alias: "", mode: "pull", status: "enabled" },
     ) {
@@ -3099,6 +3123,7 @@
  <p id="hostTarget"></p>
  <div class="scroll"><table><thead><tr><th>Pengaturan</th><th>Sebelum</th><th>Sesudah</th></tr></thead>
  <tbody id="hostDiff"></tbody></table></div>
+ <p id="hostPolicyHint" role="status" hidden></p>
  <p id="hostImpact"></p>
  <div class="row"><button id="reviseHost">Kembali</button>
  <button id="discardHost">Batalkan</button>
@@ -3111,15 +3136,24 @@
       $("mode").value = h.mode;
       const policyInfo = $("pullPolicyInfo");
       const siteField = $("siteName"), portField = $("pullPort");
+      const hint = $("hostPolicyHint");
+      let networkPolicy = null;
+      const updateHint = () => {
+        hint.textContent = draft ? pullPolicyHint(networkPolicy, draft.site, draft.pull_endpoint) : "";
+        hint.hidden = !hint.textContent;
+      };
       let portEdited = false;
       portField.oninput = () => { portEdited = true; };
       if (policyInfo) api("pull-policy").then(policy => {
         if (!policyInfo.isConnected) return;
+        if (!Array.isArray(policy.ports) || !Array.isArray(policy.cidrs)) throw Error();
+        networkPolicy = policy;
+        if (draft) updateHint();
         if (!policy.site || !policy.ports.length) {
           policyInfo.textContent = "Pull LAN dinamis belum aktif di server. Alamat baru perlu profil jaringan dan identitas mTLS.";
           return;
         }
-        if (!h.id && $("mode").value === "pull") {
+        if (!form.hidden && !h.id && $("mode").value === "pull") {
           if (!siteField.value && document.activeElement !== siteField) siteField.value = policy.site;
           if (!portEdited && document.activeElement !== portField && policy.ports.length === 1) {
             portField.value = policy.ports[0];
@@ -3209,10 +3243,11 @@
         $("hostDiff").innerHTML = fields.map(([key,label]) =>
           "<tr><td>" + label + "</td><td>" + esc(h.id ? (key === "pull_endpoint" ? savedEndpoint : h[key]) || "—" : "—") +
           "</td><td>" + esc(draft[key] || "—") + "</td></tr>").join("");
+        updateHint();
         $("hostImpact").textContent = draft.status !== "enabled"
           ? "Pemantauan dinonaktifkan. Riwayat tetap disimpan."
           : draft.mode === "push" ? "Pemantauan aktif. Server menunggu laporan agen."
-          : draft.pull_endpoint ? "Server akan memeriksa izin alamat saat menyimpan. Untuk Pull mTLS, pastikan agen sudah terdaftar."
+          : draft.pull_endpoint ? "Server akan memeriksa izin alamat saat menyimpan. Untuk agen baru, daftarkan identitas mTLS setelah host tersimpan."
           : "Pemantauan aktif. Pastikan target pull terdaftar dan mode agen sesuai.";
         form.hidden = true;
         preview.hidden = false;

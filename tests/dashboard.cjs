@@ -1310,6 +1310,44 @@ async function test() {
   decision("ignored").click();
   await wait(() => extra().cells[1].textContent === "ignored");
   $("modal").close();
+  {
+    const originalFetch = w.fetch;
+    const policy = {site:"LAB", cidrs:["192.168.250.0/29", "192.168.250.8/31", "192.168.250.12/32"], ports:["6557"]};
+    let release;
+    w.fetch = (path, opts) => path === "/api/pull-policy"
+      ? new Promise(resolve => { release = () => resolve(Response.json(policy)); })
+      : originalFetch(path, opts);
+    try {
+      w.editHost();
+      $("siteName").value = "other";
+      $("hostName").value = "synthetic";
+      $("pullIPv4").value = "192.168.250.7";
+      $("hostForm").requestSubmit();
+      assert.equal($("hostPolicyHint").hidden, true);
+      release();
+      await wait(() => !$("hostPolicyHint").hidden);
+      assert.match($("hostPolicyHint").textContent, /site.*LAB.*IPv4.*port.*6557/);
+      assert.equal($("pullPort").value, "6556");
+      assert.equal($("applyHost").disabled, false);
+      $("reviseHost").click();
+      $("siteName").value = "LAB";
+      $("pullPort").value = "6557";
+      for (const last of [0, 1, 6, 7, 8, 9, 10, 12, 13]) {
+        $("pullIPv4").value = "192.168.250." + last;
+        $("hostForm").requestSubmit();
+        assert.match($("hostPolicyHint").textContent,
+          [1, 6, 8, 9, 12].includes(last) ? /sesuai izin/ : /Di luar izin.*IPv4/);
+        $("reviseHost").click();
+      }
+      $("mode").value = "push";
+      $("mode").dispatchEvent(new w.Event("change"));
+      $("hostForm").requestSubmit();
+      assert.equal($("hostPolicyHint").hidden, true);
+      $("discardHost").click();
+    } finally {
+      w.fetch = originalFetch;
+    }
+  }
   w.editHost({id: 42, revision: 1, site: "lab", host: "lab-node", alias: "",
     mode: "pull", status: "enabled", dynamic_pull_endpoint: "192.168.250.10:6557"});
   assert.equal($("pullIPv4").value, "192.168.250.10");

@@ -527,3 +527,9 @@ Dialog identitas kini menjelaskan batas lab sebelum registrasi dan urutan Rescan
 Untuk lab sintetis dengan overlay dari `scripts/render-pull-lan.py`, gunakan `python3 scripts/omv-lab-owner.py existing-pull "$(git rev-parse --short=12 HEAD)"` sebelum operasi Compose dengan overlay yang sama. Kedua profil bridge dan IPvlan menyertakan label pemilik pada jaringan pull_lan. Pemeriksaan dasar existing tetap menolak jaringan tambahan agar profil dasar tidak mengganti server Pull secara tidak sengaja. Pemeriksaan khusus menolak jaringan lama tanpa label, identitas lain, nama duplikat dan resource asing. Jangan mengambil alih jaringan tanpa bukti kepemilikan.
 
 Dua belas uji metadata Docker sintetis dan pemeriksaan generator kedua profil lulus lokal, termasuk penolakan target di luar LAN. Pengujian model Compose gabungan menunggu Actions. Tidak ada pengujian di produksi, bukti paritas Ultimate atau perubahan status endurance v9.
+
+### Pull LAN v19–v20 · pratinjau izin · 30 Desember 2026
+
+Checkpoint `f5f77f654eca0b28065bb1fe9882bff492e57f82ea3f2357411f977920d7854d` lulus lima workflow, termasuk [Rust dan Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52754122729) serta [OIDC](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52754122689). Pratinjau Add Host menandai site, IPv4 dan port yang tidak sesuai dengan izin dinamis. Respons kebijakan yang terlambat memperbarui petunjuk tanpa mengubah port di balik pratinjau. Server tetap memeriksa pemetaan statis dan izin saat menyimpan. Push eksplisit tidak menampilkan petunjuk Pull.
+
+Simulasi Node lokal mencakup respons tertunda, perubahan mode eksplisit dan 2.304 kombinasi alamat IPv4 dengan prefiks /24 sampai /32. Pengujian dashboard terintegrasi menunggu CI. Belum ada bukti baru untuk isolasi sertifikat antar-site, VM, paritas Ultimate atau endurance 24 jam.
