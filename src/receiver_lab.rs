@@ -21,6 +21,8 @@ pub(super) struct LabConfig {
     #[serde(default = "default_bind")]
     bind: SocketAddr,
     #[serde(default)]
+    published_ip: Option<std::net::Ipv4Addr>,
+    #[serde(default)]
     private_cidrs: Vec<String>,
     site: String,
     ca: PathBuf,
@@ -278,6 +280,11 @@ impl LabConfig {
     }
 
     fn valid_bind(&self) -> bool {
+        if let Some(ip) = self.published_ip {
+            if !ip.is_private() || self.private_cidrs.is_empty() {
+                return false;
+            }
+        }
         if self.private_cidrs.is_empty() {
             self.bind.ip().is_loopback()
         } else {
@@ -302,6 +309,9 @@ impl LabConfig {
         db.batch_execute("SET statement_timeout = '4s'")
             .await
             .map_err(|_| std::io::Error::other("receiver database setup failed"))?;
+        let name = self
+            .published_ip
+            .map_or_else(|| self.bind.ip().to_string(), |ip| ip.to_string());
         let receiver = AgentReceiver::new(
             ReceiverConfig {
                 site: self.site,
@@ -309,16 +319,17 @@ impl LabConfig {
                 ca_pin: pin(&self.ca_pin).expect("validated CA pin"),
                 leaf: self.leaf,
                 leaf_pin: pin(&self.leaf_pin).expect("validated receiver pin"),
-                name: self.bind.ip().to_string(),
+                name,
             },
             Arc::new(db),
         )?;
         let listener = TcpListener::bind(self.bind).await?;
         println!("Agent receiver lab listening on {}", listener.local_addr()?);
         let (_stop, shutdown) = oneshot::channel();
-        match policy {
-            Some(policy) => receiver.run_private(listener, shutdown, policy).await,
-            None => receiver.run(listener, shutdown).await,
+        match (policy, self.published_ip) {
+            (Some(policy), Some(ip)) => receiver.run_published(listener, shutdown, policy, ip).await,
+            (Some(policy), None) => receiver.run_private(listener, shutdown, policy).await,
+            (None, _) => receiver.run(listener, shutdown).await,
         }
     }
 }

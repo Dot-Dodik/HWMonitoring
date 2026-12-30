@@ -1,4 +1,4 @@
-"""Generate an opt-in Docker Compose override for a dedicated IPvlan test LAN."""
+"""Generate an opt-in Docker Compose override for a shared host IP or dedicated IPvlan test LAN."""
 import argparse
 import ipaddress
 import json
@@ -21,7 +21,12 @@ def generate(args):
     reserved = {lan[0], lan[-1], gateway, receiver}
     if len(reserved) != 4 or not all(ip in lan for ip in reserved):
         raise ValueError("Receiver dan gateway harus berbeda dan berada di LAN.")
-    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,15}", args.interface) or args.interface == "lo":
+    bridge = Network(args.bridge) if args.bridge else None
+    if bridge is not None:
+        if (bridge.prefixlen != 24 or not any(bridge.subnet_of(p) for p in PRIVATE)
+                or bridge.overlaps(lan) or bridge.overlaps(backend)):
+            raise ValueError("Gunakan bridge privat /24 terpisah dari LAN dan backend.")
+    elif not re.fullmatch(r"[a-zA-Z0-9_-]{1,15}", args.interface) or args.interface == "lo":
         raise ValueError("Pilih antarmuka LAN yang sudah tersedia.")
     if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}", args.site):
         raise ValueError("Nama site tidak valid.")
@@ -77,12 +82,24 @@ def generate(args):
                 dynamic_ports=[args.port], dynamic_cidrs=sorted(cidrs))
     enroll = dict(base, leaf="/run/pull/receiver", leaf_pin=pins["LAB_RECEIVER_PIN"],
                   bind=f"{receiver}:8001", private_cidrs=[f"{receiver}/32", *sorted(cidrs)])
-    # Keep the HTTP API on the internal backend. Only the mTLS receiver uses IPvlan.
+    # Only the receiver is published. Never publish the internal HTTP API.
+    if bridge is not None:
+        local = bridge[10]
+        enroll.update(bind=f"{local}:8001", published_ip=str(receiver),
+                      private_cidrs=[f"{local}/32", *sorted(cidrs)])
+        network = {"driver": "bridge", "ipam": {"config": [
+            {"subnet": str(bridge), "ip_range": f"{bridge[128]}/25"}]}}
+    else:
+        local = receiver
+        network = {"driver": "ipvlan", "driver_opts": {
+            "parent": args.interface, "ipvlan_mode": "l2"},
+            "ipam": {"config": [{"subnet": str(lan), "gateway": str(gateway),
+                                 "ip_range": f"{receiver}/32"}]}}
     api = f"{backend[10]}:8080"
-    return {
+    model = {
         "services": {"server": {
             "networks": {"backend": {"ipv4_address": str(backend[10])},
-                         "pull_lan": {"ipv4_address": str(receiver)}},
+                         "pull_lan": {"ipv4_address": str(local)}},
             "environment": {"BIND_ADDR": api, "POLL_ROLE": "embedded", "PULL_TARGETS": "",
                             "HWMON_AGENT_PULL_LAB": json.dumps(pull),
                             "HWMON_AGENT_RECEIVER_LAB": json.dumps(enroll)},
@@ -93,17 +110,20 @@ def generate(args):
         "networks": {
             "backend": {"internal": True, "ipam": {"config": [
                 {"subnet": str(backend), "ip_range": f"{backend[128]}/25"}]}},
-            "pull_lan": {"driver": "ipvlan", "driver_opts": {
-                "parent": args.interface, "ipvlan_mode": "l2"},
-                "ipam": {"config": [{"subnet": str(lan), "gateway": str(gateway),
-                                     "ip_range": f"{receiver}/32"}]}},
+            "pull_lan": network,
         },
     }
+    if bridge is not None:
+        model["services"]["server"]["ports"] = [f"{receiver}:8001:8001/tcp"]
+    return model
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for field in ("interface", "subnet", "receiver", "gateway", "site", "pki", "pins", "backend"):
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--interface", help="IPvlan parent for a dedicated receiver IP")
+    mode.add_argument("--bridge", help="Private Docker /24 for sharing the host LAN IP on TCP 8001")
+    for field in ("subnet", "receiver", "gateway", "site", "pki", "pins", "backend"):
         parser.add_argument("--" + field, required=True)
     parser.add_argument("--agents", required=True, action="append", help="Allowed IPv4 CIDR, repeatable")
     parser.add_argument("--port", type=int, default=6556)

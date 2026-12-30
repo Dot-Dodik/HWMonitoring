@@ -251,7 +251,7 @@ impl AgentReceiver {
         listener: TcpListener,
         shutdown: oneshot::Receiver<()>,
     ) -> io::Result<()> {
-        self.run_inner(listener, shutdown, None).await
+        self.run_inner(listener, shutdown, None, None).await
     }
 
     /// Explicit private IPv4 lab only; validate the bind and each peer before TLS.
@@ -261,7 +261,19 @@ impl AgentReceiver {
         shutdown: oneshot::Receiver<()>,
         policy: PullNetworkPolicy,
     ) -> io::Result<()> {
-        self.run_inner(listener, shutdown, Some(policy)).await
+        self.run_inner(listener, shutdown, Some(policy), None).await
+    }
+
+    /// The certificate matches the explicitly published LAN address after Docker DNAT.
+    pub async fn run_published(
+        self,
+        listener: TcpListener,
+        shutdown: oneshot::Receiver<()>,
+        policy: PullNetworkPolicy,
+        published: std::net::Ipv4Addr,
+    ) -> io::Result<()> {
+        self.run_inner(listener, shutdown, Some(policy), Some(published))
+            .await
     }
 
     async fn run_inner(
@@ -269,6 +281,7 @@ impl AgentReceiver {
         listener: TcpListener,
         mut shutdown: oneshot::Receiver<()>,
         policy: Option<PullNetworkPolicy>,
+        published: Option<std::net::Ipv4Addr>,
     ) -> io::Result<()> {
         let bind = listener.local_addr()?;
         let allowed = match &policy {
@@ -276,7 +289,10 @@ impl AgentReceiver {
             Some(policy) => {
                 !bind.ip().is_loopback()
                     && policy.allows(bind)
-                    && self.name == bind.ip().to_string()
+                    && match published {
+                        Some(ip) => ip.is_private() && self.name == ip.to_string(),
+                        None => self.name == bind.ip().to_string(),
+                    }
             }
         };
         if !allowed {
