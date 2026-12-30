@@ -1315,6 +1315,22 @@ async function test() {
       assert.equal($("poll").disabled, false);
       $("discoveryQuery").value = "CPU";
       $("discoveryQuery").oninput();
+      // The certificate can be revoked after the readiness check.
+      state = "revoked";
+      $("poll").click();
+      $("poll").click();
+      await wait(() => $("pollConflict") && $("pullReadiness").textContent.includes("dicabut"));
+      assert.equal($("poll").disabled, true);
+      assert.equal($("acceptConflict"), null);
+      assert.equal($("discoveryQuery").value, "CPU");
+      assert.equal(polls, 1);
+      assert.equal(submissions.length, 0);
+      state = "registered";
+      $("reloadHost").click();
+      await wait(() => !$("pollConflict") && !$("poll").disabled);
+      assert.equal(polls, 1);
+      assert.equal($("discoveryQuery").value, "CPU");
+      console.log("PASS Rescan conflict refreshes revoked identity without retry or acceptance");
       $("acceptAll").click();
       await wait(() => $("acceptConflict") && $("pullReadiness").textContent.includes("Accept All"));
       assert.deepEqual(submissions, [{revision:1, ids:[1], seen:[services[0].seen]}]);

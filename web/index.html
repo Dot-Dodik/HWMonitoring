@@ -4012,7 +4012,8 @@
     ? '<p id="pullReadiness" role="status">Memeriksa status mTLS…</p>' : ""}
  ${cmkagent && h.mode === "pull" && canPoll ? '<button id="agentEnrollmentOpen" type="button">Identitas agen mTLS</button>' : ""}
  <p>Last report · ${h.last_seen ? new Date(h.last_seen).toLocaleString() : "Belum ada laporan"}</p>
- ${conflictSource ? '<p role="alert" id="acceptConflict">Accept All dibatalkan karena data berubah. Daftar sudah dimuat ulang. Tinjau kembali layanan baru sebelum menyetujui.</p>' : ""}
+ ${conflictSource?.id === "poll" ? '<p role="alert" id="pollConflict">Rescan ditolak. Periksa status host dan identitas mTLS terbaru. Server tidak mengulang permintaan ini.</p>'
+    : conflictSource ? '<p role="alert" id="acceptConflict">Accept All dibatalkan karena data berubah. Daftar sudah dimuat ulang. Tinjau kembali layanan baru sebelum menyetujui.</p>' : ""}
  ${discoveryDiff(before, services)}\n ${inventoryTree(h, services, inventory)}
  <div class="row"><button id="reloadHost">Refresh</button><button id="editHost">Edit host</button><button id="configHistory" class="admin-only">Riwayat konfigurasi</button>${active && canPoll && h.mode !== "push" ? '<button id="poll" class="green">Rescan</button>' : ""}</div>
  ${active && canDecide && pending.length ?
@@ -4096,8 +4097,8 @@
             if ($("modal").open && b.isConnected) await discover(id, false, b.id === "poll" ? services : null, filter, search);
           } catch (e) {
             if (!b.isConnected || !$("modal").open) return;
-            if (!saved && b.id === "acceptAll" && e.status === 409) {
-              // Refresh only. Never submit a different snapshot on the admin's behalf.
+            if (!saved && e.status === 409 && (b.id === "acceptAll" || (b.id === "poll" && readiness))) {
+              // Reload discovery without retrying the poll or accepting a different snapshot.
               await discover(id, false, null, filter, search, b);
               return;
             }
@@ -4111,7 +4112,7 @@
           }, e.currentTarget);
         }
         if ($("poll"))
-          $("poll").onclick = (e) => update(path + "/poll", {}, e.target);
+          $("poll").onclick = (e) => update(path + "/poll", {}, e.currentTarget);
         const table = $("inventory");
         const buttons = $("discoveryFilters").querySelectorAll("button");
         const query = $("discoveryQuery");
@@ -4151,7 +4152,7 @@
         }
         for (const b of buttons) b.onclick = () => applyFilter(b.dataset.life);
         applyFilter(filter);
-        if (conflictSource && $("acceptReview")) $("acceptReview").open = true;
+        if (conflictSource?.id === "acceptAll" && $("acceptReview")) $("acceptReview").open = true;
         table.onclick = (e) => {
           const b = e.target.closest("button");
           if (!b) return;

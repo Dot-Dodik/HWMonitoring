@@ -601,3 +601,11 @@ Kelima workflow `6df39389d031e8472d2e2f2212293315fb5d067064caa535194e732db8b8507
 Pada Discovery target Pull dinamis, tombol Rescan menunggu status mTLS registered. Admin juga harus memuat ulang jika revisi host berbeda. Operator tetap memakai status tanpa metadata admin. Respons lama tidak boleh mengaktifkan tombol pada dialog pengganti. Otorisasi server, penjadwalan, keputusan layanan dan mode host tetap sama.
 
 Simulasi DOM lokal dan sintaks JavaScript lulus. Uji mencakup respons terlambat, 503, status tidak dikenal, sertifikat dicabut, revisi berbeda, serta regresi Pull statis, Push dan konflik Accept All. Uji dashboard penuh menunggu Actions. Batas bukti tetap satu site sintetis, tanpa klaim isolasi mTLS dua site, endurance v9 atau paritas Ultimate.
+
+### Pull LAN v19–v20 · pencabutan setelah Discovery dibuka · 31 Desember 2026
+
+Kelima workflow `36857e16fad1b7a8494cbe6c631651dcde36b318f84f74e800ff7a864dacf2c5` lulus. [Log Compose dan dashboard](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52856780590/job/163627960176) mencakup kesiapan Rescan, respons terlambat, Pull terjadwal, penggantian agen, Accept All dan pemulihan TOTP. [OIDC](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52856780630) lulus.
+
+Jika Rescan Pull dinamis menerima 409 setelah pemeriksaan mTLS, Discovery memuat ulang host dan status identitas sambil mempertahankan filter. Tidak ada pengulangan otomatis atau persetujuan layanan. Dialog pengganti tidak ditimpa. Pesan konflik Rescan terpisah dari konflik Accept All.
+
+Simulasi DOM lokal mereproduksi 409 pada kode lama. Setelah perbaikan, dua klik menghasilkan satu permintaan, identitas yang dicabut menonaktifkan Rescan dan Refresh tidak memicu polling. Sintaks JavaScript lulus. Integrasi dashboard menunggu Actions. Bukti tetap terbatas pada lab sintetis satu site. Isolasi dua site, endurance v9 dan paritas Ultimate belum terbukti.
