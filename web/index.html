@@ -3976,10 +3976,11 @@
         if (panel.isConnected) panel.textContent = unavailable;
       }
     }
-    async function discover(id, edit = false, before = null, filter = "", search = "") {
+    async function discover(id, edit = false, before = null, filter = "", search = "", conflictSource = null) {
       const path = "hosts/" + id;
       try {
         const { host: h, services, inventory, cmkagent } = await api(path);
+        if (conflictSource && (!conflictSource.isConnected || !$("modal").open)) return;
         const canDecide = document.body.dataset.role === "admin";
         const canPoll = canDecide || document.body.dataset.role === "operator";
         const pending = services.filter(s => s.decision === "new" && s.misses === 0);
@@ -3991,6 +3992,7 @@
     ? '<p id="pullReadiness" role="status">Memeriksa status mTLS…</p>' : ""}
  ${cmkagent && h.mode === "pull" && canPoll ? '<button id="agentEnrollmentOpen" type="button">Identitas agen mTLS</button>' : ""}
  <p>Last report · ${h.last_seen ? new Date(h.last_seen).toLocaleString() : "Belum ada laporan"}</p>
+ ${conflictSource ? '<p role="alert" id="acceptConflict">Accept All dibatalkan karena data berubah. Daftar sudah dimuat ulang. Tinjau kembali layanan baru sebelum menyetujui.</p>' : ""}
  ${discoveryDiff(before, services)}\n ${inventoryTree(h, services, inventory)}
  <div class="row"><button id="reloadHost">Refresh</button><button id="editHost">Edit host</button><button id="configHistory" class="admin-only">Riwayat konfigurasi</button>${active && canPoll && h.mode !== "push" ? '<button id="poll" class="green">Rescan</button>' : ""}</div>
  ${active && canDecide && pending.length ?
@@ -4064,12 +4066,21 @@
           }
         };
         const update = async (url, body, b) => {
+          if (b.disabled) return;
           b.disabled = true;
+          let saved = false;
           try {
             await api(url, body);
+            saved = true;
             await hosts();
             if ($("modal").open && b.isConnected) await discover(id, false, b.id === "poll" ? services : null, filter, search);
           } catch (e) {
+            if (!b.isConnected || !$("modal").open) return;
+            if (!saved && b.id === "acceptAll" && e.status === 409) {
+              // Refresh only. Never submit a different snapshot on the admin's behalf.
+              await discover(id, false, null, filter, search, b);
+              return;
+            }
             b.disabled = false;
             hostError(e);
           }
@@ -4120,6 +4131,7 @@
         }
         for (const b of buttons) b.onclick = () => applyFilter(b.dataset.life);
         applyFilter(filter);
+        if (conflictSource && $("acceptReview")) $("acceptReview").open = true;
         table.onclick = (e) => {
           const b = e.target.closest("button");
           if (!b) return;
@@ -4138,7 +4150,7 @@
           );
         };
       } catch (e) {
-        hostError(e);
+        if (!conflictSource || (conflictSource.isConnected && $("modal").open)) hostError(e);
       }
     }
     let hostPageRows = [];

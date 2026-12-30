@@ -144,11 +144,19 @@ while True:
     time.sleep(2)
 api(path + "/poll", {})
 inventory = api(path)
-pending = [s for s in inventory["services"] if s["decision"] == "new"]
+pending = [s for s in inventory["services"] if s["decision"] == "new" and s["misses"] == 0]
 assert len(pending) >= 2
 ids = [s["id"] for s in pending]
-api(path + "/accept-all", dict(revision=inventory["host"]["revision"],
-                               ids=ids, seen=[s["seen"] for s in pending]))
+# A single stale observation must reject the entire batch, even with valid IDs.
+stamps = [s["seen"] for s in pending]
+api(path + "/accept-all", dict(revision=inventory["host"]["revision"], ids=ids,
+                               seen=["2000-01-01T00:00:00Z", *stamps[1:]]), expect_status=409)
+fresh = api(path)
+assert not set(map(str, ids)).intersection(active_services(fresh))
+current = [s for s in fresh["services"] if s["decision"] == "new" and s["misses"] == 0]
+assert set(ids) == {s["id"] for s in current}
+api(path + "/accept-all", dict(revision=fresh["host"]["revision"],
+                               ids=[s["id"] for s in current], seen=[s["seen"] for s in current]))
 active = active_services(api(path))
 assert set(active) == set(map(str, ids))
 status_id, = [str(s["id"]) for s in pending if s["name"] == "Agent_Status"]

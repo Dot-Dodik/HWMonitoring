@@ -1248,8 +1248,16 @@ async function test() {
       revision:1, dynamic_pull_endpoint:"192.168.250.10:6557"};
     const services = [{id:1, name:"CPU", lifecycle:"new", decision:"new", misses:0, state:"OK"}];
     let state = "unregistered", reads = 0;
+    const submissions = [];
+    services[0].seen = "2026-01-01T00:00:00Z";
     w.fetch = async (url, opts) => {
       if (url === path) return Response.json({host, services, cmkagent:true, inventory:null});
+      if (url === path + "/accept-all") {
+        submissions.push(JSON.parse(opts.body));
+        services.push({id:2, name:"Memory", lifecycle:"new", decision:"new", misses:0,
+          state:"OK", seen:"2026-01-01T00:00:01Z"});
+        return new Response(null, {status:409});
+      }
       if (url === path + "/agent-enrollment") {
         reads++;
         return Response.json({status:state});
@@ -1273,13 +1281,21 @@ async function test() {
       w.document.body.dataset.role = "admin";
       await w.discover(123);
       await wait(() => $("pullReadiness")?.textContent.includes("Accept All"));
-      assert.ok($("acceptAll"));
+      $("discoveryQuery").value = "CPU";
+      $("discoveryQuery").oninput();
+      $("acceptAll").click();
+      await wait(() => $("acceptConflict") && $("pullReadiness").textContent.includes("Accept All"));
+      assert.deepEqual(submissions, [{revision:1, ids:[1], seen:[services[0].seen]}]);
+      assert.equal($("discoveryQuery").value, "CPU");
+      assert.equal($("acceptReview").open, true);
+      assert.match($("acceptReview").textContent, /Memory.*di luar filter/);
+      assert.equal($("acceptAll").textContent,"Accept All (2)");
       host.mode = "push";
       host.dynamic_pull_endpoint = null;
       await w.discover(123);
       assert.equal($("pullReadiness"), null);
       assert.equal($("poll"), null);
-      assert.equal(reads, 3);
+      assert.equal(reads, 4);
     } finally {
       w.fetch = originalFetch;
     }
