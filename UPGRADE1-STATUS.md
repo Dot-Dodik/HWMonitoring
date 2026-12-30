@@ -569,3 +569,11 @@ Checkpoint `50df043c40c35b8859c1f32f5a90aebf5c5bf9a6286812f11f8e4945745b78b4` lu
 Fixture CI melakukan permintaan satu kali dari loopback kontainer server dengan kredensial agen sintetis. Sebelum registrasi, sesudah penggantian server dan setelah pencabutan, host Pull harus menolak ingest dan replay (409) serta inventaris (404). Mode, revisi dan endpoint harus tetap sama. Setelah pilihan Push eksplisit ketiga jalur harus menerima permintaan (204) dan data CPU serta inventaris harus terlihat. Push periodik pada agen tetap mati.
 
 Pemeriksaan lokal sintaks Python dan shell serta simulasi respons dua mode lulus termasuk enam kasus status salah. Docker tidak tersedia lokal. Integrasi Compose menunggu Actions. Bukti ini tidak mencakup isolasi mTLS dua site, endurance v9, produksi atau paritas Ultimate.
+
+### Pull LAN setelah jeda dan aktivasi kembali
+
+Pada `3f88d87067503f15f6056f6b4bf0e9411199bb86e8c5512436550eaab338f770` kelima workflow lulus. [Compose](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52818455444/job/163497827677) membuktikan penolakan Push di tiga tahap Pull dan penerimaan setelah admin memilih Push. [OIDC](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52818455388) lulus.
+
+Setelah jeda, sertifikat lama tetap tidak berlaku. Untuk target Pull dinamis aktif dengan site, hostname dan CA yang sama, admin dapat mengonfirmasi pencabutan dengan revisi host terkini, revisi lama dan sidik jari sertifikat. Token pengganti tetap memerlukan tindakan terpisah. Mode host tidak berubah otomatis.
+
+Simulasi DOM, predikat SQL di SQLite dan pemeriksaan sintaks fixture Python serta JavaScript lulus lokal. Validasi Rust, PostgreSQL dan Compose menunggu Actions. Isolasi dua site mTLS, endurance v9 dan paritas Ultimate belum dibuktikan.

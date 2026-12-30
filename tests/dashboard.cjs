@@ -1310,11 +1310,15 @@ async function test() {
       if (!path.startsWith(binding)) return originalFetch(path, opts);
       if (opts.method === "GET") {
         return Response.json(w.document.body.dataset.role === "admin"
-          ? {status, revision:7, leaf_pin:fixturePin, uuid:"synthetic-agent",
+          ? {status, revision:7, ...(status === "stale" ? {stale_revision:5} : {}), leaf_pin:fixturePin, uuid:"synthetic-agent",
              receiver:"10.73.0.20:8001", receiver_pin:"cd".repeat(32)}
           : {status, expires_at:null});
       }
       lastRequest = {path, body:JSON.parse(opts.body)};
+      if (path === binding + "/revoke") {
+        status = "revoked";
+        return new Response(null, {status:204});
+      }
       status = "pending";
       return Response.json({token:"e." + "a".repeat(64), ttl_seconds:300});
     };
@@ -1329,8 +1333,23 @@ async function test() {
       assert.equal($("agentTokenBox").hidden,true);
 
       w.document.body.dataset.role = "admin";
-      status = "revoked";
+      status = "stale";
       await w.agentEnrollment(123, "site-a / fixture", () => {});
+      assert.equal($("agentEnrollmentAction").textContent,"Cabut sertifikat lama");
+      const originalConfirm = w.confirm;
+      try {
+        w.confirm = () => false;
+        await $("agentEnrollmentAction").onclick();
+        assert.equal(lastRequest, undefined);
+        w.confirm = () => true;
+        await $("agentEnrollmentAction").onclick();
+        assert.deepEqual(lastRequest, {
+          path:binding + "/revoke", body:{revision:7, stale_revision:5, leaf_pin:fixturePin}
+        });
+      } finally {
+        w.confirm = originalConfirm;
+      }
+      assert.equal($("agentEnrollmentStatus").textContent,"Dicabut");
       assert.equal($("agentReceiverInfo").hidden,false);
       assert.equal($("agentReceiverAddress").textContent,"10.73.0.20:8001");
       assert.equal($("agentReceiverPin").textContent,Array(32).fill("CD").join(":"));

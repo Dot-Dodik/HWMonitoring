@@ -3899,9 +3899,15 @@
           detail.textContent = metadata.join(" · ");
           detail.hidden = !metadata.length;
           if (document.body.dataset.role !== "admin" || !Number.isInteger(data.revision)) return;
+          const stale = data.status === "stale" && Number.isSafeInteger(data.stale_revision)
+            && data.stale_revision > 0 && data.stale_revision < data.revision;
+          if (stale) {
+            help.textContent = "Sertifikat revisi " + data.stale_revision +
+              " sudah tidak sesuai. Cabut sertifikat lama sebelum menerbitkan token pengganti.";
+          }
           const kind = ["unregistered", "pending"].includes(data.status) ? "issue"
             : data.status === "revoked" ? "recover"
-            : ["registered", "invalid"].includes(data.status) ? "revoke" : "";
+            : (stale || ["registered", "invalid"].includes(data.status)) ? "revoke" : "";
           if (!kind || (kind !== "issue" && !/^[0-9a-f]{64}$/.test(data.leaf_pin || ""))) return;
           if (kind !== "revoke" && data.receiver && /^[0-9a-f]{64}$/i.test(data.receiver_pin || "")) {
             $("agentReceiverAddress").textContent = data.receiver;
@@ -3912,13 +3918,14 @@
           const button = document.createElement("button");
           button.type = "button";
           button.id = "agentEnrollmentAction";
-          button.textContent = verbs[kind];
+          button.textContent = stale ? "Cabut sertifikat lama" : verbs[kind];
           actions.append(button);
           button.onclick = async () => {
             if (kind === "revoke" && !confirm("Cabut sertifikat agen untuk " + host + "?")) return;
             clearToken();
             button.disabled = refresh.disabled = true;
             const body = {revision:data.revision};
+            if (stale) body.stale_revision = data.stale_revision;
             if (kind !== "revoke") body.ttl_seconds = tokenTTL;
             if (kind !== "issue") body.leaf_pin = data.leaf_pin;
             const deadline = Date.now() + tokenTTL * 1000;

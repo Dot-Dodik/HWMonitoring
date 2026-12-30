@@ -83,7 +83,11 @@ pub(super) async fn enrollment_status(
                         ) THEN 'pending'
                         ELSE 'unregistered'
                     END,
-                    r.agent_uuid::text,encode(r.leaf_pin,'hex'),r.certificate_der
+                    r.agent_uuid::text,encode(r.leaf_pin,'hex'),r.certificate_der,
+                    CASE WHEN h.mode='pull' AND h.dynamic_pull_endpoint IS NOT NULL
+                              AND r.host_revision<h.revision AND r.site=h.site
+                              AND r.host=h.host AND r.ca_pin=$3
+                         THEN r.host_revision END
              FROM monitored_hosts h LEFT JOIN agent_registrations r ON r.host_id=h.id
              WHERE h.id=$1 AND h.site=$2",
             &[&id, &site.site, &site.pin.as_slice()],
@@ -108,6 +112,9 @@ pub(super) async fn enrollment_status(
     }
     let mut data = serde_json::json!({"status": status, "expires_at": expires_at});
     if user.require(Role::Admin).is_ok() {
+        if status == "stale" {
+            data["stale_revision"] = serde_json::json!(row.get::<_, Option<i64>>(5));
+        }
         data["receiver"] = serde_json::json!(site.receiver.to_string());
         data["receiver_pin"] = serde_json::json!(site.receiver_pin);
         data["revision"] = serde_json::json!(row.get::<_, i64>(0));
@@ -161,6 +168,7 @@ pub(super) async fn issue_enrollment(
 #[serde(deny_unknown_fields)]
 pub(super) struct RevokeRequest {
     revision: i64,
+    stale_revision: Option<i64>,
     leaf_pin: String,
 }
 
@@ -180,13 +188,16 @@ pub(super) async fn revoke_enrollment(
         .db
         .execute(
             "WITH target AS MATERIALIZED (
-                SELECT id,host FROM monitored_hosts
+                SELECT id,host,mode,status,dynamic_pull_endpoint FROM monitored_hosts
                 WHERE id=$1 AND revision=$2 AND site=$3 FOR UPDATE
              )
              UPDATE agent_registrations r
              SET revoked_at=clock_timestamp(),revoked_by=$6
              FROM target t
-             WHERE r.host_id=t.id AND r.host=t.host AND r.host_revision=$2
+             WHERE r.host_id=t.id AND r.host=t.host
+               AND (($7::bigint IS NULL AND r.host_revision=$2)
+                    OR (r.host_revision=$7 AND $7<$2 AND t.status='enabled'
+                        AND t.mode='pull' AND t.dynamic_pull_endpoint IS NOT NULL))
                AND r.site=$3 AND r.ca_pin=$4 AND r.leaf_pin=$5
                AND r.revoked_at IS NULL",
             &[
@@ -196,6 +207,7 @@ pub(super) async fn revoke_enrollment(
                 &site.pin.as_slice(),
                 &leaf_pin.as_slice(),
                 &user.actor,
+                &input.stale_revision,
             ],
         )
         .await

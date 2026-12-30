@@ -109,10 +109,27 @@ if agent == "--verify-recovery":
     wait_fresh(path, saved["active"], saved["status_id"], baseline)
     print("PASS server replacement retained enrollment, accepted services and scheduled Pull at edited address")
 
+    paused = api("", settings(host, status="paused"))
+    assert api(enrollment)["status"] == "disabled"
+    resumed = api("", settings(paused, status="enabled"))
+    assert resumed["dynamic_pull_endpoint"] == saved["endpoint"]
+    stale = api(enrollment)
+    assert stale["status"] == "stale" and stale["stale_revision"] == host["revision"]
+    api(path + "/poll", {}, expect_status=409)
+    revoke = enrollment + "/revoke"
+    request = dict(revision=resumed["revision"], leaf_pin=saved["identity"]["leaf_pin"])
+    api(revoke, request, expect_status=409)
+    api(revoke, dict(request, stale_revision=paused["revision"]), expect_status=409)
+    request["stale_revision"] = host["revision"]
+    api(revoke, dict(request, revision=paused["revision"]), expect_status=409)
+    api(revoke, dict(request, leaf_pin="ab" * 32), expect_status=409)
+    assert api(enrollment)["status"] == "stale"
+    api(revoke, request)
+    api(revoke, request, expect_status=409)
+    print("PASS resumed Pull requires explicit revocation bound to both revisions and leaf pin")
+
     # An edit must never carry a revoked registration to a new usable revision.
-    api(enrollment + "/revoke", dict(revision=host["revision"],
-                                    leaf_pin=saved["identity"]["leaf_pin"]))
-    revoked = api("", settings(host, alias="Revoked LAN"))
+    revoked = api("", settings(resumed, alias="Revoked LAN"))
     state = api(enrollment)
     assert state["status"] == "revoked" and state["uuid"] == saved["identity"]["uuid"]
     assert state["leaf_pin"] == saved["identity"]["leaf_pin"]
