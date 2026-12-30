@@ -327,7 +327,9 @@ impl LabConfig {
         println!("Agent receiver lab listening on {}", listener.local_addr()?);
         let (_stop, shutdown) = oneshot::channel();
         match (policy, self.published_ip) {
-            (Some(policy), Some(ip)) => receiver.run_published(listener, shutdown, policy, ip).await,
+            (Some(policy), Some(ip)) => {
+                receiver.run_published(listener, shutdown, policy, ip).await
+            }
             (Some(policy), None) => receiver.run_private(listener, shutdown, policy).await,
             (None, _) => receiver.run(listener, shutdown).await,
         }
