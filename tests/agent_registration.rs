@@ -1252,6 +1252,8 @@ async fn require_cross_site_unknown_ca(
     let cert = fs::read(foreign_poller.join("leaf.der")).unwrap();
     assert_eq!(digest(&SHA256, &cert).as_ref(), &foreign_pin);
     let key = fs::read(foreign_poller.join("leaf.pkcs8")).unwrap();
+    // Match the locked classical TLS provider used by the other lab probes.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
