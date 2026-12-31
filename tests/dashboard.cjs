@@ -1247,6 +1247,10 @@ async function test() {
     const host = {id:123, site:"lab", host:"fixture", mode:"pull", status:"enabled",
       revision:1, dynamic_pull_endpoint:"192.168.250.10:6557"};
     const services = [{id:1, name:"CPU", lifecycle:"new", decision:"new", misses:0, state:"OK"}];
+    const sample = {...host, alias:"", freshness:"online", states:{}, active:0};
+    assert.match(w.matrixRow(sample), /192\.168\.250\.10:6557/);
+    assert.doesNotMatch(w.matrixRow({...sample, mode:"push"}), /pullAddress/);
+    assert.doesNotMatch(w.matrixRow({...sample, dynamic_pull_endpoint:"<b>"}), /<b>/);
     let state = "unregistered", reads = 0, polls = 0, revision = 1, release;
     const submissions = [];
     services[0].seen = "2026-01-01T00:00:00Z";

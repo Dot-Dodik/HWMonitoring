@@ -609,3 +609,11 @@ Kelima workflow `36857e16fad1b7a8494cbe6c631651dcde36b318f84f74e800ff7a864dacf2c
 Jika Rescan Pull dinamis menerima 409 setelah pemeriksaan mTLS, Discovery memuat ulang host dan status identitas sambil mempertahankan filter. Tidak ada pengulangan otomatis atau persetujuan layanan. Dialog pengganti tidak ditimpa. Pesan konflik Rescan terpisah dari konflik Accept All.
 
 Simulasi DOM lokal mereproduksi 409 pada kode lama. Setelah perbaikan, dua klik menghasilkan satu permintaan, identitas yang dicabut menonaktifkan Rescan dan Refresh tidak memicu polling. Sintaks JavaScript lulus. Integrasi dashboard menunggu Actions. Bukti tetap terbatas pada lab sintetis satu site. Isolasi dua site, endurance v9 dan paritas Ultimate belum terbukti.
+
+### Pull LAN v19–v20 · pencarian target tersimpan · 31 Desember 2026
+
+Kelima workflow `f4ec2db8c20ce18e45b11a46e2466437b1c7e4a5dc58d63c0cc0ee397128efef` lulus. [Log Compose dan dashboard](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52865646678/job/163658057810) memverifikasi konflik Rescan tanpa pengulangan, Pull terjadwal, Accept All, penggantian agen dan pemulihan TOTP. [OIDC](https://github.com/Dot-Dodik/HWMonitoring/actions/runs/52865646814) lulus.
+
+Host management dan All Hosts menampilkan alamat Pull dinamis di bawah nama host. Pencarian alamat menerima IPv4 lengkap atau IPv4:port yang cocok persis dengan target tersimpan. Pencarian teks nama, alias dan site tetap berlaku. Filter site dan status berlaku sebelum paginasi. Tidak ada koneksi ke alamat yang diketik.
+
+Simulasi predikat SQL di SQLite, tampilan matriks Node dan sintaks fixture Python serta JavaScript lulus lokal. Uji Compose memeriksa perubahan IP, penggantian server dan penghapusan target setelah pilihan Push. PostgreSQL dan dashboard lengkap menunggu Actions. Bukti satu site sintetis tidak mencakup isolasi mTLS dua site, endurance v9 atau paritas Ultimate.

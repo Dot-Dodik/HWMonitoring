@@ -801,7 +801,8 @@
       <section id="hostView" hidden>
         <div class="row">
           <input
-            placeholder="Search host, alias or site"
+            placeholder="Host, alias, site, IPv4 atau IPv4:port"
+            title="Untuk Pull LAN, masukkan IPv4 lengkap dengan atau tanpa port."
             id="hostQ"
             aria-label="Search hosts"
           /><select id="hostStatus" aria-label="Host status">
@@ -2945,6 +2946,10 @@
       const alert = $("modal").open ? $("hostError") : $("error");
       if (alert) alert.textContent = e.message;
     };
+    function pullAddressLabel(h) {
+      return h.mode === "pull" && h.dynamic_pull_endpoint
+        ? '<br><small class="pullAddress">' + esc(h.dynamic_pull_endpoint) + '</small>' : "";
+    }
     function matrixRow(h) {
       const totals = ["OK","CRIT","WARN","UNKNOWN"];
       const cells = ["OK","WARN","CRIT","UNKNOWN"].map(state => {
@@ -2956,7 +2961,7 @@
       }).join("");
       return '<tr data-host="' + Number(h.id) + '"><td class="report-' + esc(h.freshness.toLowerCase()) + '">' + esc(h.freshness.toUpperCase()) +
         '</td><td><button>' + esc(h.host) + '</button><small>' + esc(h.alias) +
-        '</small></td><td>' + esc(h.site) + '</td>' + cells + '<td>' + h.active + '</td></tr>';
+        '</small>' + pullAddressLabel(h) + '</td><td>' + esc(h.site) + '</td>' + cells + '<td>' + h.active + '</td></tr>';
     }
     $("matrixRows").onclick = async e => {
       const button = e.target.closest("button");
@@ -3041,7 +3046,7 @@
           .slice(0, 50)
           .map(
             (h) =>
-              `<tr data-i="${h.id}"><td><strong>${esc(h.host)}</strong><br><small>${esc(h.alias)}</small></td><td>${esc(h.site)}</td><td>${h.mode.toUpperCase()}</td><td>${h.status} · ${h.freshness}</td><td>${h.active}</td><td>${h.pending}</td><td>${h.vanished}</td><td><button class="chip active">Discovery</button> <button class="chip" data-edit>Edit</button> <input type="checkbox" class="admin-only hostPick" aria-label="Pilih host ${Number(h.id)}" ${retained.has(h.id + "/" + h.revision) ? "checked" : ""}></td></tr>`,
+              `<tr data-i="${h.id}"><td><strong>${esc(h.host)}</strong><br><small>${esc(h.alias)}</small>${pullAddressLabel(h)}</td><td>${esc(h.site)}</td><td>${h.mode.toUpperCase()}</td><td>${h.status} · ${h.freshness}</td><td>${h.active}</td><td>${h.pending}</td><td>${h.vanished}</td><td><button class="chip active">Discovery</button> <button class="chip" data-edit>Edit</button> <input type="checkbox" class="admin-only hostPick" aria-label="Pilih host ${Number(h.id)}" ${retained.has(h.id + "/" + h.revision) ? "checked" : ""}></td></tr>`,
           )
           .join("");
         syncGroup();

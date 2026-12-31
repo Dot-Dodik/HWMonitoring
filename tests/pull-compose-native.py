@@ -1,5 +1,6 @@
 """CI only. Enroll a pinned native agent on the isolated Compose bridge."""
 from datetime import datetime
+from urllib.parse import urlencode
 import json
 import os
 import re
@@ -26,6 +27,11 @@ def api(path, body=None, *, expect_status=None):
         assert result.returncode == 22 and result.stdout == str(expect_status).encode(), "expected policy denial"
         return None
     return json.loads(result.stdout) if result.stdout else None
+
+
+def search_ids(query, status="enabled"):
+    params = urlencode(dict(q=query, status=status, page=0))
+    return {row["id"] for row in api("?" + params)}
 
 
 def verify_transport(path, host, *, push=False):
@@ -129,6 +135,7 @@ if agent == "--verify-recovery":
     host = inventory["host"]
     assert host["revision"] == saved["revision"] and host["mode"] == "pull"
     assert host["dynamic_pull_endpoint"] == saved["endpoint"]
+    assert search_ids(saved["endpoint"]) == {host["id"]}
     assert active_services(inventory).keys() == saved["active"].keys()
     verify_transport(path, host)
     # Establish a new baseline after startup. Only the scheduler may trigger a poll.
@@ -208,6 +215,8 @@ if agent == "--replace-agent":
     pushed = api("", settings(revoked, mode="push"))
     assert pushed["mode"] == "push" and pushed["dynamic_pull_endpoint"] is None
     assert pushed["pull_endpoint"] is None and api(enrollment)["status"] == "disabled"
+    assert not search_ids(saved["endpoint"])
+    assert search_ids("lab-node") == {pushed["id"]}
     verify_transport(path, pushed, push=True)
     print("PASS explicit Push cleared endpoint after replacement revocation")
     sys.exit(0)
@@ -278,6 +287,13 @@ moved = api("", settings(alias, pull_endpoint="192.168.250.11:6557"))
 assert moved["revision"] == alias["revision"] + 1 and moved["mode"] == "pull"
 assert moved["dynamic_pull_endpoint"] == "192.168.250.11:6557"
 assert identity(api(enrollment)) == registered
+
+assert search_ids("192.168.250.11") == {moved["id"]}
+assert search_ids("192.168.250.11:6557") == {moved["id"]}
+assert not search_ids("192.168.250.11", "paused")
+for query in ("192.168.250.1", "192.168.250.10:6557", "192.168.250.11:6556"):
+    assert not search_ids(query)
+print("PASS LAN Pull search matches current IPv4 and port, respects status and excludes old address")
 
 # Keep the live agent and its certificate, move only its synthetic bridge IP.
 sp.run(["docker", "network", "disconnect", network, agent], check=True, timeout=20)
