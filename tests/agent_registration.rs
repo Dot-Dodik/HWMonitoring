@@ -1283,7 +1283,9 @@ async fn require_cross_site_unknown_ca(
             .and_then(|inner| inner.downcast_ref::<rustls::Error>());
         matches!(
             rustls_error,
-            Some(rustls::Error::AlertReceived(rustls::AlertDescription::UnknownCA))
+            Some(rustls::Error::AlertReceived(
+                rustls::AlertDescription::UnknownCA
+            ))
         )
     })
     .await
