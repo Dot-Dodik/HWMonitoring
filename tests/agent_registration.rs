@@ -432,6 +432,19 @@ async fn receiver_https_registration_has_no_plaintext_or_cross_site_fallback() {
 
 const AGENT_SHA256: &str = "0c9373547c6d6510abb2584ec1934e566f766a6d74aee3fc2edf9ef7e889441f";
 
+// Default CI continues testing the original published baseline. A separate,
+// non-publishing candidate lab can compile this test binary with an exact
+// SHA-256; runtime environment variables cannot change the expected digest.
+fn candidate_binary_sha256() -> Option<&'static str> {
+    let sha = option_env!("HWMON_AGENT_CANDIDATE_SHA256")?;
+    assert_eq!(sha.len(), 64, "candidate digest length");
+    assert!(sha
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+    assert_ne!(sha, AGENT_SHA256, "baseline is not a fixed candidate");
+    Some(sha)
+}
+
 fn require_binary_lab() {
     // Refuse outside non-root, read-only, loopback-only container.
     assert_ne!(unsafe { libc::geteuid() }, 0);
@@ -453,7 +466,7 @@ fn require_binary_lab() {
     let bytes = fs::read(binary).unwrap();
     assert_eq!(
         data_encoding::HEXLOWER.encode(digest(&SHA256, &bytes).as_ref()),
-        AGENT_SHA256
+        candidate_binary_sha256().unwrap_or(AGENT_SHA256)
     );
 }
 
@@ -1218,6 +1231,66 @@ async fn start_isolation_site(
     }
 }
 
+// Use the correct destination CA and UUID but deliberately present the other
+// site's poller certificate. An EOF, local verification error, timeout or
+// partial payload is not sufficient: the peer must send the unknown-CA alert.
+async fn require_cross_site_unknown_ca(
+    address: SocketAddr,
+    target: &SiteProbe,
+    target_uuid: &str,
+    foreign_poller: &std::path::Path,
+    foreign_pin: Fingerprint,
+) {
+    use rustls::pki_types::PrivatePkcs8KeyDer;
+    use std::time::Duration;
+
+    assert!(address.ip().is_loopback());
+    let root = fs::read(target.ca.join("ca.der")).unwrap();
+    assert_eq!(digest(&SHA256, &root).as_ref(), &target.ca_pin);
+    let mut roots = RootCertStore::empty();
+    roots.add(root.into()).unwrap();
+    let cert = fs::read(foreign_poller.join("leaf.der")).unwrap();
+    assert_eq!(digest(&SHA256, &cert).as_ref(), &foreign_pin);
+    let key = fs::read(foreign_poller.join("leaf.pkcs8")).unwrap();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_client_auth_cert(vec![cert.into()], PrivatePkcs8KeyDer::from(key).into())
+        .unwrap();
+    let name = ServerName::try_from(target_uuid.to_owned()).unwrap();
+    let rejected = tokio::time::timeout(Duration::from_secs(8), async {
+        let mut socket = TcpStream::connect(address).await.unwrap();
+        let mut prefix = [0; 2];
+        socket.read_exact(&mut prefix).await.unwrap();
+        assert_eq!(&prefix, b"16");
+        let mut data = Vec::new();
+        let error = match TlsConnector::from(Arc::new(config))
+            .connect(name, socket)
+            .await
+        {
+            Err(error) => error,
+            Ok(stream) => stream
+                .take(rustmon::agent_pull::MAX_FRAME_BYTES as u64 + 1)
+                .read_to_end(&mut data)
+                .await
+                .expect_err("cross-site connection returned no TLS rejection"),
+        };
+        assert!(data.is_empty(), "cross-site connection leaked payload");
+        let rustls_error = error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<rustls::Error>());
+        matches!(
+            rustls_error,
+            Some(rustls::Error::AlertReceived(rustls::AlertDescription::UnknownCA))
+        )
+    })
+    .await
+    .expect("cross-site TLS deadline");
+    assert!(rejected, "peer must explicitly reject the foreign CA");
+}
+
 #[tokio::test]
 #[ignore = "requires pinned binary and networkless disposable lab"]
 async fn m_tls_site_revocation_and_restore_isolated_in_networkless_lab() {
@@ -1267,26 +1340,10 @@ async fn m_tls_site_revocation_and_restore_isolated_in_networkless_lab() {
         &token_a,
     )
     .await;
-    register_pinned_binary(
-        &directory,
-        &cfg,
-        b.receiver,
-        "site-b",
-        b.receiver_pin,
-        &token_b,
-    )
-    .await;
-    let registry: serde_json::Value =
+    let before_second: serde_json::Value =
         serde_json::from_slice(&fs::read(directory.join("registered_connections.json")).unwrap())
             .unwrap();
-    let uuid_a = registry["pull"]["127.0.0.1/site-a"]["uuid"]
-        .as_str()
-        .unwrap();
-    let uuid_b = registry["pull"]["127.0.0.1/site-b"]["uuid"]
-        .as_str()
-        .unwrap();
-    assert_ne!(uuid_a, uuid_b);
-
+    assert!(before_second["pull"]["127.0.0.1/site-a"]["uuid"].is_string());
     drop(reserve);
     let mut agent = tokio::process::Command::new("/input/cmkagent")
         .args(["run", "--config"])
@@ -1312,10 +1369,68 @@ async fn m_tls_site_revocation_and_restore_isolated_in_networkless_lab() {
 
     let path_a = format!("/api/hosts/{}/poll", a.id);
     let path_b = format!("/api/hosts/{}/poll", b.id);
+    // The first registration is already in service when the second is added.
+    // The same running process must reload the registry without losing site A.
+    assert_eq!(
+        admin_api(a.api, &path_a, LAB_ADMIN, Some("{}")).await.0,
+        StatusCode::NO_CONTENT
+    );
+    register_pinned_binary(
+        &directory,
+        &cfg,
+        b.receiver,
+        "site-b",
+        b.receiver_pin,
+        &token_b,
+    )
+    .await;
+    let registry: serde_json::Value =
+        serde_json::from_slice(&fs::read(directory.join("registered_connections.json")).unwrap())
+            .unwrap();
+    assert!(
+        registry["pull"]["127.0.0.1/site-a"] == before_second["pull"]["127.0.0.1/site-a"],
+        "registering another site must preserve the first registration"
+    );
+    let uuid_a = registry["pull"]["127.0.0.1/site-a"]["uuid"]
+        .as_str()
+        .unwrap();
+    let uuid_b = registry["pull"]["127.0.0.1/site-b"]["uuid"]
+        .as_str()
+        .unwrap();
+    assert_ne!(uuid_a, uuid_b);
+
+    assert!(agent.try_wait().unwrap().is_none());
     for (site, path) in [(&a, &path_a), (&b, &path_b)] {
         assert_eq!(
             admin_api(site.api, path, LAB_ADMIN, Some("{}")).await.0,
             StatusCode::NO_CONTENT
+        );
+    }
+    if let Some(sha) = candidate_binary_sha256() {
+        require_cross_site_unknown_ca(
+            address,
+            &a,
+            uuid_a,
+            &lab.dir.join("site-b-poller"),
+            b.poller_pin,
+        )
+        .await;
+        require_cross_site_unknown_ca(
+            address,
+            &b,
+            uuid_b,
+            &lab.dir.join("site-a-poller"),
+            a.poller_pin,
+        )
+        .await;
+        for (site, path) in [(&a, &path_a), (&b, &path_b)] {
+            assert_eq!(
+                admin_api(site.api, path, LAB_ADMIN, Some("{}")).await.0,
+                StatusCode::NO_CONTENT
+            );
+        }
+        eprintln!(
+            "direct_registration_site_isolation_verified=true authorized_before_and_after=true binary_sha256={sha}"
         );
     }
     let saved: String = db
