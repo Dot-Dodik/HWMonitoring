@@ -21,7 +21,7 @@ def check(model, site, address, port):
     if site != pull["site"] or site != receiver["site"]:
         return "Site tidak cocok."
     local = ipaddress.IPv4Address(nets["pull_lab"]["ipv4_address"])
-    if receiver["bind"] != f"{local}:8001":
+    if receiver["bind"] != f"{local}:8001" or receiver.get("published_ip") is not None:
         return "Alamat receiver tidak cocok."
     subnet, = model["networks"]["pull_lab"]["ipam"]["config"]
     network = ipaddress.IPv4Network(subnet["subnet"])
@@ -29,17 +29,21 @@ def check(model, site, address, port):
                ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
     if local not in network or not any(network.subnet_of(block) for block in private):
         return "Jaringan lab harus privat dan mencakup receiver."
+    gateway = ipaddress.IPv4Address(subnet.get("gateway") or network[1])
+    reserved = (network.network_address, network.broadcast_address, gateway)
+    if gateway not in network or gateway in reserved[:2] or local in reserved:
+        return "Alamat receiver atau gateway lab tidak valid."
     ports = pull["dynamic_ports"]
     if (not isinstance(ports, list) or len(ports) > 32
             or any(type(p) is not int or not 1 <= p <= 65535 for p in ports)):
         return "Daftar port agen tidak valid."
     ip = ipaddress.IPv4Address(address)
-    if ip not in network or ip in (network.network_address, network.broadcast_address,
-                                    local, ipaddress.IPv4Address(subnet.get("gateway") or network[1])):
+    if ip not in network or ip in (*reserved, local):
         return "Alamat di luar jaringan lab atau sudah dicadangkan."
     if not 1 <= port <= 65535 or port not in pull["dynamic_ports"]:
         return "Port agen tidak diizinkan."
-    for ranges in (pull["dynamic_cidrs"], receiver["private_cidrs"]):
+    for ranges, required_bind in ((pull["dynamic_cidrs"], None),
+                                  (receiver["private_cidrs"], local)):
         if (not isinstance(ranges, list) or not 1 <= len(ranges) <= 32
                 or not all(isinstance(c, str) and "/" in c for c in ranges)):
             return "Daftar CIDR tidak valid."
@@ -50,9 +54,15 @@ def check(model, site, address, port):
             return "CIDR melampaui jaringan lab."
         # Match PullNetworkPolicy::allows_ip: network and broadcast are
         # excluded per prefix, but /31 and /32 can explicitly allow peers.
-        if not any(ip in block and (block.prefixlen >= 31
-                   or ip not in (block.network_address, block.broadcast_address))
-                   for block in blocks):
+        def allows(address):
+            return any(address in block and (block.prefixlen >= 31
+                       or address not in (block.network_address, block.broadcast_address))
+                       for block in blocks)
+
+        # Receiver LabConfig::private_policy also requires its own bind IP.
+        if required_bind is not None and not allows(required_bind):
+            return "IPv4 bind receiver tidak diizinkan oleh kebijakan registrasi."
+        if not allows(ip):
             return "IPv4 tidak diizinkan untuk Pull atau registrasi."
     return None
 

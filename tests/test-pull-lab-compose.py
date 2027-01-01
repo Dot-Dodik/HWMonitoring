@@ -97,10 +97,40 @@ with tempfile.TemporaryDirectory() as folder:
     assert probe(with_policy([broad], [receiver_ip + "/32", broad, peer]), "192.168.250.15") == 1
     assert probe(with_policy([broad, peer], [receiver_ip + "/32", broad, peer]), "192.168.250.15") == 0
     block = "192.168.250.10/32"
-    assert probe(with_policy([block] * 32, [block] * 32, [6556] * 32)) == 0
-    assert probe(with_policy([block] * 33, [block])) == 1
-    assert probe(with_policy([block], [block] * 33)) == 1
-    assert probe(with_policy([block], [block], [6556] * 33)) == 1
+    bind = receiver_ip + "/32"
+    assert probe(with_policy([block] * 32, [bind] + [block] * 31, [6556] * 32)) == 0
+    assert probe(with_policy([block] * 33, [bind, block])) == 1
+    assert probe(with_policy([block], [bind] + [block] * 32)) == 1
+    assert probe(with_policy([block], [bind, block], [6556] * 33)) == 1
+    # The receiver will not start unless its private policy permits its bind IP.
+    assert probe(with_policy([block], [block])) == 1
+    assert probe(with_policy([block], [block, "192.168.250.20/30"])) == 1
+    assert probe(with_policy([block], [block, "192.168.250.20/31"])) == 0
+    assert probe(with_policy([block], [block, "192.168.250.20/32"])) == 0
+
+    def relocate_receiver(local, gateway=None, published=None, cidrs=None):
+        changed = with_policy([block], [local + "/32", block] if cidrs is None else cidrs)
+        server = changed["services"]["server"]
+        server["networks"]["pull_lab"]["ipv4_address"] = local
+        settings = server["environment"]
+        config = json.loads(settings["HWMON_AGENT_RECEIVER_LAB"])
+        config["bind"] = local + ":8001"
+        if published is not None:
+            config["published_ip"] = published
+        settings["HWMON_AGENT_RECEIVER_LAB"] = json.dumps(config)
+        if gateway is not None:
+            changed["networks"]["pull_lab"]["ipam"]["config"][0]["gateway"] = gateway
+        return changed
+
+    for local in ("192.168.250.0", "192.168.250.1", "192.168.250.255"):
+        assert probe(relocate_receiver(local)) == 1
+    assert probe(relocate_receiver("192.168.250.11", cidrs=["192.168.250.8/30"])) == 1
+    assert probe(relocate_receiver("192.168.250.11", cidrs=["192.168.250.8/30", "192.168.250.11/32"])) == 0
+    assert probe(relocate_receiver(receiver_ip, gateway=receiver_ip)) == 1
+    assert probe(relocate_receiver(receiver_ip, gateway="192.168.251.1")) == 1
+    assert probe(relocate_receiver(receiver_ip, gateway="192.168.250.2")) == 0
+    assert probe(relocate_receiver(receiver_ip, published="192.168.251.10")) == 1
+    assert probe(relocate_receiver("192.168.250.21")) == 0
     generator = ["python3", "scripts/render-pull-lab.py"]
     with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml") as overlay:
         subprocess.run(generator + ["10.73.0.0/24", "10.73.0.20", "10.73.0.0/28",
