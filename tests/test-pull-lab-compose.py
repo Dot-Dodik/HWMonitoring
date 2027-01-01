@@ -40,9 +40,9 @@ with tempfile.TemporaryDirectory() as folder:
     assert receiver["leaf_pin"] == env["LAB_RECEIVER_PIN"]
     assert pull["dynamic_ports"] == [6556]
     assert pull["dynamic_cidrs"] == ["192.168.250.0/28"]
-    ip = server["networks"]["pull_lab"]["ipv4_address"]
-    assert receiver["bind"] == ip + ":8001"
-    assert receiver["private_cidrs"] == [ip + "/32", *pull["dynamic_cidrs"]]
+    receiver_ip = server["networks"]["pull_lab"]["ipv4_address"]
+    assert receiver["bind"] == receiver_ip + ":8001"
+    assert receiver["private_cidrs"] == [receiver_ip + "/32", *pull["dynamic_cidrs"]]
     for key in ("LAB_SERVER_PKI", "LAB_CA_PIN", "LAB_POLLER_PIN", "LAB_RECEIVER_PIN"):
         assert model(extra, {**env, key: ""}).returncode != 0
     def probe(model, ip="192.168.250.10", port="6556", site="lab"):
@@ -56,13 +56,16 @@ with tempfile.TemporaryDirectory() as folder:
     assert probe(base) == 1
     assert probe(merged, site="other") == 1
     assert probe(merged, port="6557") == 1
-    for ip in ("192.168.250.1", "192.168.250.16", "192.168.250.20", "192.168.251.10", "invalid"):
+    for ip in ("192.168.250.1", "192.168.250.15", "192.168.250.16",
+               "192.168.250.20", "192.168.251.10", "invalid"):
         assert probe(merged, ip) == 1
     for key, field, extra_value in (
         ("HWMON_AGENT_PULL_LAB", "dynamic_cidrs", "0.0.0.0/0"),
         ("HWMON_AGENT_RECEIVER_LAB", "private_cidrs", "192.168.251.0/24"),
         ("HWMON_AGENT_PULL_LAB", "dynamic_ports", 0),
         ("HWMON_AGENT_PULL_LAB", "dynamic_ports", True),
+        ("HWMON_AGENT_PULL_LAB", "dynamic_cidrs", "192.168.250.0/255.255.255.240"),
+        ("HWMON_AGENT_RECEIVER_LAB", "private_cidrs", "192.168.250.0/028"),
     ):
         changed = json.loads(json.dumps(merged))
         settings = changed["services"]["server"]["environment"]
@@ -70,6 +73,34 @@ with tempfile.TemporaryDirectory() as folder:
         policy[field].append(extra_value)
         settings[key] = json.dumps(policy)
         assert probe(changed) == 1
+    def with_policy(pull_cidrs, receiver_cidrs, ports=None):
+        changed = json.loads(json.dumps(merged))
+        settings = changed["services"]["server"]["environment"]
+        pull = json.loads(settings["HWMON_AGENT_PULL_LAB"])
+        receiver = json.loads(settings["HWMON_AGENT_RECEIVER_LAB"])
+        pull["dynamic_cidrs"] = pull_cidrs
+        if ports is not None:
+            pull["dynamic_ports"] = ports
+        receiver["private_cidrs"] = receiver_cidrs
+        settings["HWMON_AGENT_PULL_LAB"] = json.dumps(pull)
+        settings["HWMON_AGENT_RECEIVER_LAB"] = json.dumps(receiver)
+        return changed
+
+    for block in ("192.168.250.16/30", "192.168.250.16/31", "192.168.250.16/32"):
+        allowed = with_policy([block], [receiver_ip + "/32", block])
+        expected = 1 if block.endswith("/30") else 0
+        assert probe(allowed, "192.168.250.16") == expected
+    # A /32 exception allows a peer on the edge of a broader prefix, but
+    # only if both Pull and receiver independently authorize that peer.
+    broad, peer = "192.168.250.0/28", "192.168.250.15/32"
+    assert probe(with_policy([broad, peer], [receiver_ip + "/32", broad]), "192.168.250.15") == 1
+    assert probe(with_policy([broad], [receiver_ip + "/32", broad, peer]), "192.168.250.15") == 1
+    assert probe(with_policy([broad, peer], [receiver_ip + "/32", broad, peer]), "192.168.250.15") == 0
+    block = "192.168.250.10/32"
+    assert probe(with_policy([block] * 32, [block] * 32, [6556] * 32)) == 0
+    assert probe(with_policy([block] * 33, [block])) == 1
+    assert probe(with_policy([block], [block] * 33)) == 1
+    assert probe(with_policy([block], [block], [6556] * 33)) == 1
     generator = ["python3", "scripts/render-pull-lab.py"]
     with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml") as overlay:
         subprocess.run(generator + ["10.73.0.0/24", "10.73.0.20", "10.73.0.0/28",
