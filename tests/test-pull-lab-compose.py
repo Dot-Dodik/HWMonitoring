@@ -143,6 +143,25 @@ with tempfile.TemporaryDirectory() as folder:
         assert probe(alternate) == 1
         assert alternate["services"]["db"] == base["services"]["db"]
         assert alternate["services"]["gateway"] == base["services"]["gateway"]
+    # The requested agent CIDR may equal the old template's lab subnet.
+    # Rendering must not replace the inserted /24 again with the new /23.
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml") as overlay:
+        subprocess.run(generator + ["192.168.250.0/23", "192.168.251.20",
+                                    "192.168.250.0/24", "--port", "6557"],
+                       stdout=overlay, check=True)
+        overlay.flush()
+        wider = json.loads(model(["-f", overlay.name], env).stdout)
+        subnet, = wider["networks"]["pull_lab"]["ipam"]["config"]
+        assert subnet["subnet"] == "192.168.250.0/23"
+        settings = wider["services"]["server"]["environment"]
+        assert json.loads(settings["HWMON_AGENT_PULL_LAB"])["dynamic_cidrs"] == ["192.168.250.0/24"]
+        assert json.loads(settings["HWMON_AGENT_RECEIVER_LAB"])["private_cidrs"] == [
+            "192.168.251.20/32", "192.168.250.0/24"]
+        assert probe(wider, "192.168.250.10", "6557") == 0
+        assert probe(wider, "192.168.250.255", "6557") == 1
+        assert probe(wider, "192.168.251.10", "6557") == 1
+        assert probe(wider, "192.168.251.20", "6557") == 1
+        assert probe(wider, "192.168.250.10", "6556") == 1
     # Parse both LAN profiles without creating networks or starting services.
     with tempfile.NamedTemporaryFile(mode="w") as pins:
         for key in ("LAB_CA_PIN", "LAB_POLLER_PIN", "LAB_RECEIVER_PIN"):

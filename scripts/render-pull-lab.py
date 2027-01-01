@@ -2,6 +2,7 @@
 import argparse
 import ipaddress
 import json
+import re
 from pathlib import Path
 
 
@@ -20,16 +21,20 @@ def render(subnet, receiver, agents, port):
         raise ValueError("Tidak ada alamat agen yang tersedia.")
     template = Path(__file__).resolve().parents[1] / "compose.pull-lab.yaml"
     data = template.read_text(encoding="utf-8")
-    for old, new, count in (
+    substitutions = (
         ("192.168.250.20", str(ip), 3),
         ("192.168.250.0/28", str(allowed), 2),
         ("192.168.250.0/24", str(net), 1),
         ('"dynamic_ports":[6556]', '"dynamic_ports":' + json.dumps([port]), 1),
-    ):
+    )
+    for old, _, count in substitutions:
         if data.count(old) != count:
             raise ValueError("Templat Compose berubah. Periksa kembali profil lab.")
-        data = data.replace(old, new)
-    return data
+    # Replace against the original template only. A valid agent range may
+    # equal the old lab subnet; it must not be mistaken for a template marker.
+    replacements = {old: new for old, new, _ in substitutions}
+    markers = re.compile("|".join(re.escape(old) for old in replacements))
+    return markers.sub(lambda match: replacements[match.group()], data)
 
 
 if __name__ == "__main__":
