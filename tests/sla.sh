@@ -9,10 +9,12 @@ INSERT INTO service_maintenance VALUES
  (1,now()-interval '580 seconds',now()-interval '400 seconds'),
  (1,now()-interval '540 seconds',now()-interval '420 seconds'),
  (2,now()-interval '1 hour',now()+interval '1 hour');
-CREATE TEMP TABLE checks(id bigint, unit text);
+CREATE TEMP TABLE checks(id bigint, unit text, site text, host text);
+CREATE TEMP TABLE monitored_hosts(site text, host text, folder_activation_id bigint);
+CREATE TEMP TABLE folder_activations(id bigint, site text, resolved jsonb);
 CREATE TEMP TABLE samples(check_id bigint, ts timestamptz, state text, value float, unit text);
 CREATE TEMP TABLE events(id bigint, check_id bigint);
-INSERT INTO checks VALUES (1,'%'),(2,'%');
+INSERT INTO checks VALUES (1,'%','fixture','one'),(2,'%','fixture','two');
 INSERT INTO samples(check_id,ts,state) VALUES
  (1,now()-interval '24 hours 120 seconds','OK'),
  (1,now()-interval '700 seconds','WARN'),

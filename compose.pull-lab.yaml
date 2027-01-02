@@ -1,0 +1,33 @@
+# Synthetic lab only. Merge with compose.omv-lab.yaml. No host port for enrollment.
+services:
+  server:
+    networks:
+      backend: {}
+      pull_lab:
+        ipv4_address: 192.168.250.20
+    environment:
+      POLL_ROLE: embedded
+      PULL_TARGETS: ""
+      HWMON_AGENT_PULL_LAB: >-
+        {"site":"lab","ca":"/run/pull/ca","poller":"/run/pull/poller",
+        "ca_pin":"${LAB_CA_PIN:?}","poller_pin":"${LAB_POLLER_PIN:?}",
+        "dynamic_ports":[6556],"dynamic_cidrs":["192.168.250.0/28"]}
+      HWMON_AGENT_RECEIVER_LAB: >-
+        {"site":"lab","ca":"/run/pull/ca","leaf":"/run/pull/receiver",
+        "ca_pin":"${LAB_CA_PIN:?}","leaf_pin":"${LAB_RECEIVER_PIN:?}",
+        "bind":"192.168.250.20:8001","private_cidrs":["192.168.250.20/32","192.168.250.0/28"]}
+    volumes:
+      - type: bind
+        source: ${LAB_SERVER_PKI:?}
+        target: /run/pull
+        read_only: true
+        bind:
+          create_host_path: false
+networks:
+  pull_lab:
+    internal: true
+    labels:
+      org.hwmonitoring.lab.owner: ${LAB_OWNER:?}
+    ipam:
+      config:
+        - subnet: 192.168.250.0/24

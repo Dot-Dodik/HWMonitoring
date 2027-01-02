@@ -30,6 +30,8 @@ async function test() {
   const ids = Array.from(w.document.querySelectorAll("[id]"), e => e.id);
   assert.equal(new Set(ids).size, ids.length);
   assert.equal($("goMonitor").getAttribute("aria-current"), "page");
+  assert.equal($("authSettings").hidden,true);
+  assert.equal($("totpSettings").hidden,true);
   assert.equal($("summarySite").textContent, "Semua site");
   const request = w.fetch;
   try {
@@ -160,10 +162,32 @@ async function test() {
     assert.match(shared.headers.get("cache-control"),/no-store/);
     const [copy] = await shared.json();
     assert.equal(copy.reader,null);
+    assert.equal(copy.readers,null);
     assert.equal(copy.mine,false);
     assert.equal(copy.layout.order[0],1);
     assert.equal((await asRole(process.env.OPERATOR_TOKEN)).status,404);
     assert.equal((await fetch(url+readPath)).status,401);
+    $("layoutReader").value = "token/viewer\ntoken/operator\ngoogle/1234567890";
+    await $("layoutSave").onclick();
+    assert.match($("layoutMessage").textContent,/Tersimpan di server/);
+    const multi = await (await asRole(process.env.ADMIN_TOKEN)).json();
+    assert.deepEqual(multi[0].readers,["token/viewer","token/operator","google/1234567890"]);
+    assert.equal((await asRole(process.env.VIEWER_TOKEN)).status,200);
+    const operatorCopy = await (await asRole(process.env.OPERATOR_TOKEN)).json();
+    assert.equal(operatorCopy[0].readers,null);
+    assert.deepEqual(operatorCopy[0].layout,copy.layout);
+    for (const readers of [["token/viewer","token/viewer"],["token/admin"],["google/has space"],
+                           ["bad"],Array.from({length:9},(_,i)=>"ldap/read"+i)]) {
+      await assert.rejects(w.api("layouts",{site:"",id:copy.id,revision:multi[0].revision,
+        readers,...copy.layout}),/400/);
+    }
+    await assert.rejects(w.api("layouts",{site:"",id:copy.id,revision:multi[0].revision,
+      reader:"token/viewer",readers:["token/operator"],...copy.layout}),/400/);
+    $("layoutReader").value = "token/viewer";
+    await $("layoutSave").onclick();
+    assert.equal((await asRole(process.env.OPERATOR_TOKEN)).status,404);
+    assert.equal((await asRole(process.env.VIEWER_TOKEN)).status,200);
+    console.log("PASS multiple layout readers, selective revocation, hidden ACL and invalid ACL rejection");
     const overwrite = {site:"",id:copy.id,revision:1,reader:null,...copy.layout};
     assert.equal((await asRole(process.env.VIEWER_TOKEN,overwrite)).status,403);
     await assert.rejects(w.api("layouts",{...overwrite,wide:[1,1]}),/400/);
@@ -475,10 +499,13 @@ async function test() {
   assert.ok(zones.every(r=>r.cells.length===9 && !r.textContent.includes("NaN")));
   const emptyPeriod = {window_seconds:0,up_seconds:0,down_seconds:0,unknown_state_seconds:0,
     gap_seconds:0,maintenance_seconds:0,measured_seconds:0,availability_pct:null};
-  const example = w.slaReport({...emptyPeriod,end:0,coverage_pct:0,office_hours:{
+  const example = w.slaReport({...emptyPeriod,end:0,coverage_pct:0,
+    office_schedule:{label:"Hari ISO 1–7 07:30–16:00",source:"/lab"},office_hours:{
     WIB:emptyPeriod,WITA:{...emptyPeriod,window_seconds:30,gap_seconds:30},
     WIT:{...emptyPeriod,window_seconds:30,up_seconds:30,measured_seconds:30,availability_pct:100}}});
   assert.match(example,/Di luar jadwal.*Belum ada data.*100\.000%/s);
+  assert.match(example,/Jam layanan · Hari ISO 1–7 07:30–16:00/);
+  assert.match(example,/Sumber kalender: \/lab/);
   console.log("PASS service calendars distinguish off-hours, uncovered and measured time");
   console.log("PASS DOM hourly SLA table");
   assert.match(w.slaReport({availability_pct:null, coverage_pct:0, unknown_seconds:86400,
@@ -640,10 +667,76 @@ async function test() {
   await $("scopeBook").onsubmit({preventDefault(){}});
   assert.equal(filename,"hwmonitoring-alerts.xlsx");
   assert.ok(csv.size > 0);
+  assert.equal($("bookDates").hidden,false);
+  const day = offset => new Date(Date.now() + offset * 86400000).toISOString().slice(0,10);
+  $("bookFrom").value = day(-1);
+  filename = "";
+  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.equal(filename,"");
+  assert.match($("hostError").textContent,/kedua tanggal/);
+  $("bookThrough").value = day(1);
+  const previousFetch = w.fetch;
+  let observedDates;
+  w.fetch = (input, ...args) => {
+    const endpoint = new URL(input,url);
+    if (endpoint.pathname === "/api/reports/xlsx")
+      observedDates = [endpoint.searchParams.get("from"),endpoint.searchParams.get("through")];
+    return previousFetch(input,...args);
+  };
+  try {
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(filename,"hwmonitoring-alerts.xlsx");
+    assert.deepEqual(observedDates,[day(-1),day(1)]);
+    $("bookScope").value = "host_sla";
+    await $("bookScope").onchange();
+    assert.equal($("bookDates").hidden,false);
+    assert.equal($("bookFrom").value,"");
+    assert.equal($("bookThrough").value,"");
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.deepEqual(observedDates,[null,null]);
+  } finally {
+    w.fetch = previousFetch;
+    $("bookFrom").value = "";
+    $("bookThrough").value = "";
+  }
+  console.log("PASS event export date selection, paired validation and scope isolation");
   $("bookScope").value = "host_sla";
   await $("bookScope").onchange();
   assert.match($("bookHint").textContent,/UNREACHABLE/);
-  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.equal($("metricRangeBox").hidden,false);
+  assert.equal($("metricRange").querySelector('option[value="7d"]').disabled,true);
+  $("metricRange").value = "5m";
+  const slaFetch = w.fetch;
+  let slaPreset, slaParams;
+  w.fetch = (input, ...args) => {
+    const endpoint = new URL(input,url);
+    if (endpoint.pathname === "/api/reports/xlsx") {
+      slaParams = endpoint.searchParams;
+      slaPreset = slaParams.get("range");
+    }
+    return slaFetch(input,...args);
+  };
+  try {
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(slaPreset,"5m");
+    $("bookFrom").value = day(-1);
+    $("bookThrough").value = day(0);
+    $("bookFrom").oninput();
+    assert.equal($("metricRange").disabled,true);
+    filename = "";
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(filename,"");
+    assert.match($("hostError").textContent,/hari UTC yang sudah selesai/);
+    $("bookThrough").value = day(-1);
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(filename,"hwmonitoring-host_sla.xlsx");
+    assert.equal(slaParams.get("from"),day(-1));
+    assert.equal(slaParams.get("through"),day(-1));
+    assert.equal(slaParams.has("range"),false);
+  } finally {
+    w.fetch = slaFetch;
+    $("metricRange").value = "24h";
+  }
   assert.equal(filename,"hwmonitoring-host_sla.xlsx");
   const historyBook = serviceBook.replace("live_services","host_sla");
   const historyViewer = await fetch(historyBook, {
@@ -661,6 +754,13 @@ async function test() {
   console.log("PASS host SLA download and role boundaries for observation writes");
   $("bookScope").value = "service_sla";
   await $("bookScope").onchange();
+  assert.equal($("bookDates").hidden,false);
+  assert.equal($("bookFrom").value,"");
+  assert.equal($("bookThrough").value,"");
+  assert.equal($("metricRange").disabled,false);
+  $("bookFrom").value = day(-1);
+  $("bookThrough").value = day(-1);
+  $("bookFrom").oninput();
   await $("scopeBook").onsubmit({preventDefault(){}});
   assert.equal(filename,"hwmonitoring-service_sla.xlsx");
   $("bookScope").value = "rrd_matrix";
@@ -669,14 +769,58 @@ async function test() {
   assert.equal($("bookHost").required,true);
   const metrics = Array.from($("matrixChoices").querySelectorAll('input[data-unit="%"]'));
   assert.ok(metrics.length >= 2);
+  filename = "";
+  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.match($("hostError").textContent,/1–8 layanan/);
+  assert.equal(filename,"");
   metrics[0].checked = true;
   await $("scopeBook").onsubmit({preventDefault(){}});
-  assert.match($("hostError").textContent,/satuan sama/);
+  assert.equal($("hostError").textContent,"");
+  assert.equal(filename,"hwmonitoring-rrd_matrix.xlsx");
   metrics[1].checked = true;
   await $("scopeBook").onsubmit({preventDefault(){}});
   assert.equal(filename,"hwmonitoring-rrd_matrix.xlsx");
+  assert.equal($("metricRangeBox").hidden,false);
+  const matrixFetch = w.fetch;
+  let matrixPreset, matrixParams;
+  w.fetch = (input, ...args) => {
+    const endpoint = new URL(input,url);
+    if (endpoint.pathname === "/api/reports/xlsx") {
+      matrixParams = endpoint.searchParams;
+      matrixPreset = matrixParams.get("range");
+    }
+    return matrixFetch(input,...args);
+  };
+  try {
+    $("metricRange").value = "5m";
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(matrixPreset,"5m");
+    assert.equal($("hostError").textContent,"");
+    assert.equal($("bookDates").hidden,false);
+    $("bookFrom").value = day(-1);
+    $("bookThrough").value = day(0);
+    $("bookFrom").oninput();
+    assert.equal($("metricRange").disabled,true);
+    filename = "";
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.match($("hostError").textContent,/hari UTC yang sudah selesai/);
+    assert.equal(filename,"");
+    $("bookThrough").value = day(-1);
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(filename,"hwmonitoring-rrd_matrix.xlsx");
+    assert.equal(matrixParams.get("from"),day(-1));
+    assert.equal(matrixParams.get("through"),day(-1));
+    assert.equal(matrixParams.has("range"),false);
+    assert.equal($("metricRange").disabled,true);
+  } finally {
+    w.fetch = matrixFetch;
+    $("metricRange").value = "24h";
+  }
   $("bookScope").value = "full";
   await $("bookScope").onchange();
+  assert.equal($("bookDates").hidden,true);
+  assert.equal($("bookFrom").value,"");
+  assert.equal($("bookThrough").value,"");
   assert.equal($("bookHost").required,true);
   assert.match($("matrixLegend").textContent,/opsional/);
   assert.equal($("matrixChoices").querySelectorAll("input:checked").length,0);
@@ -689,7 +833,24 @@ async function test() {
   assert.equal(filename,"");
   assert.match($("hostError").textContent,/satuan sama/);
   fullMetrics[1].checked = true;
-  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.equal($("metricRangeBox").hidden,false);
+  assert.equal($("metricRangeLabel").textContent,"Rentang grafik opsional");
+  const fullChartFetch = w.fetch;
+  let fullChartParams;
+  w.fetch = (input, ...args) => {
+    const endpoint = new URL(input,url);
+    if (endpoint.pathname === "/api/reports/xlsx") fullChartParams = endpoint.searchParams;
+    return fullChartFetch(input,...args);
+  };
+  try {
+    $("metricRange").value = "5m";
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(fullChartParams.get("scope"),"full");
+    assert.equal(fullChartParams.get("range"),"5m");
+  } finally {
+    w.fetch = fullChartFetch;
+    $("metricRange").value = "24h";
+  }
   assert.equal(filename,"hwmonitoring-full.xlsx");
   assert.equal($("hostError").textContent,"");
   const fullUrl = url + "/api/reports/xlsx?" + new URLSearchParams({
@@ -700,6 +861,7 @@ async function test() {
   assert.equal(fullViewer.status,200);
   await fullViewer.arrayBuffer();
   console.log("PASS full workbook form, optional metrics, Viewer and anonymous denial");
+  const exportedFixtureHost = $("bookHost").value;
   $("bookScope").value = "group";
   await $("bookScope").onchange();
   assert.equal($("groupBox").hidden,false);
@@ -755,8 +917,97 @@ async function test() {
   $("bookSite").onchange();
   assert.equal($("groupMetric").value,"");
   assert.equal($("groupChoices").querySelectorAll("input:checked").length,0);
+  $("bookScope").value = "full_regex";
+  await $("bookScope").onchange();
+  assert.equal($("bookPattern").hidden,false);
+  assert.equal($("bookHost").closest("label").hidden,true);
+  filename = "";
+  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.equal(filename,"");
+  assert.match($("hostError").textContent,/pola/);
+  // Match an actual host from the selected site rather than a metrics stub.
+  const fixturePattern = "^" + exportedFixtureHost.replace(/[.*+?^${}()|[\]\\]/g,"\\$&") + "$";
+  $("bookRegex").value = fixturePattern;
+  const regexFetch = w.fetch;
+  let regexQuery;
+  w.fetch = (input, ...args) => {
+    const endpoint = new URL(input,url);
+    if (endpoint.pathname === "/api/reports/xlsx") regexQuery = endpoint.searchParams;
+    return regexFetch(input,...args);
+  };
+  try {
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal($("hostError").textContent,"");
+    assert.equal(filename,"hwmonitoring-full_regex.xlsx");
+    assert.equal(regexQuery.get("host_regex"),fixturePattern);
+    assert.equal(regexQuery.get("scope"),"full");
+    assert.equal(regexQuery.has("host"),false);
+    assert.equal(regexQuery.has("metric"),false);
+    assert.equal(regexQuery.has("range"),false);
+    $("bookRegexMetric").value = "CPU";
+    filename = "";
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(regexQuery.get("metric"),"CPU");
+    assert.match($("hostError").textContent,/jumlah host/);
+    assert.equal(filename,"");
+    $("bookRegex").oninput();
+    assert.equal($("bookRegexMetric").value,"");
+  } finally { w.fetch = regexFetch; }
+  console.log("PASS regex workbook selector, optional metric and single-host chart rejection");
+  $("bookScope").value = "rrd";
+  await $("bookScope").onchange();
+  assert.equal($("bookHost").required,true);
+  assert.equal($("matrixBox").hidden,true);
+  assert.match($("bookHint").textContent,/Min, Avg, Peak dan Last/);
+  assert.equal($("metricRangeBox").hidden,false);
+  assert.equal($("metricRange").value,"24h");
+  assert.equal($("metricRange").options.length,14);
+  $("metricRange").value = "1460d";
+  $("bookHost").value = exportedFixtureHost;
+  filename = "";
+  await $("scopeBook").onsubmit({preventDefault(){}});
+  assert.equal($("hostError").textContent,"");
+  assert.equal(filename,"hwmonitoring-rrd.xlsx");
+  const statsFetch = w.fetch;
+  let statsQuery;
+  w.fetch = (input, ...args) => {
+    const endpoint = new URL(input,url);
+    if (endpoint.pathname === "/api/reports/xlsx") statsQuery = endpoint.searchParams;
+    return statsFetch(input,...args);
+  };
+  try {
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(statsQuery.get("scope"),"rrd");
+    assert.equal(statsQuery.get("range"),"1460d");
+    assert.equal($("bookDates").hidden,false);
+    $("bookFrom").value = day(-1);
+    $("bookFrom").oninput();
+    assert.equal($("metricRange").disabled,true);
+    filename = "";
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(filename,"");
+    assert.match($("hostError").textContent,/kedua tanggal/);
+    $("bookThrough").value = day(31);
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.match($("hostError").textContent,/maksimal 31 hari/);
+    $("bookThrough").value = day(0);
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(filename,"hwmonitoring-rrd.xlsx");
+    assert.equal(statsQuery.get("from"),day(-1));
+    assert.equal(statsQuery.get("through"),day(0));
+    assert.equal(statsQuery.has("range"),false);
+    assert.equal($("metricRange").disabled,true);
+  } finally { w.fetch = statsFetch; }
+
   $("bookScope").value = "alerts";
   await $("bookScope").onchange();
+  assert.equal($("metricRangeBox").hidden,false);
+  assert.equal($("metricRange").disabled,false);
+  assert.equal($("bookFrom").value,"");
+  assert.equal($("bookThrough").value,"");
+  assert.equal($("metricRange").value,"24h");
+  assert.equal($("metricRange").querySelector('[value="1460d"]').disabled,true);
+  $("metricRange").value = "15m";
   assert.equal($("groupBox").hidden,true);
   assert.equal($("matrixChoices").childElementCount,0);
   assert.equal($("bookHost").required,false);
@@ -766,6 +1017,22 @@ async function test() {
   assert.match($("hostError").textContent,/Tidak ada data/);
   assert.equal(filename,"");
   assert.equal($("downloadScope").disabled,false);
+  const occurrenceFetch = w.fetch;
+  const occurrenceQueries = [];
+  w.fetch = (input, ...args) => {
+    const endpoint = new URL(input,url);
+    if (endpoint.pathname === "/api/reports/xlsx") occurrenceQueries.push(endpoint.searchParams);
+    return occurrenceFetch(input,...args);
+  };
+  try {
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(occurrenceQueries[0].get("range"),"15m");
+    $("bookFrom").value = "2020-02-29";
+    $("bookThrough").value = "2020-02-29";
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(occurrenceQueries[1].has("range"),false);
+    assert.equal(occurrenceQueries[1].get("from"),"2020-02-29");
+  } finally { w.fetch = occurrenceFetch; }
   w.HTMLAnchorElement.prototype.click = oldClick;
   console.log("PASS report scope selector, viewer download, anonymous denial and empty host");
   $("modal").close();
@@ -974,15 +1241,358 @@ async function test() {
     assert.equal($("inventory").querySelector("[data-choice]"),null);
     assert.equal($("acceptAll"),null);
   }
+  {
+    const originalFetch = w.fetch;
+    const path = "/api/hosts/123";
+    const host = {id:123, site:"lab", host:"fixture", mode:"pull", status:"enabled",
+      revision:1, dynamic_pull_endpoint:"192.168.250.10:6557"};
+    const services = [{id:1, name:"CPU", lifecycle:"new", decision:"new", misses:0, state:"OK"}];
+    const sample = {...host, alias:"", freshness:"online", states:{}, active:0};
+    assert.match(w.matrixRow(sample), /192\.168\.250\.10:6557/);
+    assert.doesNotMatch(w.matrixRow({...sample, mode:"push"}), /pullAddress/);
+    assert.doesNotMatch(w.matrixRow({...sample, dynamic_pull_endpoint:"<b>"}), /<b>/);
+    let state = "unregistered", reads = 0, polls = 0, revision = 1, release;
+    const submissions = [];
+    services[0].seen = "2026-01-01T00:00:00Z";
+    w.fetch = async (url, opts) => {
+      if (url === path) return Response.json({host, services, cmkagent:true, inventory:null});
+      if (url === path + "/accept-all") {
+        submissions.push(JSON.parse(opts.body));
+        services.push({id:2, name:"Memory", lifecycle:"new", decision:"new", misses:0,
+          state:"OK", seen:"2026-01-01T00:00:01Z"});
+        return new Response(null, {status:409});
+      }
+      if (url === path + "/agent-enrollment") {
+        reads++;
+        if (state === "delayed") return new Promise(resolve => {
+          release = () => resolve(Response.json({status:"registered", revision}));
+        });
+        if (state === "offline") return new Response(null, {status:503});
+        return Response.json(w.document.body.dataset.role === "admin"
+          ? {status:state, revision} : {status:state});
+      }
+      if (url === path + "/poll") {
+        polls++;
+        return new Response(null, {status:409});
+      }
+      return originalFetch(url, opts);
+    };
+    try {
+      w.document.body.dataset.role = "viewer";
+      await w.discover(123);
+      assert.equal($("poll"), null);
+      assert.equal($("pullReadiness"), null);
+      assert.equal(reads, 0);
+      w.document.body.dataset.role = "operator";
+      await w.discover(123);
+      await wait(() => $("pullReadiness")?.textContent.includes("Belum terdaftar"));
+      assert.equal($("poll").disabled, true);
+      assert.equal($("acceptAll"), null);
+      state = "registered";
+      await w.discover(123);
+      await wait(() => $("pullReadiness")?.textContent.includes("memerlukan admin"));
+      assert.equal($("poll").disabled, false);
+      w.document.body.dataset.role = "admin";
+      state = "delayed";
+      await w.discover(123);
+      assert.equal($("poll").disabled, true);
+      assert.equal($("poll").getAttribute("aria-describedby"), "pullReadiness");
+      $("poll").click();
+      for (state of ["pending", "revoked", "stale", "invalid", "disabled", "offline", "unknown"]) {
+        await w.discover(123);
+        await wait(() => !$("pullReadiness").textContent.includes("Memeriksa"));
+        assert.equal($("poll").disabled, true);
+        $("poll").click();
+      }
+      release();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      assert.equal($("poll").disabled, true);
+      assert.equal(polls, 0);
+      state = "registered";
+      revision = 2;
+      await w.discover(123);
+      await wait(() => $("pullReadiness").textContent.includes("Konfigurasi host berubah"));
+      assert.equal($("poll").disabled, true);
+      revision = 1;
+      await w.discover(123);
+      await wait(() => $("pullReadiness")?.textContent.includes("Accept All"));
+      assert.equal($("poll").disabled, false);
+      $("discoveryQuery").value = "CPU";
+      $("discoveryQuery").oninput();
+      // The certificate can be revoked after the readiness check.
+      state = "revoked";
+      $("poll").click();
+      $("poll").click();
+      await wait(() => $("pollConflict") && $("pullReadiness").textContent.includes("dicabut"));
+      assert.equal($("poll").disabled, true);
+      assert.equal($("acceptConflict"), null);
+      assert.equal($("discoveryQuery").value, "CPU");
+      assert.equal(polls, 1);
+      assert.equal(submissions.length, 0);
+      state = "registered";
+      $("reloadHost").click();
+      await wait(() => !$("pollConflict") && !$("poll").disabled);
+      assert.equal(polls, 1);
+      assert.equal($("discoveryQuery").value, "CPU");
+      console.log("PASS Rescan conflict refreshes revoked identity without retry or acceptance");
+      $("acceptAll").click();
+      await wait(() => $("acceptConflict") && $("pullReadiness").textContent.includes("Accept All"));
+      assert.deepEqual(submissions, [{revision:1, ids:[1], seen:[services[0].seen]}]);
+      assert.equal($("discoveryQuery").value, "CPU");
+      assert.equal($("acceptReview").open, true);
+      assert.match($("acceptReview").textContent, /Memory.*di luar filter/);
+      assert.equal($("acceptAll").textContent,"Accept All (2)");
+      const previousReads = reads;
+      host.dynamic_pull_endpoint = null;
+      await w.discover(123);
+      assert.equal($("pullReadiness"), null);
+      assert.equal($("poll").disabled, false);
+      host.mode = "push";
+      await w.discover(123);
+      assert.equal($("pullReadiness"), null);
+      assert.equal($("poll"), null);
+      assert.equal(reads, previousReads);
+      console.log("PASS dynamic Pull Rescan waits for mTLS and ignores stale responses");
+    } finally {
+      w.fetch = originalFetch;
+    }
+  }
+  {
+    const originalFetch = w.fetch;
+    const binding = "/api/hosts/123/agent-enrollment";
+    let status = "unregistered";
+    let lastRequest;
+    const fixturePin = "ab".repeat(32);
+    w.fetch = async (path, opts) => {
+      if (!path.startsWith(binding)) return originalFetch(path, opts);
+      if (opts.method === "GET") {
+        return Response.json(w.document.body.dataset.role === "admin"
+          ? {status, revision:7, ...(status === "stale" ? {stale_revision:5} : {}), leaf_pin:fixturePin, uuid:"synthetic-agent",
+             receiver:"10.73.0.20:8001", receiver_pin:"cd".repeat(32)}
+          : {status, expires_at:null});
+      }
+      lastRequest = {path, body:JSON.parse(opts.body)};
+      if (path === binding + "/revoke") {
+        status = "revoked";
+        return new Response(null, {status:204});
+      }
+      status = "pending";
+      return Response.json({token:"e." + "a".repeat(64), ttl_seconds:300});
+    };
+    try {
+      w.document.body.dataset.role = "operator";
+      await w.agentEnrollment(123, "site-a / fixture <b>", () => {});
+      assert.equal($("agentEnrollmentStatus").textContent,"Belum terdaftar");
+      assert.match($("agentEnrollmentHelp").textContent,/isolasi sertifikat antar-site/);
+      assert.equal($("agentIdentity").querySelector("b"),null);
+      assert.equal($("agentEnrollmentAction"),null);
+      assert.equal($("agentReceiverInfo").hidden,true);
+      assert.equal($("agentTokenBox").hidden,true);
+
+      w.document.body.dataset.role = "admin";
+      status = "stale";
+      await w.agentEnrollment(123, "site-a / fixture", () => {});
+      assert.equal($("agentEnrollmentAction").textContent,"Cabut sertifikat lama");
+      const originalConfirm = w.confirm;
+      try {
+        w.confirm = () => false;
+        await $("agentEnrollmentAction").onclick();
+        assert.equal(lastRequest, undefined);
+        w.confirm = () => true;
+        await $("agentEnrollmentAction").onclick();
+        assert.deepEqual(lastRequest, {
+          path:binding + "/revoke", body:{revision:7, stale_revision:5, leaf_pin:fixturePin}
+        });
+      } finally {
+        w.confirm = originalConfirm;
+      }
+      assert.equal($("agentEnrollmentStatus").textContent,"Dicabut");
+      assert.equal($("agentReceiverInfo").hidden,false);
+      assert.equal($("agentReceiverAddress").textContent,"10.73.0.20:8001");
+      assert.equal($("agentReceiverPin").textContent,Array(32).fill("CD").join(":"));
+      assert.equal($("agentEnrollmentAction").textContent,"Terbitkan token pengganti");
+      await $("agentEnrollmentAction").onclick();
+      assert.deepEqual(lastRequest, {
+        path:binding + "/recover", body:{revision:7, ttl_seconds:300, leaf_pin:fixturePin}
+      });
+      assert.equal($("agentEnrollmentStatus").textContent,"Menunggu agen");
+      assert.equal($("agentEnrollmentToken").value,"e." + "a".repeat(64));
+      assert.equal($("agentTokenBox").hidden,false);
+      assert.match($("agentEnrollmentHelp").textContent,/Muat ulang/);
+      $("modal").close();
+      $("modal").dispatchEvent(new w.Event("close"));
+      assert.equal($("agentEnrollmentToken").value,"");
+      assert.equal($("agentTokenBox").hidden,true);
+
+      // Registration can complete between the token POST and the status GET.
+      status = "unregistered";
+      await w.agentEnrollment(123, "site-a / fixture", () => {});
+      const issue = w.fetch;
+      w.fetch = async (path, opts) => {
+        const response = await issue(path, opts);
+        if (path === binding && opts.method === "POST") status = "registered";
+        return response;
+      };
+      await $("agentEnrollmentAction").onclick();
+      assert.equal($("agentEnrollmentStatus").textContent,"Terdaftar");
+      assert.equal($("agentReceiverInfo").hidden,true);
+      assert.equal($("agentReceiverPin").textContent,"");
+      assert.match($("agentEnrollmentHelp").textContent,/Rescan.*Accept All/);
+      assert.equal($("agentEnrollmentToken").value,"");
+      assert.equal($("agentTokenBox").hidden,true);
+      $("modal").close();
+    } finally {
+      w.fetch = originalFetch;
+    }
+    console.log("PASS mTLS agent UI RBAC, recovery and token clearing");
+  }
   w.document.body.dataset.role = "admin";
   await w.discover(collector.dataset.i);
   console.log("PASS discovery search, filter round-trip and read-only history controls");
   decision("ignored").click();
   await wait(() => extra().cells[1].textContent === "ignored");
   $("modal").close();
+  {
+    const originalFetch = w.fetch;
+    const policy = {site:"LAB", cidrs:["192.168.250.0/29", "192.168.250.8/31", "192.168.250.12/32"], ports:["6557"]};
+    let release;
+    w.fetch = (path, opts) => path === "/api/pull-policy"
+      ? new Promise(resolve => { release = () => resolve(Response.json(policy)); })
+      : originalFetch(path, opts);
+    try {
+      w.editHost();
+      $("siteName").value = "other";
+      $("hostName").value = "synthetic";
+      $("pullIPv4").value = "192.168.250.7";
+      $("hostForm").requestSubmit();
+      assert.equal($("hostPolicyHint").hidden, true);
+      release();
+      await wait(() => !$("hostPolicyHint").hidden);
+      assert.match($("hostPolicyHint").textContent, /site.*LAB.*IPv4.*port.*6557/);
+      assert.equal($("pullPort").value, "6556");
+      assert.equal($("applyHost").disabled, false);
+      $("reviseHost").click();
+      $("siteName").value = "LAB";
+      $("pullPort").value = "6557";
+      for (const last of [0, 1, 6, 7, 8, 9, 10, 12, 13]) {
+        $("pullIPv4").value = "192.168.250." + last;
+        $("hostForm").requestSubmit();
+        assert.match($("hostPolicyHint").textContent,
+          [1, 6, 8, 9, 12].includes(last) ? /sesuai izin/ : /Di luar izin.*IPv4/);
+        $("reviseHost").click();
+      }
+      $("mode").value = "push";
+      $("mode").dispatchEvent(new w.Event("change"));
+      $("hostForm").requestSubmit();
+      assert.equal($("hostPolicyHint").hidden, true);
+      $("discardHost").click();
+    } finally {
+      w.fetch = originalFetch;
+    }
+  }
+  {
+    const originalFetch = w.fetch;
+    const sent = [];
+    w.fetch = async (path, opts) => {
+      if (path === "/api/pull-policy") {
+        return Response.json({site:"LAB", cidrs:["192.168.250.10/31"], ports:["6557"]});
+      }
+      if (path === "/api/hosts" && opts.method === "POST") {
+        sent.push(JSON.parse(opts.body));
+        return new Response(null, {status:422});
+      }
+      return originalFetch(path, opts);
+    };
+    try {
+      w.editHost();
+      await wait(() => $("pullPort").value === "6557");
+      $("siteName").value = "LAB";
+      $("hostName").value = "mapped-node";
+      $("hostForm").requestSubmit();
+      assert.equal($("hostPreview").hidden, false);
+      assert.match($("hostImpact").textContent, /pemetaan site dan hostname/);
+      $("applyHost").click();
+      await wait(() => sent.length === 1 && !$("applyHost").disabled);
+      assert.deepEqual(sent[0], {site:"LAB", host:"mapped-node", alias:"", mode:"pull", status:"enabled"});
+      assert.match($("hostError").textContent, /terotorisasi/);
+      $("reviseHost").click();
+      $("pullPort").value = "6558";
+      $("pullPort").dispatchEvent(new w.Event("input"));
+      $("hostForm").requestSubmit();
+      assert.match($("hostError").textContent, /Isi IPv4/);
+      assert.equal($("hostPreview").hidden, true);
+      $("pullPort").value = "6557";
+      $("pullIPv4").value = "192.168.250.10";
+      $("hostForm").requestSubmit();
+      assert.match($("hostPolicyHint").textContent, /sesuai izin/);
+      $("applyHost").click();
+      await wait(() => sent.length === 2 && !$("applyHost").disabled);
+      assert.equal(sent[1].pull_endpoint, "192.168.250.10:6557");
+      $("discardHost").click();
+    } finally {
+      w.fetch = originalFetch;
+    }
+    console.log("PASS suggested LAN port supports mapped host and explicit endpoint after denial");
+  }
+  w.editHost({id: 42, revision: 1, site: "lab", host: "lab-node", alias: "",
+    mode: "pull", status: "enabled", dynamic_pull_endpoint: "192.168.250.10:6557"});
+  assert.equal($("pullIPv4").value, "192.168.250.10");
+  assert.equal($("pullPort").value, "6557");
+  $("hostForm").requestSubmit();
+  assert.match($("hostError").textContent, /Tidak ada perubahan/);
+  $("pullPort").value = "6556";
+  $("hostForm").requestSubmit();
+  assert.match($("hostDiff").textContent, /192\.168\.250\.10:6557192\.168\.250\.10:6556/);
+  $("reviseHost").click();
+  $("mode").value = "push";
+  $("mode").dispatchEvent(new w.Event("change", {bubbles:true}));
+  $("hostForm").requestSubmit();
+  assert.match($("hostDiff").textContent, /192\.168\.250\.10:6557—/);
+  $("discardHost").click();
   $("addHost").click();
+  assert.equal($("mode").value, "pull");
+  assert.equal($("pullNetwork").hidden, false);
+  assert.equal($("pullNetwork").disabled, false);
+  assert.equal($("pullPort").value, "6556");
+  assert.equal($("pullHelp").hidden, false);
+  assert.equal($("modeHelp").hidden, true);
+  $("mode").value = "push";
+  $("mode").dispatchEvent(new w.Event("change", {bubbles:true}));
+  assert.equal($("pullNetwork").hidden, true);
+  assert.equal($("pullNetwork").disabled, true);
+  assert.equal($("modeHelp").hidden, false);
+  assert.match($("modeHelp").textContent, /perangkat lapangan/);
+  $("mode").value = "pull";
+  $("mode").dispatchEvent(new w.Event("change", {bubbles:true}));
+  assert.equal($("pullNetwork").hidden, false);
   $("siteName").value = "ui";
   $("hostName").value = "ui-test-01";
+  $("pullPort").value = "6557";
+  $("hostForm").requestSubmit();
+  assert.match($("hostError").textContent, /Isi IPv4/);
+  assert.equal($("hostPreview").hidden, true);
+  for (const invalid of ["192.168.250.256", "192.168.250.01", "host.invalid"]) {
+    $("pullIPv4").value = invalid;
+    $("hostForm").requestSubmit();
+    assert.match($("hostError").textContent, /Periksa IPv4/);
+    assert.equal($("hostPreview").hidden, true);
+  }
+  $("pullIPv4").value = "192.168.250.10";
+  for (const port of ["", "1e3", "6556.0"]) {
+    $("pullPort").value = port;
+    $("hostForm").requestSubmit();
+    assert.match($("hostError").textContent, /Periksa IPv4/);
+    assert.equal($("hostPreview").hidden, true);
+    assert.equal(w.document.activeElement, $("pullPort"));
+  }
+  $("pullPort").value = "6557";
+  $("hostForm").requestSubmit();
+  assert.match($("hostDiff").textContent, /192\.168\.250\.10:6557/);
+  $("applyHost").click();
+  await wait(() => !$("applyHost").disabled && $("hostError").textContent.includes("terotorisasi"));
+  $("reviseHost").click();
+  assert.equal($("pullIPv4").value, "192.168.250.10");
+  assert.equal($("pullPort").value, "6557");
   $("alias").value = "<b>preview</b>";
   $("hostForm").requestSubmit();
   assert.equal($("hostPreview").hidden, false);
@@ -1000,6 +1610,10 @@ async function test() {
   assert.equal(lookupHost.status, 200);
   assert.deepEqual(await lookupHost.json(), []);
   $("addHost").click();
+  assert.equal($("mode").value, "pull");
+  // This fixture has no configured pull target. Explicitly select Push.
+  $("mode").value = "push";
+  $("mode").dispatchEvent(new w.Event("change", {bubbles:true}));
   $("siteName").value = "ui";
   $("hostName").value = "ui-test-01";
   $("hostForm").requestSubmit();
@@ -1009,6 +1623,8 @@ async function test() {
     () => $("editHost") && $("content").textContent.includes("ui-test-01"),
   );
   $("editHost").click();
+  assert.equal($("mode").value, "push");
+  assert.equal($("pullNetwork").hidden, true);
   $("hostForm").requestSubmit();
   assert.match($("hostError").textContent, /Tidak ada perubahan/);
   $("managedStatus").value = "archived";
@@ -1024,6 +1640,7 @@ async function test() {
     return record;
   };
   const {id,revision,site,host,mode,status} = await currentHost();
+  assert.equal(mode, "push");
   const changed = await fetch(url + "/api/hosts", {
     method: "POST", headers: {...auth,"Content-Type":"application/json"},
     body: JSON.stringify({id, revision, site, host, mode, status, alias:"Other admin"})
@@ -1066,12 +1683,39 @@ async function test() {
   assert.equal(layers.length,3);
   layers[0].querySelector("input").value = "type=server,zone=east";
   layers[1].querySelector("input").value = "zone=west";
-  layers[2].querySelectorAll("input")[1].value = "owner=lab";
+  layers[2].querySelectorAll("input")[1].value = "owner=lab,hw.local.Power Supply (1)=%/10/20";
   $("folderCheck").click();
-  await wait(() => $("folderResult").querySelectorAll("tbody tr").length === 3);
+  await wait(() => $("folderResult").querySelectorAll("tbody tr").length === 4);
+  assert.match($("folderResult").textContent,/hw\.local\.Power Supply \(1\)%\/10\/20host/);
   assert.match($("folderResult").textContent,/zonewest\/region\/branch/);
   assert.match($("folderResult").textContent,/typeserver\/region/);
   assert.match($("folderResult").textContent,/ownerlabhost/);
+  $("folderBaseline").click();
+  const branchTags = $("folderLayers").querySelectorAll("fieldset")[1].querySelector("input");
+  branchTags.value = "type=server,newtag=demo";
+  branchTags.dispatchEvent(new w.Event("input",{bubbles:true}));
+  assert.equal($("folderBaseline").disabled,true);
+  $("folderCheck").click();
+  await wait(() => $("folderResult").querySelector(".folder-diff"));
+  const diff = $("folderResult").querySelector(".folder-diff");
+  assert.equal(diff.querySelectorAll("li").length,3);
+  assert.match(diff.textContent,/zone: west .*→ east/);
+  assert.match(diff.textContent,/type: server .*→ server/);
+  assert.match(diff.textContent,/newtag: — → demo/);
+  $("folderBaseline").click();
+  assert.equal($("folderResult").querySelector(".folder-diff"),null);
+  $("folderSave").click();
+  await wait(() => $("folderNotice").textContent.includes("r1 tersimpan"));
+  $("modal").close();
+  $("folderDraft").click();
+  $("folderLoad").click();
+  await wait(() => $("folderNotice").textContent.includes("Draf r1"));
+  assert.equal($("folderPath").value,"region/branch");
+  assert.equal($("folderSave").disabled,true);
+  $("folderCheck").click();
+  await wait(() => !$("folderSave").disabled);
+  assert.match($("folderResult").textContent,/newtagdemo/);
+  assert.match($("folderResult").textContent,/hw\.local\.Power Supply \(1\)%\/10\/20host/);
   $("modal").close();
   const folderRequest = (payload, headers=auth) => fetch(url + "/api/folder-preview", {
     method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify(payload)
@@ -1079,6 +1723,24 @@ async function test() {
   const layer = {name:"region",tags:{type:"server"},attributes:{}};
   const target = {id,revision:restoredHost.revision};
   const draft = {site,targets:[target],folders:[layer],overrides:{name:"",tags:{type:"local"},attributes:{}}};
+  const saveFolder = () => fetch(url + "/api/folder-drafts", {
+    method:"POST",headers:{...auth,"Content-Type":"application/json"},
+    body:JSON.stringify({site,targets:[target],revision:1,save:draft})
+  });
+  const saves = await Promise.all([saveFolder(),saveFolder()]);
+  assert.deepEqual(saves.map(r => r.status).sort(),[200,409]);
+  const treeApi = payload => fetch(url + "/api/folder-tree", {
+    method:"POST",headers:{...auth,"Content-Type":"application/json"},body:JSON.stringify(payload)
+  });
+  const expectedTree = await (await treeApi({site})).json();
+  const moveTree = {site,source:["region"],destination:["west"],expected:expectedTree};
+  assert.equal((await treeApi({...moveTree,destination:["region","loop"]})).status,409);
+  assert.equal((await treeApi({...moveTree,destination:["missing","west"]})).status,409);
+  assert.equal((await treeApi({...moveTree,site:"different-site"})).status,409);
+  const moves = await Promise.all([treeApi(moveTree),treeApi(moveTree)]);
+  assert.deepEqual(moves.map(r => r.status).sort(),[200,409]);
+  const updatedTree = await (await treeApi({site})).json();
+  assert.deepEqual(updatedTree.find(row => row.ids.includes(id)).path,["west"]);
   const responseDraft = await folderRequest(draft);
   assert.equal(responseDraft.status,200);
   assert.deepEqual((await responseDraft.json()).effective.tags.type,{source:"host",value:"local"});
@@ -1086,6 +1748,27 @@ async function test() {
   assert.equal((await folderRequest({...draft,targets:[target,target]})).status,400);
   assert.equal((await folderRequest({...draft,targets:[{id,revision}]})).status,409);
   assert.equal((await folderRequest({...draft,folders:[{...layer,name:".."}]})).status,400);
+  const validLocal = await folderRequest({...draft, folders:[{...layer,attributes:{"hw.local.Power Supply (1)":"%/10/20"}}]});
+  assert.equal(validLocal.status,200);
+  assert.deepEqual((await validLocal.json()).thresholds["local:Power Supply (1)"],[10,20,"%"]);
+  for (const key of ["hw.local.","hw.local. leading","hw.local.trailing ",
+                     "hw.local.bad,key","hw.local.bad=key","hw.local.bad\nkey","bad key",
+                     "hw.local."+"a".repeat(92),"hw.metric.Power Supply (1)"]) {
+    assert.equal((await folderRequest({...draft,folders:[{...layer,attributes:{[key]:"%/10/20"}}]})).status,400,key);
+  }
+  assert.equal((await folderRequest({...draft,folders:[{...layer,tags:{"hw.local.Power Supply (1)":"lab"}}]})).status,400);
+  console.log("PASS local folder display-name threshold syntax, persistence and invalid key rejection");
+  const scheduleDraft = {...draft,folders:[{...layer,attributes:{"hw.service_hours":"1-6/08:00/17:00"}}],
+    overrides:{...draft.overrides,attributes:{"hw.service_hours":"1-7/07:30/16:00"}}};
+  const scheduleResponse = await folderRequest(scheduleDraft);
+  assert.equal(scheduleResponse.status,200);
+  assert.deepEqual((await scheduleResponse.json()).service_hours,{
+    first_day:1,last_day:7,opens:450,closes:960,label:"Hari ISO 1–7 07:30–16:00",source:"host"});
+  for (const value of ["0-7/08:00/17:00","1-8/08:00/17:00","6-1/08:00/17:00","1-5/08:60/17:00",
+                      "1-5/18:00/08:00","1-5/08:00/24:01","1-5/8:00/17:00","1-5/08:00/17:00/extra"]) {
+    assert.equal((await folderRequest({...draft,folders:[{...layer,attributes:{"hw.service_hours":value}}]})).status,400,value);
+  }
+  console.log("PASS service calendar preview inheritance and invalid schedule rejection");
   assert.equal((await currentHost()).revision,restoredHost.revision);
   console.log("PASS folder inheritance, overrides, site isolation, stale revisions and unchanged host");
   $("groupHost").click();
@@ -1109,6 +1792,130 @@ async function test() {
     const group = await fetch(url + "/api/host-changes", {method:"POST",headers,body:"[]"});
     assert.equal(group.status, 403);
   }
+  const paused = await currentHost();
+  const newTargets = [{id,revision:paused.revision}];
+  const folderWrite = (payload,headers=auth) => fetch(url + "/api/folder-drafts", {
+    method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify(payload)
+  });
+  const candidate = {site,targets:newTargets,revision:3,save:{...draft,targets:newTargets}};
+  assert.equal((await folderWrite(candidate)).status,200);
+  const activateFolder = {...candidate,revision:4,activate:true};
+  const changedFolder = {...candidate.save,folders:[{...layer,name:"other"}]};
+  assert.equal((await folderWrite({...activateFolder,save:changedFolder})).status,409);
+  assert.equal((await folderWrite(activateFolder,{Authorization:"Bearer " + process.env.OPERATOR_TOKEN})).status,403);
+  assert.equal((await currentHost()).revision,paused.revision);
+  const activations = await Promise.all([folderWrite(activateFolder),folderWrite(activateFolder)]);
+  assert.deepEqual(activations.map(r => r.status).sort(),[200,409]);
+  assert.equal((await currentHost()).revision,paused.revision + 1);
+  assert.equal((await currentHost()).status,"paused");
+  console.log("PASS folder activation, content binding, role and concurrency");
+  const afterFirst = [{id,revision:paused.revision + 1}];
+  const secondDraft = {...changedFolder,targets:afterFirst};
+  const secondWrite = {site,targets:afterFirst,save:secondDraft,revision:4};
+  assert.equal((await folderWrite(secondWrite)).status,200);
+  assert.equal((await folderWrite({...secondWrite,revision:5,activate:true})).status,200);
+  const beforeRestore = [{id,revision:paused.revision + 2}];
+  const readHistory = async targets => {
+    const response = await folderWrite({site,targets});
+    assert.equal(response.status,200);
+    return (await response.json()).history;
+  };
+  const oldHistory = await readHistory(beforeRestore);
+  assert.deepEqual(oldHistory.map(item => item.active),[true,false]);
+  assert.deepEqual(oldHistory.map(item => item.resolved.path),["/other","/region"]);
+  assert.equal((await folderWrite({site,targets:afterFirst})).status,409);
+  await w.hosts();
+  if (!pickHost().checked) pickHost().click();
+  $("folderDraft").click();
+  $("activeTreeRefresh").click();
+  await wait(() => $("activeTreePanel").querySelector("tbody"));
+  assert.match($("activeTreePanel").textContent,/\/other/);
+  assert.doesNotMatch($("activeTreePanel").textContent,/\/region/);
+  $("folderLoad").click();
+  await wait(() => $("folderHistory").querySelector("button"));
+  $("folderHistory").querySelector("button").click();
+  await wait(() => $("folderResult").querySelector(".folder-diff"));
+  assert.match($("folderResult").textContent,/other.*→.*region/);
+  assert.equal((await currentHost()).revision,paused.revision + 2);
+  $("folderSave").click();
+  await wait(() => !$("folderActivate").hidden);
+  const previousConfirm = w.confirm;
+  w.confirm = () => false;
+  $("folderActivate").click();
+  assert.equal((await currentHost()).revision,paused.revision + 2);
+  w.confirm = () => true;
+  $("folderActivate").click();
+  await wait(() => $("folderForm").hidden);
+  w.confirm = previousConfirm;
+  const restoredHistory = await readHistory([{id,revision:paused.revision + 3}]);
+  assert.deepEqual(restoredHistory.map(item => item.active),[true,false,false]);
+  assert.deepEqual(restoredHistory[0].resolved,oldHistory[1].resolved);
+  assert.deepEqual(restoredHistory.slice(1).map(item => item.id),oldHistory.map(item => item.id));
+  assert.equal((await currentHost()).status,"paused");
+  $("modal").close();
+  console.log("PASS folder version preview, cancellation, confirmed restore and retained history");
+  // A dedicated site exercises rejection of conflicting active definitions,
+  // consistent parent inheritance, paused hosts, pagination and site boundaries.
+  const activeSite = "folder-active-lab";
+  const headers = {...auth,"Content-Type":"application/json"};
+  const createActiveHost = async (name, targetSite=activeSite) => {
+    const response = await fetch(url + "/api/hosts", {method:"POST",headers,
+      body:JSON.stringify({site:targetSite,host:name,alias:"",status:"paused",mode:"push"})});
+    assert.equal(response.status,200);
+    return response.json();
+  };
+  const rootHost = await createActiveHost("root");
+  const childHost = await createActiveHost("child");
+  await createActiveHost("unassigned");
+  await createActiveHost("root","folder-other-lab");
+  const prepareActive = async (host, folders, revision=0) => {
+    const targets = [{id:host.id,revision:host.revision}];
+    const save = {site:activeSite,targets,folders,overrides:{name:"",tags:{},attributes:{}}};
+    const body = {site:activeSite,targets,save,revision};
+    const response = await folderWrite(body);
+    assert.equal(response.status,200);
+    const saved = await response.json();
+    return {...body,revision:saved.revision,activate:true};
+  };
+  const parent = zone => ({name:"east",tags:{zone},attributes:{}});
+  const branch = {name:"branch",tags:{},attributes:{}};
+  assert.equal((await folderWrite(await prepareActive(rootHost,[parent("north")]))).status,200);
+  const conflicting = await prepareActive(childHost,[parent("south"),branch]);
+  assert.equal((await folderWrite(conflicting)).status,409);
+  const childAfterRejection = await folderWrite({
+    site:activeSite,targets:[{id:childHost.id,revision:childHost.revision}]
+  });
+  assert.equal(childAfterRejection.status,200);
+  const unchangedDraft = await childAfterRejection.json();
+  assert.equal(unchangedDraft.revision,conflicting.revision);
+  assert.deepEqual(unchangedDraft.history,[]);
+  assert.equal((await folderWrite(await prepareActive(childHost,[parent("north"),branch],conflicting.revision))).status,200);
+  const liveTree = (selectedSite,after="",headers=auth) => fetch(url + "/api/folder-active?" +
+    new URLSearchParams({site:selectedSite,after}),{headers});
+  assert.deepEqual(await (await liveTree(activeSite)).json(),{
+    rows:[{path:"/east",hosts:2,direct:1,conflicting:false},
+          {path:"/east/branch",hosts:1,direct:1,conflicting:false}],unassigned:1});
+  assert.deepEqual(await (await liveTree(activeSite,"/east")).json(),{
+    rows:[{path:"/east/branch",hosts:1,direct:1,conflicting:false}],unassigned:1});
+  assert.deepEqual(await (await liveTree("folder-other-lab")).json(),{rows:[],unassigned:1});
+  assert.equal((await liveTree(activeSite,"/..")).status,400);
+  assert.equal((await liveTree(activeSite,"",{Authorization:"Bearer " + process.env.VIEWER_TOKEN})).status,403);
+  assert.equal((await liveTree(activeSite,"",{Authorization:"Bearer " + process.env.OPERATOR_TOKEN})).status,403);
+  const restoredTree = await (await liveTree(site)).json();
+  assert(restoredTree.rows.some(row=>row.path==="/region"));
+  assert(!restoredTree.rows.some(row=>row.path==="/other"));
+  const [raceFirst, raceSecond] = await Promise.all([
+    createActiveHost("race-first"),createActiveHost("race-second")
+  ]);
+  const competing = await Promise.all([
+    prepareActive(raceFirst,[{...parent("north"),name:"race"}]),
+    prepareActive(raceSecond,[{...parent("south"),name:"race"}])
+  ]);
+  const results = await Promise.all(competing.map(request => folderWrite(request)));
+  assert.deepEqual(results.map(response=>response.status).sort(),[200,409]);
+  assert.deepEqual((await (await liveTree(activeSite,"/east/branch")).json()).rows,
+    [{path:"/race",hosts:1,direct:1,conflicting:false}]);
+  console.log("PASS active folder tree, subtree totals, conflict rejection, concurrent approvals, cursor, site isolation and restore");
   console.log("PASS DOM host restore, grouped preview and admin-only endpoints");
   console.log("PASS DOM host management and service discovery");
   if (process.env.GITHUB_ACTIONS === "true" && process.env.TEST_PULL === "1") {
@@ -1177,6 +1984,41 @@ async function fleetWalk(url, w, $, wait) {
   assert.ok($("matrixRows").textContent.includes("fleet-0999"));
   console.log("PASS DOM 1000 hosts / 20 pages, CRIT to graph and back, max_page_wait_ms=" +
     Math.max(...elapsed).toFixed(1));
+  await w.reports(0,site);
+  $("bookScope").value = "group";
+  await $("bookScope").onchange();
+  const pick = name => Array.from($("groupChoices").querySelectorAll("input")).find(i=>i.value===name);
+  assert.ok(pick("fleet-0000"));
+  pick("fleet-0000").click();
+  assert.match($("groupCount").textContent,/1 host dipilih/);
+  assert.equal($("groupNext").disabled,false);
+  await $("groupNext").onclick();
+  assert.equal($("groupPage").textContent,"Halaman 2");
+  assert.ok(pick("fleet-0100"));
+  pick("fleet-0100").click();
+  assert.match($("groupCount").textContent,/2 host dipilih/);
+  assert.match($("groupNames").textContent,/fleet-0000, fleet-0100/);
+  await $("groupPrev").onclick();
+  assert.equal(pick("fleet-0000").checked,true);
+  assert.match($("groupCount").textContent,/2 host dipilih/);
+  await $("findMetrics").onclick();
+  assert.ok(Array.from($("commonMetrics").options).some(o=>o.value==="CPU"));
+  $("groupMetric").value = "CPU";
+  const click = w.HTMLAnchorElement.prototype.click;
+  let filename = "";
+  try {
+    w.HTMLAnchorElement.prototype.click = function() {filename=this.download;};
+    await $("scopeBook").onsubmit({preventDefault(){}});
+    assert.equal(filename,"hwmonitoring-group.xlsx");
+  } finally {w.HTMLAnchorElement.prototype.click=click;}
+  $("groupClear").click();
+  assert.match($("groupCount").textContent,/0 host dipilih/);
+  assert.equal($("groupChoices").querySelectorAll("input:checked").length,0);
+  assert.equal($("findMetrics").disabled,true);
+  await $("bookSite").onchange();
+  assert.match($("groupCount").textContent,/0 host dipilih/);
+  $("modal").close();
+  console.log("PASS 1000-host report picker cross-page selection, common metric, XLSX and reset");
 }
 
 function browserLayouts() {
@@ -1269,7 +2111,14 @@ async function localAdminFixture() {
   for (const first of [true, false]) {
     const browser = new JSDOM(source, {
       url, runScripts:"dangerously",
-      beforeParse(w) { w.fetch = (path, opts) => fetch(url + path, opts); }
+      beforeParse(w) {
+        w.fetch = (path, opts) => fetch(url + path, opts);
+        w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+        w.HTMLDialogElement.prototype.close = function () {
+          this.open = false;
+          this.dispatchEvent(new w.Event("close"));
+        };
+      }
     });
     try {
       const win = browser.window, el = id => win.document.getElementById(id);
@@ -1296,6 +2145,58 @@ async function localAdminFixture() {
       await until(() => !el("panel").hidden && !el("hostMatrix").hidden && el("matrixRows").rows.length);
       assert.match(el("role").textContent, /ADMIN.*hwadmin/);
       for (const id of ["setupKey","localPassword","repeatPassword"]) assert.equal(el(id).value, "");
+
+      assert.equal(el("authSettings").hidden, false);
+      assert.equal(el("totpSettings").hidden, false);
+      if (!first) {
+        const realFetch = win.fetch;
+        let sent;
+        const generated = Array.from({length:8}, (_,i) => "fixture-recovery-" + i);
+        win.fetch = async (path, options) => {
+          if (path === "/api/auth-policy") {
+            const status = {revision:7, google_oidc_enabled:true, totp_enabled:false};
+            if (options.method === "POST") sent = JSON.parse(options.body);
+            return Response.json(status);
+          }
+          if (path === "/api/auth/totp/enroll") {
+            return Response.json(options.method === "POST" ?
+              {enrollment:"fixture-pending", secret:"FIXTURESECRET"} :
+              {configured:true, enabled:false, enrolled:false});
+          }
+          if (path === "/api/auth/totp/confirm") {
+            assert.deepEqual(JSON.parse(options.body), {enrollment:"fixture-pending",code:"123456"});
+            return Response.json({recovery_codes:generated});
+          }
+          return realFetch(path, options);
+        };
+        try {
+          el("authSettings").click();
+          await until(() => !el("authPolicyForm").hidden);
+          assert.equal(el("authGoogleToggle").checked, true);
+          assert.equal(el("authTotpToggle").checked, false);
+          assert.equal(el("authFactorLabel").hidden, true);
+          el("authPassword").value = "fixture-reauthentication";
+          el("authPolicyForm").requestSubmit();
+          await until(() => el("authMessage").textContent.includes("sudah sesuai"));
+          assert.deepEqual(sent, {revision:7,google_oidc_enabled:true,totp_enabled:false,password:"fixture-reauthentication"});
+          assert.equal(el("authPassword").value, "");
+          el("authClose").click();
+          el("totpSettings").click();
+          await until(() => !el("totpBegin").hidden);
+          el("totpBegin").click();
+          await until(() => !el("totpConfirmForm").hidden);
+          assert.equal(el("totpSecret").value,"FIXTURESECRET");
+          el("totpEnrollCode").value = "123456";
+          el("totpConfirmForm").requestSubmit();
+          await until(() => !el("totpRecoveryLabel").hidden);
+          assert.equal(el("totpSecret").value,"");
+          assert.equal(el("totpRecovery").value,generated.join("\n"));
+          el("totpClose").click();
+          assert.equal(el("totpRecovery").value,"");
+        } finally {
+          win.fetch = realFetch;
+        }
+      }
       await win.api("logout", {});
       await assert.rejects(win.api("audit"), /Token tidak valid/);
     } finally { browser.window.close(); }
@@ -1306,3 +2207,4 @@ async function localAdminFixture() {
   }
   console.log("PASS hwadmin first-use, confirmation, no reactivation, All Hosts, login and logout");
 }
+

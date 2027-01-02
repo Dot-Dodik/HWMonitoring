@@ -46,14 +46,18 @@ pub struct Rule {
     crit: Option<f64>,
 }
 fn valid(v: &Rule) -> bool {
-    let range = match v.unit.as_str() {
+    valid_limits(&v.unit, v.warn, v.crit)
+}
+
+pub(super) fn valid_limits(unit: &str, warn: Option<f64>, crit: Option<f64>) -> bool {
+    let range = match unit {
         "%" => 0.0..=100.0,
         "dBm" => -200.0..=100.0,
         "°C" => -273.15..=10000.0,
         "s" | "ms" => 0.0..=1e15,
         _ => return false,
     };
-    match (v.warn, v.crit) {
+    match (warn, crit) {
         (None, None) => true,
         (Some(w), Some(c)) => w != c && range.contains(&w) && range.contains(&c),
         _ => false,

@@ -13,6 +13,13 @@ pub struct Period {
 }
 
 impl Period {
+    pub(super) fn from_seconds(seconds: i32) -> Self {
+        Self {
+            days: None,
+            seconds: Some(seconds),
+        }
+    }
+
     // The API accepts one duration. SQL always receives elapsed seconds.
     pub fn window(&self) -> Result<(i32, i32)> {
         let span = match (self.days, self.seconds) {
@@ -149,7 +156,11 @@ fn summary_sheet(detail: &Value) -> Worksheet {
             ],
             vec![label("SLA utama tetap mencakup maintenance")],
             vec![
-                label("Sen–Jum 08:00–17:00"),
+                label(
+                    sla["office_schedule"]["label"]
+                        .as_str()
+                        .unwrap_or("Sen–Jum 08:00–17:00"),
+                ),
                 label("Jendela (dtk)"),
                 label("Tersedia (dtk)"),
                 label("Gangguan (dtk)"),

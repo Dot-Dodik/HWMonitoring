@@ -12,12 +12,14 @@ const CLAIM_SIZE: usize = POLL_CAPACITY / 2;
 pub struct Pull {
     targets: HashMap<String, String>,
     token: String,
+    #[cfg(unix)]
+    mtls: Option<cmkagent::PullLab>,
     slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl Pull {
     pub fn load() -> Self {
-        let mut targets = HashMap::new();
+        let mut targets = HashMap::<String, String>::new();
         for pair in std::env::var("PULL_TARGETS")
             .unwrap_or_default()
             .split(',')
@@ -42,6 +44,24 @@ impl Pull {
                 );
                 continue;
             }
+            if let Some(endpoint) = addr.strip_prefix("cmkagent-mtls:") {
+                assert!(cfg!(unix), "agent pull mTLS lab requires Unix");
+                assert!(
+                    valid_id(site)
+                        && valid_id(host)
+                        && endpoint
+                            .parse::<std::net::SocketAddr>()
+                            .is_ok_and(|socket| {
+                                socket.ip().is_loopback() && socket.port() != 0
+                            }),
+                    "invalid mTLS lab target"
+                );
+                assert!(
+                    targets.insert(name.into(), addr.into()).is_none(),
+                    "duplicate pull target"
+                );
+                continue;
+            }
             let socket = addr.strip_prefix("cmkagent:").unwrap_or(addr);
             let (node, port) = socket.split_once(':').expect("expected address:port");
             assert!(
@@ -56,13 +76,27 @@ impl Pull {
                 "duplicate pull target"
             );
         }
-        let native = |v: &String| v.starts_with("snmpv3:") || v.starts_with("cmkagent:");
+        let native = |v: &String| v.starts_with("snmpv3:") || cmkagent_target(v);
         let token = if targets.values().all(native) {
             String::new()
         } else {
             secret("PULL_TOKEN")
         };
+        #[cfg(unix)]
+        let mtls = cmkagent::PullLab::load();
+        #[cfg(unix)]
+        for (key, address) in &targets {
+            if address.starts_with("cmkagent-mtls:") {
+                let site = key.split_once('/').expect("validated target").0;
+                assert!(
+                    mtls.as_ref().is_some_and(|config| config.site == site),
+                    "mTLS target requires matching lab site configuration"
+                );
+            }
+        }
         Self {
+            #[cfg(unix)]
+            mtls,
             targets,
             token,
             slots: Arc::new(tokio::sync::Semaphore::new(POLL_CAPACITY)),
@@ -74,9 +108,32 @@ impl Pull {
             "use a separate pull token"
         );
     }
+    pub fn dynamic_policy(&self) -> (String, Vec<String>, Vec<String>) {
+        #[cfg(unix)]
+        if let Some(config) = &self.mtls {
+            let policy = config.network_policy();
+            return (config.site.clone(), policy.cidrs(), policy.ports());
+        }
+        (String::new(), Vec::new(), Vec::new())
+    }
+    fn dynamic_allowed(&self, site: &str, endpoint: &str) -> bool {
+        #[cfg(unix)]
+        if let Some(config) = &self.mtls {
+            return site == config.site
+                && endpoint
+                    .parse()
+                    .is_ok_and(|address| config.network_policy().allows(address));
+        }
+        let _ = (site, endpoint);
+        false
+    }
     fn target(&self, site: &str, host: &str) -> Option<&String> {
         self.targets.get(&format!("{site}/{host}"))
     }
+}
+
+fn cmkagent_target(address: &str) -> bool {
+    address.starts_with("cmkagent:") || address.starts_with("cmkagent-mtls:")
 }
 
 async fn fetch(addr: &str, key: &str) -> Option<Snapshot> {
@@ -154,11 +211,38 @@ pub async fn store(
         Err(Code::CONFLICT)
     }
 }
-async fn collect(a: &App, site: &str, host: &str, revision: i64) -> Result<Code> {
+async fn collect(
+    a: &App,
+    site: &str,
+    host: &str,
+    revision: i64,
+    dynamic: Option<&str>,
+) -> Result<Code> {
+    if let Some(endpoint) = dynamic {
+        if a.pull.target(site, host).is_some() || !a.pull.dynamic_allowed(site, endpoint) {
+            return Err(Code::UNPROCESSABLE_ENTITY);
+        }
+        #[cfg(unix)]
+        {
+            let config = a.pull.mtls.as_ref().ok_or(Code::UNPROCESSABLE_ENTITY)?;
+            return config
+                .collect(a, endpoint, site, host, revision, true)
+                .await;
+        }
+        #[cfg(not(unix))]
+        return Err(Code::UNPROCESSABLE_ENTITY);
+    }
     let addr = a
         .pull
         .target(site, host)
         .ok_or(Code::UNPROCESSABLE_ENTITY)?;
+    #[cfg(unix)]
+    if let Some(endpoint) = addr.strip_prefix("cmkagent-mtls:") {
+        let config = a.pull.mtls.as_ref().ok_or(Code::UNPROCESSABLE_ENTITY)?;
+        return config
+            .collect(a, endpoint, site, host, revision, false)
+            .await;
+    }
     if let Some(endpoint) = addr.strip_prefix("cmkagent:") {
         return cmkagent::collect(a, endpoint, site, host, revision).await;
     }
@@ -219,6 +303,10 @@ pub async fn schedule(a: Arc<App>, name: String) {
         .iter()
         .filter_map(|k| k.split_once('/').map(|v| v.0))
         .collect();
+    let (dynamic_site, dynamic_cidrs, dynamic_ports) = a.pull.dynamic_policy();
+    if !dynamic_ports.is_empty() {
+        sites.push(dynamic_site.as_str());
+    }
     sites.sort_unstable();
     sites.dedup();
     let mut tasks = tokio::task::JoinSet::new();
@@ -233,7 +321,14 @@ pub async fn schedule(a: Arc<App>, name: String) {
             continue
         }
         (good, bad) = (0, 0);
-        let rows = match a.db.query(include_str!("claim.sql"), &[&targets]).await {
+        let rows = match a
+            .db
+            .query(
+                include_str!("claim.sql"),
+                &[&targets, &dynamic_site, &dynamic_cidrs, &dynamic_ports],
+            )
+            .await
+        {
             Ok(rows) => rows,
             Err(e) => {
                 db_err(e);
@@ -248,7 +343,8 @@ pub async fn schedule(a: Arc<App>, name: String) {
                 let _permit = a.pull.slots.clone().acquire_owned().await.unwrap();
                 let site: String = row.get(0);
                 let host: String = row.get(1);
-                if let Err(e) = collect(&a, &site, &host, row.get(2)).await {
+                let dynamic: Option<String> = row.get(3);
+                if let Err(e) = collect(&a, &site, &host, row.get(2), dynamic.as_deref()).await {
                     eprintln!("pull {site}/{host}: {e}");
                     return false;
                 }
@@ -262,6 +358,16 @@ pub async fn schedule(a: Arc<App>, name: String) {
         }
     }
 }
+pub async fn pull_policy(
+    State(a): Shared,
+    Extension(user): Extension<User>,
+) -> Result<impl axum::response::IntoResponse> {
+    user.require(Role::Admin)?;
+    let (site, cidrs, ports) = a.pull.dynamic_policy();
+    let data = serde_json::json!({"site": site, "cidrs": cidrs, "ports": ports});
+    Ok(([("cache-control", "no-store")], Json(data)))
+}
+
 pub async fn workers(State(a): Shared, Extension(user): Extension<User>) -> Result<Json<Value>> {
     user.require(Role::Viewer)?;
     let row=a.db.query_one("SELECT coalesce(jsonb_agg(to_jsonb(w)||jsonb_build_object('online',heartbeat>now()-interval '45 seconds') ORDER BY name),'[]') FROM poll_workers w",&[]).await.map_err(db_err)?;
@@ -277,8 +383,10 @@ pub struct Config {
     status: String,
     id: Option<i64>,
     revision: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pull_endpoint: Option<String>,
 }
-fn validate_config(a: &App, c: &Config) -> Result<()> {
+async fn validate_config(a: &App, c: &Config) -> Result<Option<String>> {
     if !valid_id(&c.site)
         || !valid_id(&c.host)
         || c.alias.len() > 200
@@ -287,14 +395,63 @@ fn validate_config(a: &App, c: &Config) -> Result<()> {
     {
         return Err(Code::BAD_REQUEST);
     }
+    let stored: Option<String> = if let Some(id) = c.id {
+        a.db.query_opt(
+            "SELECT dynamic_pull_endpoint FROM monitored_hosts
+             WHERE id=$1 AND site=$2 AND host=$3 AND revision=$4",
+            &[&id, &c.site, &c.host, &c.revision],
+        )
+        .await
+        .map_err(db_err)?
+        .ok_or(Code::CONFLICT)?
+        .get(0)
+    } else {
+        None
+    };
     let target = a.pull.target(&c.site, &c.host);
-    if c.mode == "hybrid" && target.is_some_and(|v| v.starts_with("cmkagent:")) {
+    if let Some(endpoint) = &c.pull_endpoint {
+        let socket = endpoint
+            .parse::<std::net::SocketAddrV4>()
+            .map_err(|_| Code::BAD_REQUEST)?;
+        if c.mode != "pull" || socket.port() == 0 {
+            return Err(Code::BAD_REQUEST);
+        }
+        if socket.to_string() != *endpoint {
+            return Err(Code::BAD_REQUEST);
+        }
+        if let Some(address) = target {
+            let expected = address
+                .strip_prefix("cmkagent-mtls:")
+                .or_else(|| address.strip_prefix("cmkagent:"))
+                .unwrap_or(address);
+            if expected != endpoint.as_str() || stored.is_some() {
+                return Err(Code::UNPROCESSABLE_ENTITY);
+            }
+        } else if a.pull.dynamic_allowed(&c.site, endpoint) {
+            return Ok(Some(endpoint.clone()));
+        } else {
+            return Err(Code::UNPROCESSABLE_ENTITY);
+        }
+    }
+    if c.mode == "push" {
+        return Ok(None);
+    }
+    if let Some(endpoint) = stored {
+        if c.mode != "pull"
+            || (c.status == "enabled"
+                && (target.is_some() || !a.pull.dynamic_allowed(&c.site, &endpoint)))
+        {
+            return Err(Code::UNPROCESSABLE_ENTITY);
+        }
+        return Ok(Some(endpoint));
+    }
+    if c.mode == "hybrid" && target.is_some_and(|v| cmkagent_target(v)) {
         return Err(Code::UNPROCESSABLE_ENTITY);
     }
-    if c.mode != "push" && c.status == "enabled" && target.is_none() {
+    if c.status == "enabled" && target.is_none() {
         return Err(Code::UNPROCESSABLE_ENTITY);
     }
-    Ok(())
+    Ok(None)
 }
 
 pub async fn history(
@@ -324,7 +481,10 @@ pub async fn apply_group(
         if id <= 0 || c.revision.unwrap_or_default() <= 0 || !ids.insert(id) {
             return Err(Code::BAD_REQUEST);
         }
-        validate_config(&a, c)?;
+        if c.pull_endpoint.is_some() {
+            return Err(Code::BAD_REQUEST);
+        }
+        let _ = validate_config(&a, c).await?;
     }
     let payload = serde_json::to_value(changes).map_err(|_| Code::BAD_REQUEST)?;
     let sql = "SELECT apply_host_configs($1)";
@@ -339,11 +499,10 @@ pub async fn save(
     Json(c): Json<Config>,
 ) -> Result<Json<Value>> {
     user.require(Role::Admin)?;
-    validate_config(&a, &c)?;
+    let dynamic = validate_config(&a, &c).await?;
     let row = if let Some(id) = c.id {
         a.db.query_opt(
-            "UPDATE monitored_hosts SET alias=$3,mode=$4,status=$5,revision=revision+1
-          WHERE site=$1 AND host=$2 AND id=$6 AND revision=$7 RETURNING to_jsonb(monitored_hosts)",
+            include_str!("host-save.sql"),
             &[
                 &c.site,
                 &c.host,
@@ -352,14 +511,24 @@ pub async fn save(
                 &c.status,
                 &id,
                 &c.revision,
+                &c.pull_endpoint,
+                &dynamic,
             ],
         )
         .await
     } else {
         a.db.query_opt(
-            "INSERT INTO monitored_hosts(site,host,alias,mode,status) VALUES($1,$2,$3,$4,$5)
+            "INSERT INTO monitored_hosts(site,host,alias,mode,status,pull_endpoint,dynamic_pull_endpoint) VALUES($1,$2,$3,$4,$5,$6,$7)
           ON CONFLICT DO NOTHING RETURNING to_jsonb(monitored_hosts)",
-            &[&c.site, &c.host, &c.alias, &c.mode, &c.status],
+            &[
+                &c.site,
+                &c.host,
+                &c.alias,
+                &c.mode,
+                &c.status,
+                &c.pull_endpoint,
+                &dynamic,
+            ],
         )
         .await
     }
@@ -499,7 +668,9 @@ pub async fn inventory(
     let h = &data["host"];
     if let (Some(site), Some(host)) = (h["site"].as_str(), h["host"].as_str()) {
         let target = a.pull.target(site, host);
-        data["cmkagent"] = Value::Bool(target.is_some_and(|v| v.starts_with("cmkagent:")));
+        data["cmkagent"] = Value::Bool(
+            h["dynamic_pull_endpoint"].is_string() || target.is_some_and(|v| cmkagent_target(v)),
+        );
     }
     Ok(Json(data))
 }
@@ -509,13 +680,20 @@ pub async fn poll(
     Path(id): Path<i64>,
 ) -> Result<Code> {
     user.require(Role::Operator)?;
-    let row=a.db.query_opt("SELECT site,host,revision FROM monitored_hosts WHERE id=$1 AND mode IN ('pull','hybrid') AND status='enabled'",&[&id]).await.map_err(db_err)?.ok_or(Code::CONFLICT)?;
+    let row=a.db.query_opt("SELECT site,host,revision,dynamic_pull_endpoint FROM monitored_hosts WHERE id=$1 AND mode IN ('pull','hybrid') AND status='enabled'",&[&id]).await.map_err(db_err)?.ok_or(Code::CONFLICT)?;
     let _slot = a
         .pull
         .slots
         .try_acquire()
         .map_err(|_| Code::TOO_MANY_REQUESTS)?;
-    collect(&a, row.get::<_, &str>(0), row.get::<_, &str>(1), row.get(2)).await
+    collect(
+        &a,
+        row.get::<_, &str>(0),
+        row.get::<_, &str>(1),
+        row.get(2),
+        row.get(3),
+    )
+    .await
 }
 #[derive(Deserialize)]
 pub struct Decision {

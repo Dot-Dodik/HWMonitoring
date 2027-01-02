@@ -1,7 +1,9 @@
 WITH page AS (
  SELECT * FROM monitored_hosts
  WHERE ($1='' OR site=$1) AND ($2='' OR status=$2)
- AND strpos(lower(host||' '||site||' '||alias),lower($3))>0
+ AND (strpos(lower(host||' '||site||' '||alias),lower($3))>0
+      OR (mode='pull' AND dynamic_pull_endpoint IS NOT NULL
+          AND btrim($3) IN (dynamic_pull_endpoint,split_part(dynamic_pull_endpoint,':',1))))
  ORDER BY site,host LIMIT 51 OFFSET $4
 )
 SELECT coalesce(jsonb_agg(to_jsonb(p) || jsonb_build_object(

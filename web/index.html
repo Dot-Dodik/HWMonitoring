@@ -675,6 +675,10 @@
     #folderLayers fieldset { min-width:0; border:1px solid var(--line); margin:10px 0; padding:10px }
     #folderLayers legend, #folderResult { overflow-wrap:anywhere }
     #folderLayers input { max-width:100% }
+    #authPolicyForm input[type=checkbox], #googleIdentityEdit input[type=checkbox] { width:auto; margin-right:0.4rem; accent-color:var(--green) }
+    #authPolicyForm label, #totpDialog label { display:block; margin:0.6rem 0 }
+    #authPolicyForm label[hidden], #totpDialog label[hidden] { display:none }
+    #totpRecovery { max-width:100%; font-family:monospace }
   </style>
 
   <main>
@@ -687,10 +691,17 @@
         <label id="setupLabel" hidden>Kunci aktivasi<input id="setupKey" type="password" autocomplete="off" disabled></label>
         <label><span id="passLabel">Kata sandi</span><input id="localPassword" name="password" type="password" autocomplete="current-password" maxlength="1024" required></label>
         <label id="repeatLabel" hidden>Ulangi kata sandi baru<input id="repeatPassword" type="password" autocomplete="new-password" disabled></label>
+        <label id="localFactorLabel" hidden>Kode 2FA atau pemulihan<input id="localFactor" type="password" autocomplete="one-time-code" maxlength="26"></label>
         <button class="green" id="localSubmit">Masuk</button>
       </form>
       <p id="localStatus" role="status">Memeriksa akun lokal…</p>
       <div class="err" role="alert" id="localError"></div>
+      <button class="green" type="button" id="googleLogin" hidden>Masuk dengan Google</button>
+      <form id="googleFactorForm" hidden>
+        <label>Kode 2FA atau pemulihan Google<input id="googleFactor" type="password" autocomplete="one-time-code" maxlength="26" required></label>
+        <button class="green">Verifikasi akun Google</button>
+      </form>
+      <div class="err" role="alert" id="googleError"></div>
       <details id="tokenLogin">
         <summary>Masuk dengan token</summary>
         <form id="signin">
@@ -703,6 +714,7 @@
         <form id="directoryLogin">
           <label>UID <input id="uid" autocomplete="username" required maxlength="100"></label>
           <label>Kata sandi <input id="password" type="password" autocomplete="current-password" required></label>
+          <label id="directoryFactorLabel" hidden>Kode 2FA atau pemulihan<input id="directoryFactor" type="password" autocomplete="one-time-code" maxlength="26"></label>
           <button class="green">Masuk LDAP</button>
         </form>
       </details>
@@ -741,6 +753,8 @@
         <button id="light" aria-pressed="false">Tema terang</button>
         <button id="contrast" aria-pressed="false">Kontras tinggi</button>
         </div>
+        <button class="admin-only" id="authSettings" aria-haspopup="dialog" hidden>Autentikasi</button>
+        <button id="totpSettings" aria-haspopup="dialog" hidden>2FA saya</button>
         <button class="admin-only" id="audit">Audit</button>
         <button id="inbox" onclick="inbox(true)">Notifikasi</button>
         <small id="role"></small><span class="demo">LIVE</span><small id="stamp" class="end"></small
@@ -763,7 +777,7 @@
                 <button id="layoutExport" type="button" disabled>Ekspor JSON</button>
               </div>
               <div class="admin-only">
-                <label>Pembaca tambahan <input id="layoutReader" maxlength="105" placeholder="ldap/nama atau token/viewer"></label>
+                <label>Pembaca tambahan (maksimal 8, satu identitas per baris)<textarea id="layoutReader" rows="3" maxlength="2104" placeholder="ldap/nama atau token/viewer"></textarea></label>
                 <button id="layoutSave" type="button" disabled>Simpan tata letak ke server</button>
                 <p>Kosongkan pembaca lalu simpan untuk mencabut akses. Token satu peran berbagi identitas. Salinan yang sudah diunduh tetap ada.</p>
               </div>
@@ -787,7 +801,8 @@
       <section id="hostView" hidden>
         <div class="row">
           <input
-            placeholder="Search host, alias or site"
+            placeholder="Host, alias, site, IPv4 atau IPv4:port"
+            title="Untuk Pull LAN, masukkan IPv4 lengkap dengan atau tanpa port."
             id="hostQ"
             aria-label="Search hosts"
           /><select id="hostStatus" aria-label="Host status">
@@ -915,6 +930,53 @@
         <button onclick="$('toggleSummary').click()">Tutup panel</button>
       </aside>
     </div>
+    <dialog id="authDialog" aria-labelledby="authTitle">
+      <h2 id="authTitle">Kebijakan autentikasi</h2>
+      <p id="authMessage" role="status"></p>
+      <form id="authPolicyForm" hidden>
+        <label><input id="authGoogleToggle" type="checkbox"> Izinkan login Google</label>
+        <label><input id="authTotpToggle" type="checkbox"> Wajibkan faktor kedua saat login</label>
+        <label>Kata sandi saat ini<input id="authPassword" type="password" autocomplete="current-password" maxlength="1024" required></label>
+        <label id="authFactorLabel" hidden>Kode 2FA atau pemulihan<input id="authCode" type="password" autocomplete="one-time-code" maxlength="26"></label>
+        <button class="green" id="authSave">Simpan kebijakan</button>
+      </form>
+      <div class="row">
+        <button id="authSignIn" class="green" hidden>Masuk kembali</button>
+        <button id="googleIdentitySettings" type="button" disabled>Identitas Google</button>
+        <button id="authClose" class="end">Tutup</button>
+      </div>
+    </dialog>
+    <dialog id="googleIdentityDialog" aria-labelledby="googleIdentityTitle">
+      <h2 id="googleIdentityTitle">Identitas Google</h2>
+      <form id="googleIdentityLookup">
+        <label>Subject Google<input id="googleIdentitySubject" maxlength="255" required autocomplete="off"></label>
+        <button id="googleIdentityLoad">Periksa identitas</button>
+      </form>
+      <p id="googleIdentityMessage" role="status"></p>
+      <form id="googleIdentityEdit" hidden>
+        <label>Peran <select id="googleIdentityRole"><option value="viewer">Viewer</option><option value="operator">Operator</option></select></label>
+        <label><input id="googleIdentityEnabled" type="checkbox" checked> Aktif</label>
+        <label>Kata sandi saat ini<input id="googleIdentityPassword" type="password" autocomplete="current-password" maxlength="1024" required></label>
+        <label id="googleIdentityFactorLabel" hidden>Kode 2FA atau pemulihan<input id="googleIdentityFactor" type="password" autocomplete="one-time-code" maxlength="26"></label>
+        <button id="googleIdentitySave" class="green">Simpan identitas</button>
+      </form>
+      <div class="row"><button id="googleIdentityClose" class="end" type="button">Tutup</button></div>
+    </dialog>
+    <dialog id="totpDialog" aria-labelledby="totpTitle">
+      <h2 id="totpTitle">Aplikasi autentikator</h2>
+      <p id="totpMessage" role="status"></p>
+      <button id="totpBegin" class="green" hidden>Daftarkan aplikasi</button>
+      <form id="totpConfirmForm" hidden>
+        <label>Kunci pengaturan<input id="totpSecret" type="text" readonly autocomplete="off" spellcheck="false"></label>
+        <p class="muted">Tambahkan akun HWMonitoring di aplikasi autentikator dengan kunci ini. Gunakan TOTP enam digit, SHA-1, dan interval 30 detik.</p>
+        <label>Kode pertama<input id="totpEnrollCode" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label>
+        <button class="green" id="totpConfirm">Verifikasi dan simpan</button>
+      </form>
+      <label id="totpRecoveryLabel" hidden>Kode pemulihan
+        <textarea id="totpRecovery" rows="8" cols="28" readonly autocomplete="off" spellcheck="false"></textarea>
+      </label>
+      <div class="row"><button id="totpClose" class="end">Tutup</button></div>
+    </dialog>
     <dialog id="modal">
       <div id="content"></div>
       <div class="row">
@@ -1000,7 +1062,7 @@
             : res.status === 409
               ? "Data sudah berubah, host duplikat atau mode tidak sesuai. Muat ulang."
               : res.status === 422
-                ? "Target pull belum terdaftar di PULL_TARGETS."
+                ? "Target Pull belum terotorisasi atau alamat tidak sesuai dengan kebijakan server."
                 : [502, 504].includes(res.status)
                   ? "Agen pull belum merespons. Periksa konfigurasi dan identitas host."
                   : "API error " + res.status,
@@ -1490,7 +1552,7 @@
         cursor = rows.at(-1)?.id;
         if (!after) {
           own = rows.find(r=>r.mine);
-          reader.value = own?.reader || "";
+          reader.value = own?.readers?.join("\n") || own?.reader || "";
         } else if (!rows.length) {
           message.textContent = "Halaman terakhir. Periksa server untuk kembali ke awal.";
           return;
@@ -1506,11 +1568,12 @@
       };
       save.onclick = () => run(async () => {
         if (!admin || save.disabled) return;
-        const body = {site,order:[...order],wide:[...wide],reader:reader.value.trim() || null,
+        const readers = reader.value.split(/\r?\n/).map(name=>name.trim()).filter(Boolean);
+        const body = {site,order:[...order],wide:[...wide],readers,
           revision:own?.revision || 0,id:own?.id || null};
         if (!confirm("Simpan posisi dan lebar kartu " + (site || "semua site") +
             (own ? " menggantikan revisi " + own.revision : "") +
-            " dengan akses baca " + (body.reader || "privat") + "?")) {
+            " dengan akses baca " + (body.readers.join(", ") || "privat") + "?")) {
           message.textContent = "Penyimpanan dibatalkan.";
           return;
         }
@@ -1659,6 +1722,8 @@
         $("pageCsv").onclick = () => exportDashboardPage(r.rows, exportNoc, filename);
         $("pageCsv").disabled = !r.rows.length;
         document.body.dataset.role = r.role || "viewer";
+        $("authSettings").hidden = r.role !== "admin" || !token.startsWith("s.");
+        $("totpSettings").hidden = !(token.startsWith("s.") || token.startsWith("g."));
         $("role").textContent = document.body.dataset.role.toUpperCase() + (/^(ldap|local)\//.test(r.actor) ? " · " + r.actor.split("/")[1] : "");
         $("login").hidden = true;
         for (const id of ["localForm","signin","directoryLogin"]) $(id).reset();
@@ -2075,9 +2140,9 @@
         <small>SLA utama tetap mencakup maintenance. Pembanding mengecualikan waktu terukur selama maintenance.</small></div>` : ""}
         <small>OK dan WARN dihitung tersedia, CRIT sebagai gangguan. Ketersediaan = waktu tersedia dibagi waktu terukur.
         UNKNOWN dan jeda tidak dihitung. Setiap sampel berlaku hingga laporan berikutnya atau maksimal 180 detik.</small>${hourly}
-        ${s.office_hours ? `<details id="officeHours"><summary>Jam layanan · Senin–Jumat 08.00–17.00</summary>
-        <p>Contoh jadwal dalam 24 jam terakhir. Hari libur nasional tetap dihitung. Maintenance termasuk dalam SLA.
-        Penyebut hanya waktu terukur pada jam layanan masing-masing zona.</p>
+        ${s.office_hours ? `<details id="officeHours"><summary>Jam layanan · ${esc(s.office_schedule?.label || "Sen–Jum 08:00–17:00")}</summary>
+        <p>Sumber kalender: ${esc(s.office_schedule?.source || "default")}. Tanggal libur terkonfigurasi dikecualikan dari jam layanan. Maintenance termasuk dalam SLA.
+        Kalender aktif saat ini diterapkan pada rentang 24 jam terakhir. Penyebut hanya waktu terukur pada jam layanan masing-masing zona. Hari ISO 1=Senin, 7=Minggu.</p>
         <div class="scroll" tabindex="0" role="region" aria-label="Jam layanan menurut zona"><table>
         <thead><tr><th>Zona</th><th>Jendela</th><th>Tersedia</th><th>Gangguan</th><th>UNKNOWN</th>
         <th>Jeda data</th><th>Maintenance</th><th>Terukur</th><th>SLA</th></tr></thead>
@@ -2476,6 +2541,60 @@
       }
     }
     localStatus();
+    $("googleLogin").onclick = () => location.assign("/api/auth/google/start");
+    async function finishGoogle(secondFactor) {
+      $("googleError").textContent = "";
+      try {
+        const payload = secondFactor ? {second_factor:secondFactor} : {};
+        const login = await api("auth/google/finish", payload);
+        if (typeof login.token !== "string" || !login.token.startsWith("g.")) throw Error();
+        $("googleFactorForm").hidden = true;
+        if (!token) {
+          token = login.token;
+          await refresh();
+        }
+        return true;
+      } catch (e) {
+        if (e.status === 428) {
+          $("googleFactorForm").hidden = false;
+          $("googleFactor").focus();
+          return true;
+        }
+        $("googleError").textContent = e.status === 429 ? "Terlalu banyak percobaan. Coba lagi sebentar." :
+          $("googleFactorForm").hidden ? "Sesi Google gagal dibuat. Coba masuk kembali." : "Kode ditolak atau sesi Google kedaluwarsa.";
+        return false;
+      }
+    }
+    $("googleFactorForm").onsubmit = async e => {
+      e.preventDefault();
+      const code = $("googleFactor").value.trim();
+      $("googleFactor").value = "";
+      await finishGoogle(code);
+    };
+    async function googleStatus() {
+      if (location.protocol !== "https:") return;
+      if (location.hash === "#google-login") {
+        history.replaceState(null, "", location.pathname + location.search);
+        if (await finishGoogle()) return;
+      }
+      try {
+        $("googleLogin").hidden = (await api("auth/google")).enabled !== true;
+      } catch {
+        $("googleLogin").hidden = true;
+      }
+    }
+    googleStatus();
+    function showTotpLogin(enabled) {
+      $("localFactorLabel").hidden = !enabled;
+      $("directoryFactorLabel").hidden = !enabled;
+      $("tokenLogin").hidden = !trustedLogin || enabled;
+    }
+    async function loginOptions() {
+      if (!trustedLogin) return;
+      try { showTotpLogin((await api("auth/options")).totp_enabled === true); }
+      catch { showTotpLogin(false); }
+    }
+    loginOptions();
     $("localForm").onsubmit = async e => {
       e.preventDefault();
       if (!trustedLogin || $("localSubmit").disabled) return;
@@ -2492,16 +2611,21 @@
         data.confirmation = data.password;
         headers.Authorization = "Bearer " + $("setupKey").value.trim();
       }
+      const factor = $("localFactor").value.trim();
+      if (factor) data.second_factor = factor;
       $("localSubmit").disabled = true;
-      for (const id of ["setupKey","localPassword","repeatPassword"]) $(id).value = "";
+      for (const id of ["setupKey","localPassword","repeatPassword","localFactor"]) $(id).value = "";
       try {
         const res = await fetch("/api/local-admin", {method:"POST", headers, body:JSON.stringify(data), cache:"no-store"});
         if (!res.ok) {
           if (res.status === 409) await localStatus();
-          $("localError").textContent = res.status === 409 ? "Akun sudah aktif. Masuk dengan kata sandi yang dibuat." :
+          if (res.status === 428) showTotpLogin(true);
+          $("localError").textContent = res.status === 428 ? "Masukkan kembali kata sandi dan kode 2FA atau pemulihan." :
+            res.status === 409 ? "Akun sudah aktif. Masuk dengan kata sandi yang dibuat." :
             res.status === 429 ? "Terlalu banyak permintaan. Coba lagi sebentar." :
             res.status === 400 ? "Gunakan minimal 15 karakter dan jangan pakai token sebagai kata sandi." :
-            setup ? "Aktivasi gagal. Periksa kunci aktivasi." : "Login gagal. Periksa kata sandi.";
+            setup ? "Aktivasi gagal. Periksa kunci aktivasi." :
+            $("localFactorLabel").hidden ? "Login gagal. Periksa kata sandi." : "Login gagal. Periksa kata sandi dan kode.";
           return;
         }
         token = (await res.json()).token;
@@ -2516,23 +2640,260 @@
     $("directoryLogin").onsubmit = async e => {
       e.preventDefault();
       const password = $("password").value;
+      const factor = $("directoryFactor").value.trim();
       $("password").value = "";
+      $("directoryFactor").value = "";
       token = "";
       try {
-        const login = await api("login", {username:$("uid").value.trim(), password});
+        const data = {username:$("uid").value.trim(), password};
+        if (factor) data.second_factor = factor;
+        const login = await api("login", data);
         token = login.token;
         await refresh();
-      } catch {
-        $("error").textContent = "Login gagal. Periksa akun atau ketersediaan LDAP.";
+      } catch (e) {
+        if (e.status === 428) showTotpLogin(true);
+        $("error").textContent = e.status === 428 ? "Masukkan kembali kata sandi dan kode 2FA atau pemulihan." :
+          e.status === 429 ? "Terlalu banyak permintaan. Coba lagi sebentar." : "Login LDAP gagal. Periksa akun, kata sandi, dan kode bila digunakan.";
       }
     };
     $("logout").onclick = async () => {
       { drafts.clear(); updateChangeCount(); }
       try {
-        if (token.startsWith("s.")) await api("logout", {});
+        if (token.startsWith("s.") || token.startsWith("g.")) await api("logout", {});
       } catch {
         alert("Sesi belum dapat dibatalkan di server. Sesi berakhir otomatis dalam 30 menit.");
       } finally { token = ""; location.reload(); }
+    };
+
+    let authView = 0, authRevision = null;
+    let totpView = 0, totpEnrollment = null;
+    $("authClose").onclick = () => $("authDialog").close();
+    $("authSignIn").onclick = () => { token = ""; location.reload(); };
+    $("authDialog").addEventListener("close", () => {
+      authView++;
+      authRevision = null;
+      $("authPolicyForm").reset();
+      if (!token) location.reload();
+    });
+    $("authSettings").onclick = async () => {
+      const view = ++authView;
+      authRevision = null;
+      $("authPolicyForm").reset();
+      $("authPolicyForm").hidden = true;
+      $("authSignIn").hidden = true;
+      $("googleIdentitySettings").disabled = true;
+      $("authMessage").textContent = "Memuat kebijakan…";
+      $("authDialog").showModal();
+      try {
+        const policy = await api("auth-policy");
+        if (view !== authView || !$("authDialog").open) return;
+        if (!Number.isSafeInteger(policy.revision)) throw Error();
+        authRevision = policy.revision;
+        $("authGoogleToggle").checked = policy.google_oidc_enabled === true;
+        $("authTotpToggle").checked = policy.totp_enabled === true;
+        $("authFactorLabel").hidden = !policy.totp_enabled;
+        $("authCode").required = policy.totp_enabled === true;
+        $("authSave").disabled = false;
+        $("authPolicyForm").hidden = false;
+        $("googleIdentitySettings").disabled = false;
+        $("authMessage").textContent = "Konfirmasi dengan kata sandi saat ini.";
+      } catch {
+        if (view === authView && $("authDialog").open) $("authMessage").textContent = "Kebijakan gagal dimuat.";
+      }
+    };
+    $("authPolicyForm").onsubmit = async e => {
+      e.preventDefault();
+      if (authRevision === null || $("authSave").disabled) return;
+      const view = authView, revision = authRevision;
+      const change = {
+        revision,
+        google_oidc_enabled:$("authGoogleToggle").checked,
+        totp_enabled:$("authTotpToggle").checked,
+        password:$("authPassword").value,
+      };
+      const code = $("authCode").value.trim();
+      if (code) change.second_factor = code;
+      $("authPassword").value = "";
+      $("authCode").value = "";
+      $("authSave").disabled = true;
+      $("authMessage").textContent = "Menyimpan kebijakan…";
+      try {
+        const next = await api("auth-policy", change);
+        if (next.revision !== revision) token = "";
+        if (view !== authView || !$("authDialog").open) {
+          if (!token) location.reload();
+          return;
+        }
+        if (next.revision !== revision) {
+          authRevision = null;
+          $("authPolicyForm").hidden = true;
+          $("authSignIn").hidden = false;
+          $("googleIdentitySettings").disabled = true;
+          $("authMessage").textContent = "Kebijakan disimpan. Masuk kembali untuk melanjutkan.";
+          $("authSignIn").focus();
+        } else {
+          $("authMessage").textContent = "Kebijakan sudah sesuai.";
+        }
+      } catch (e) {
+        if (view !== authView || !$("authDialog").open) return;
+        $("authMessage").textContent = e.status === 409 ?
+          "Perubahan ditolak. Periksa konfigurasi, kode, dan revisi sebelum mencoba lagi." :
+          e.status === 429 ? "Terlalu banyak percobaan. Coba lagi sebentar." :
+          "Kata sandi, kode, atau sesi tidak valid.";
+      } finally {
+        if (view === authView) $("authSave").disabled = false;
+      }
+    };
+
+    let identityView = 0, identityEntry = null;
+    $("googleIdentityClose").onclick = () => $("googleIdentityDialog").close();
+    $("googleIdentityDialog").addEventListener("close", () => {
+      identityView++;
+      identityEntry = null;
+      $("googleIdentityEdit").reset();
+    });
+    $("googleIdentitySettings").onclick = () => {
+      $("googleIdentityLookup").reset();
+      $("googleIdentityLoad").disabled = false;
+      $("googleIdentityEdit").hidden = true;
+      $("googleIdentityMessage").textContent = "Gunakan subject dari akun Google yang telah diverifikasi.";
+      $("googleIdentityDialog").showModal();
+    };
+    $("googleIdentitySubject").oninput = () => {
+      identityView++;
+      identityEntry = null;
+      $("googleIdentityEdit").reset();
+      $("googleIdentityEdit").hidden = true;
+      $("googleIdentityLoad").disabled = false;
+    };
+    $("googleIdentityLookup").onsubmit = async e => {
+      e.preventDefault();
+      const view = ++identityView, subject = $("googleIdentitySubject").value.trim();
+      if (!subject) return;
+      $("googleIdentityEdit").reset();
+      $("googleIdentityEdit").hidden = true;
+      $("googleIdentityLoad").disabled = true;
+      try {
+        let entry;
+        try {
+          entry = await api("auth/google/identities?" + new URLSearchParams({subject}));
+        } catch (error) {
+          if (error.status !== 404) throw error;
+          entry = {subject,revision:null,role:"viewer",enabled:true};
+        }
+        if (view !== identityView || !$("googleIdentityDialog").open) return;
+        identityEntry = entry;
+        $("googleIdentityRole").value = identityEntry.role;
+        $("googleIdentityEnabled").checked = identityEntry.enabled;
+        $("googleIdentityFactorLabel").hidden = $("authFactorLabel").hidden;
+        $("googleIdentityFactor").required = !$("authFactorLabel").hidden;
+        $("googleIdentitySave").disabled = false;
+        $("googleIdentityMessage").textContent = identityEntry.revision === null ? "Identitas baru" : "Ubah akses identitas";
+        $("googleIdentityEdit").hidden = false;
+      } catch {
+        if (view === identityView && $("googleIdentityDialog").open) $("googleIdentityMessage").textContent = "Identitas gagal diperiksa.";
+      } finally {
+        if (view === identityView) $("googleIdentityLoad").disabled = false;
+      }
+    };
+    $("googleIdentityEdit").onsubmit = async e => {
+      e.preventDefault();
+      if (!identityEntry || $("googleIdentitySave").disabled) return;
+      const view = identityView;
+      const payload = {subject:identityEntry.subject,revision:identityEntry.revision,
+        role:$("googleIdentityRole").value,enabled:$("googleIdentityEnabled").checked,password:$("googleIdentityPassword").value};
+      const code = $("googleIdentityFactor").value.trim();
+      if (code) payload.second_factor = code;
+      $("googleIdentityPassword").value = "";
+      $("googleIdentityFactor").value = "";
+      $("googleIdentitySave").disabled = true;
+      try {
+        const saved = await api("auth/google/identities", payload);
+        if (view !== identityView || !$("googleIdentityDialog").open) return;
+        identityEntry = saved;
+        $("googleIdentityMessage").textContent = "Identitas disimpan.";
+      } catch (e) {
+        if (view !== identityView || !$("googleIdentityDialog").open) return;
+        $("googleIdentityMessage").textContent = e.status === 409 ?
+          "Perubahan ditolak. Periksa kembali identitas dan kode." : "Identitas gagal disimpan. Periksa kredensial.";
+      } finally {
+        if (view === identityView) $("googleIdentitySave").disabled = false;
+      }
+    };
+    function resetTotpDialog() {
+      totpEnrollment = null;
+      $("totpBegin").hidden = true;
+      $("totpBegin").disabled = false;
+      $("totpConfirm").disabled = false;
+      $("totpConfirmForm").hidden = true;
+      $("totpConfirmForm").reset();
+      $("totpSecret").value = "";
+      $("totpRecovery").value = "";
+      $("totpRecoveryLabel").hidden = true;
+    }
+    $("totpDialog").addEventListener("close", () => { totpView++; resetTotpDialog(); });
+    $("totpClose").onclick = () => $("totpDialog").close();
+    $("totpSettings").onclick = async () => {
+      const view = ++totpView;
+      resetTotpDialog();
+      $("totpMessage").textContent = "Memeriksa status pendaftaran…";
+      $("totpDialog").showModal();
+      try {
+        const status = await api("auth/totp/enroll");
+        if (view !== totpView || !$("totpDialog").open) return;
+        $("totpBegin").hidden = !(status.configured && !status.enrolled && !status.enabled);
+        $("totpMessage").textContent = status.enrolled ? "Aplikasi autentikator sudah terdaftar." :
+          !status.configured ? "Kunci penyimpanan faktor belum dikonfigurasi." :
+          status.enabled ? "Pendaftaran awal perlu dilakukan sebelum kewajiban 2FA diaktifkan." :
+          "Mulai pendaftaran dari sesi yang baru dibuat.";
+      } catch {
+        if (view === totpView && $("totpDialog").open) $("totpMessage").textContent = "Status pendaftaran gagal dimuat.";
+      }
+    };
+    $("totpBegin").onclick = async () => {
+      const view = totpView;
+      $("totpBegin").disabled = true;
+      try {
+        const setup = await api("auth/totp/enroll", {});
+        if (view !== totpView || !$("totpDialog").open) return;
+        if (typeof setup.enrollment !== "string" || typeof setup.secret !== "string") throw Error();
+        totpEnrollment = setup.enrollment;
+        $("totpSecret").value = setup.secret;
+        $("totpBegin").hidden = true;
+        $("totpConfirmForm").hidden = false;
+        $("totpMessage").textContent = "";
+        $("totpEnrollCode").focus();
+      } catch (e) {
+        if (view !== totpView || !$("totpDialog").open) return;
+        $("totpMessage").textContent = e.status === 403 ? "Masuk kembali sebelum mendaftarkan perangkat." :
+          "Pendaftaran gagal dimulai. Periksa status dan coba lagi.";
+      } finally {
+        if (view === totpView) $("totpBegin").disabled = false;
+      }
+    };
+    $("totpConfirmForm").onsubmit = async e => {
+      e.preventDefault();
+      if (!totpEnrollment || $("totpConfirm").disabled) return;
+      const view = totpView;
+      const code = $("totpEnrollCode").value.trim();
+      $("totpEnrollCode").value = "";
+      $("totpConfirm").disabled = true;
+      try {
+        const result = await api("auth/totp/confirm", {enrollment:totpEnrollment, code});
+        if (view !== totpView || !$("totpDialog").open) return;
+        if (!Array.isArray(result.recovery_codes) || result.recovery_codes.length !== 8) throw Error();
+        resetTotpDialog();
+        $("totpRecovery").value = result.recovery_codes.join("\n");
+        $("totpRecoveryLabel").hidden = false;
+        $("totpMessage").textContent = "Simpan kode pemulihan sekarang. Kode hanya ditampilkan sekali.";
+        $("totpRecovery").focus();
+      } catch (e) {
+        if (view !== totpView || !$("totpDialog").open) return;
+        $("totpMessage").textContent = e.status === 403 ? "Masuk kembali untuk memulai pendaftaran baru." :
+          "Kode ditolak atau pendaftaran kedaluwarsa.";
+      } finally {
+        if (view === totpView) $("totpConfirm").disabled = false;
+      }
     };
     $("audit").onclick = async () => {
       try {
@@ -2585,6 +2946,10 @@
       const alert = $("modal").open ? $("hostError") : $("error");
       if (alert) alert.textContent = e.message;
     };
+    function pullAddressLabel(h) {
+      return h.mode === "pull" && h.dynamic_pull_endpoint
+        ? '<br><small class="pullAddress">' + esc(h.dynamic_pull_endpoint) + '</small>' : "";
+    }
     function matrixRow(h) {
       const totals = ["OK","CRIT","WARN","UNKNOWN"];
       const cells = ["OK","WARN","CRIT","UNKNOWN"].map(state => {
@@ -2596,7 +2961,7 @@
       }).join("");
       return '<tr data-host="' + Number(h.id) + '"><td class="report-' + esc(h.freshness.toLowerCase()) + '">' + esc(h.freshness.toUpperCase()) +
         '</td><td><button>' + esc(h.host) + '</button><small>' + esc(h.alias) +
-        '</small></td><td>' + esc(h.site) + '</td>' + cells + '<td>' + h.active + '</td></tr>';
+        '</small>' + pullAddressLabel(h) + '</td><td>' + esc(h.site) + '</td>' + cells + '<td>' + h.active + '</td></tr>';
     }
     $("matrixRows").onclick = async e => {
       const button = e.target.closest("button");
@@ -2681,7 +3046,7 @@
           .slice(0, 50)
           .map(
             (h) =>
-              `<tr data-i="${h.id}"><td><strong>${esc(h.host)}</strong><br><small>${esc(h.alias)}</small></td><td>${esc(h.site)}</td><td>${h.mode.toUpperCase()}</td><td>${h.status} · ${h.freshness}</td><td>${h.active}</td><td>${h.pending}</td><td>${h.vanished}</td><td><button class="chip active">Discovery</button> <button class="chip" data-edit>Edit</button> <input type="checkbox" class="admin-only hostPick" aria-label="Pilih host ${Number(h.id)}" ${retained.has(h.id + "/" + h.revision) ? "checked" : ""}></td></tr>`,
+              `<tr data-i="${h.id}"><td><strong>${esc(h.host)}</strong><br><small>${esc(h.alias)}</small>${pullAddressLabel(h)}</td><td>${esc(h.site)}</td><td>${h.mode.toUpperCase()}</td><td>${h.status} · ${h.freshness}</td><td>${h.active}</td><td>${h.pending}</td><td>${h.vanished}</td><td><button class="chip active">Discovery</button> <button class="chip" data-edit>Edit</button> <input type="checkbox" class="admin-only hostPick" aria-label="Pilih host ${Number(h.id)}" ${retained.has(h.id + "/" + h.revision) ? "checked" : ""}></td></tr>`,
           )
           .join("");
         syncGroup();
@@ -2713,8 +3078,32 @@
         html + '<p role="alert" class="err" id="hostError"></p>';
       if (!$("modal").open) $("modal").showModal();
     }
+    // Advisory only. The server may have an exact static mapping for this host.
+    function pullPolicyHint(policy, site, endpoint) {
+      if (!endpoint || !policy) return "";
+      if (!policy.site || !policy.ports.length) {
+        return "Pull LAN dinamis belum aktif. Periksa pemetaan host di server.";
+      }
+      const [ip, port] = endpoint.split(":");
+      const number = address => address.split(".").reduce((n, octet) => n * 256 + Number(octet), 0);
+      const address = number(ip);
+      const issues = [];
+      if (site !== policy.site) issues.push("site (gunakan " + policy.site + ")");
+      if (!policy.cidrs.some(cidr => {
+        const [base, prefix] = cidr.split("/");
+        const offset = address - number(base);
+        const size = 2 ** (32 - Number(prefix));
+        // Match PullNetworkPolicy: /31 and /32 allow explicit endpoints.
+        const edge = size > 2 ? 1 : 0;
+        return offset >= edge && offset < size - edge;
+      })) issues.push("IPv4 (" + ip + ")");
+      if (!policy.ports.includes(port)) issues.push("port (pilih " + policy.ports.join(", ") + ")");
+      return issues.length
+        ? "Di luar izin Pull LAN dinamis: " + issues.join(" · ") + ". Periksa kembali atau pastikan ada pemetaan statis yang cocok."
+        : "Site, IPv4 dan port sesuai izin Pull LAN dinamis.";
+    }
     function editHost(
-      h = { site: "", host: "", alias: "", mode: "push", status: "enabled" },
+      h = { site: "", host: "", alias: "", mode: "pull", status: "enabled" },
     ) {
       openHostDialog(`<h2>${h.id ? "Edit host" : "Add host"}</h2>
  <form id="hostForm">
@@ -2723,13 +3112,23 @@
  <label>Alias<input id="alias" maxlength="100"></label>
  <div class="hostFields"><label>Mode<select id="mode"><option value="push">Push</option><option value="pull">Pull · RustMon / cmkagent-rust</option><option value="hybrid">Hybrid</option></select></label>
  <label>Status<select id="managedStatus"><option value="enabled">Enabled</option><option value="paused">Paused</option><option value="archived">Archived</option></select></label></div>
- <p class="muted">Untuk cmkagent-rust, pilih Pull dan gunakan Hostname agen yang sudah terdaftar di PULL_TARGETS. Setelah disimpan, pilih Rescan lalu Accept All. Pause dan arsip menghentikan monitoring tanpa menghapus riwayat.</p>
+ <fieldset id="pullNetwork" hidden>
+ <legend>Alamat agen Pull</legend>
+ <p id="pullPolicyInfo" class="muted" role="status">Memuat izin Pull LAN…</p>
+ <div class="hostFields"><label>IPv4 agen<input id="pullIPv4" placeholder="192.168.250.10" maxlength="15" autocomplete="off"></label>
+ <label>Port agen<input id="pullPort" type="number" min="1" max="65535" value="6556"></label></div>
+ <p id="savedPullEndpoint" class="muted" hidden></p>
+ <p class="muted">Masukkan IPv4 dan port yang diizinkan untuk site ini. Kosongkan IPv4 jika server sudah memiliki pemetaan untuk host ini.</p>
+ </fieldset>
+ <p id="modeHelp" class="muted"></p>
+ <p id="pullHelp" class="muted">Untuk perangkat di LAN, gunakan Pull. Server mengambil data sesuai jadwal. Untuk target mTLS baru, daftarkan agen setelah menyimpan host. Setelah registrasi berhasil, pilih Rescan lalu Accept All. Pause dan arsip menghentikan monitoring tanpa menghapus riwayat.</p>
  <button class="green">Tinjau perubahan</button></form>
  <section id="hostPreview" hidden>
  <h3>Pratinjau perubahan</h3>
  <p id="hostTarget"></p>
  <div class="scroll"><table><thead><tr><th>Pengaturan</th><th>Sebelum</th><th>Sesudah</th></tr></thead>
  <tbody id="hostDiff"></tbody></table></div>
+ <p id="hostPolicyHint" role="status" hidden></p>
  <p id="hostImpact"></p>
  <div class="row"><button id="reviseHost">Kembali</button>
  <button id="discardHost">Batalkan</button>
@@ -2740,6 +3139,58 @@
       $("siteName").readOnly = $("hostName").readOnly = !!h.id;
       $("alias").value = h.alias;
       $("mode").value = h.mode;
+      const policyInfo = $("pullPolicyInfo");
+      const siteField = $("siteName"), portField = $("pullPort");
+      const hint = $("hostPolicyHint");
+      let networkPolicy = null;
+      const updateHint = () => {
+        hint.textContent = draft ? pullPolicyHint(networkPolicy, draft.site, draft.pull_endpoint) : "";
+        hint.hidden = !hint.textContent;
+      };
+      let portEdited = false;
+      let suggestedPort = portField.value;
+      portField.oninput = () => { portEdited = true; };
+      if (policyInfo) api("pull-policy").then(policy => {
+        if (!policyInfo.isConnected) return;
+        if (!Array.isArray(policy.ports) || !Array.isArray(policy.cidrs)) throw Error();
+        networkPolicy = policy;
+        if (draft) updateHint();
+        if (!policy.site || !policy.ports.length) {
+          policyInfo.textContent = "Pull LAN dinamis belum aktif di server. Alamat baru perlu profil jaringan dan identitas mTLS.";
+          return;
+        }
+        if (!form.hidden && !h.id && $("mode").value === "pull") {
+          if (!siteField.value && document.activeElement !== siteField) siteField.value = policy.site;
+          if (!portEdited && document.activeElement !== portField && policy.ports.length === 1) {
+            portField.value = policy.ports[0];
+            suggestedPort = portField.value;
+          }
+        }
+        policyInfo.textContent = "Site " + policy.site + " · IPv4 yang diizinkan " +
+          policy.cidrs.join(", ") + " · Port " + policy.ports.join(", ");
+      }).catch(() => {
+        policyInfo.textContent = "Izin jaringan belum dapat dibaca. Server akan memeriksa alamat saat disimpan.";
+      });
+      const savedEndpoint = h.dynamic_pull_endpoint || h.pull_endpoint;
+      if (h.dynamic_pull_endpoint) {
+        const [ip, port] = savedEndpoint.split(":");
+        $("pullIPv4").value = ip;
+        $("pullPort").value = port;
+      }
+      if (savedEndpoint) {
+        $("savedPullEndpoint").textContent = "Alamat agen tersimpan: " + savedEndpoint;
+        $("savedPullEndpoint").hidden = false;
+      }
+      const syncNetwork = () => {
+        $("pullNetwork").hidden = $("pullNetwork").disabled = $("mode").value !== "pull";
+        $("pullHelp").hidden = $("mode").value !== "pull";
+        $("modeHelp").hidden = $("mode").value === "pull";
+        $("modeHelp").textContent = $("mode").value === "push"
+          ? "Pilih Push untuk perangkat lapangan. Agen perlu dikonfigurasi untuk mengirim laporan ke server."
+          : "Hybrid menggabungkan Pull dan Push. Mode ini tidak tersedia untuk target cmkagent-rust.";
+      };
+      $("mode").onchange = syncNetwork;
+      syncNetwork();
       $("managedStatus").value = h.status;
       const form = $("hostForm"), preview = $("hostPreview"), error = $("hostError");
       const revise = $("reviseHost"), discard = $("discardHost"), apply = $("applyHost");
@@ -2763,21 +3214,50 @@
           host: $("hostName").value.trim(), alias: $("alias").value.trim(),
           mode: $("mode").value, status: $("managedStatus").value,
         };
+        const ip = $("pullIPv4").value.trim();
+        // An untouched policy suggestion is not an explicit endpoint.
+        const customPort = portField.value !== suggestedPort;
+        if (draft.mode === "pull" && !ip && (h.dynamic_pull_endpoint || customPort)) {
+          error.textContent = "Isi IPv4 agen untuk menyimpan alamat dan port.";
+          $("pullIPv4").focus();
+          draft = null;
+          return;
+        }
+        if (draft.mode === "pull" && ip) {
+          const port = Number($("pullPort").value);
+          const parts = ip.split(".");
+          const invalidIP = parts.length !== 4 || !parts.every(part => /^(0|[1-9][0-9]{0,2})$/.test(part) && Number(part) <= 255);
+          if (invalidIP || !/^[0-9]{1,5}$/.test($("pullPort").value) || port < 1 || port > 65535) {
+            $(invalidIP ? "pullIPv4" : "pullPort").focus();
+            error.textContent = "Periksa IPv4 dan port agen (1–65535).";
+            draft = null;
+            return;
+          }
+          const endpoint = ip + ":" + port;
+          if (endpoint !== savedEndpoint) draft.pull_endpoint = endpoint;
+        }
         const fields = [["alias","Alias"],["mode","Mode"],["status","Status"]]
           .filter(([key]) => !h.id || h[key] !== draft[key]);
+        if (draft.pull_endpoint || (savedEndpoint && draft.mode !== "pull")) {
+          fields.push(["pull_endpoint", "Alamat agen"]);
+        }
         if (!fields.length) {
           error.textContent = "Tidak ada perubahan.";
           return;
         }
         error.textContent = "";
         $("hostTarget").textContent = draft.site + " / " + draft.host +
-          (h.id ? " · revisi " + h.revision : " · host baru");
+          (h.id ? " · revisi " + h.revision : " · host baru") +
+          (draft.pull_endpoint ? " · Agen " + draft.pull_endpoint : "");
         $("hostDiff").innerHTML = fields.map(([key,label]) =>
-          "<tr><td>" + label + "</td><td>" + esc(h.id ? h[key] || "—" : "—") +
+          "<tr><td>" + label + "</td><td>" + esc(h.id ? (key === "pull_endpoint" ? savedEndpoint : h[key]) || "—" : "—") +
           "</td><td>" + esc(draft[key] || "—") + "</td></tr>").join("");
+        updateHint();
         $("hostImpact").textContent = draft.status !== "enabled"
           ? "Pemantauan dinonaktifkan. Riwayat tetap disimpan."
           : draft.mode === "push" ? "Pemantauan aktif. Server menunggu laporan agen."
+          : draft.pull_endpoint ? "Server akan memeriksa izin alamat saat menyimpan. Untuk agen baru, daftarkan identitas mTLS setelah host tersimpan."
+          : draft.mode === "pull" && !savedEndpoint ? "Tanpa IPv4, server akan memeriksa pemetaan site dan hostname. Port saran tidak dikirim."
           : "Pemantauan aktif. Pastikan target pull terdaftar dan mode agen sesuai.";
         form.hidden = true;
         preview.hidden = false;
@@ -2840,17 +3320,49 @@
               <option value="live_services">Status layanan terkini</option>
               <option value="full">Workbook gabungan · 1 host · 24 jam</option>
               <option value="group">Workbook gabungan · banyak host · 24 jam</option>
+              <option value="full_regex">Workbook gabungan · pola host · 24 jam</option>
               <option value="host_sla">SLA host · 24 jam</option>
               <option value="service_sla">SLA layanan · 24 jam</option>
-              <option value="rrd_matrix">Matriks dan grafik · 24 jam</option>
-              <option value="alerts">Riwayat kejadian · 24 jam</option>
+              <option value="rrd_matrix">Matriks dan grafik</option>
+              <option value="rrd">Statistik metrik</option>
+              <option value="alerts">Riwayat kejadian</option>
             </select></label>
-            <fieldset id="groupBox" hidden><legend>Host di halaman ini</legend>
+            <fieldset id="groupBox" hidden><legend>Host di site terpilih</legend>
+              <div class="row"><button type="button" id="groupPrev" disabled>Sebelumnya</button>
+                <small id="groupPage">Halaman 1</small><button type="button" id="groupNext" disabled>Berikutnya</button>
+                <button type="button" id="groupClear">Hapus semua pilihan</button></div>
               <div class="scroll" style="max-height:180px" id="groupChoices"></div>
+              <details><summary id="groupCount">0 host dipilih</summary><p id="groupNames"></p></details>
               <button type="button" id="findMetrics" disabled>Cari layanan bersama</button>
               <label>Layanan bersama untuk grafik (opsional)<input id="groupMetric" list="commonMetrics" maxlength="256" placeholder="Pilih atau ketik nama persis"></label>
               <datalist id="commonMetrics"></datalist><small id="metricStatus" role="status"></small>
             </fieldset>
+            <fieldset id="bookPattern" hidden><legend>Pola nama host</legend>
+              <label>Regex PostgreSQL<input id="bookRegex" maxlength="96" placeholder="^router-[0-9]+$"></label>
+              <label>Layanan untuk grafik (opsional)<input id="bookRegexMetric" maxlength="256" placeholder="Nama layanan persis"></label>
+            </fieldset>
+            <fieldset id="bookDates" hidden><legend>Rentang tanggal (UTC, opsional)</legend>
+              <label>Mulai<input type="date" id="bookFrom"></label>
+              <label>Sampai<input type="date" id="bookThrough"></label>
+            </fieldset>
+            <label id="metricRangeBox" hidden><span id="metricRangeLabel">Rentang laporan</span>
+              <select id="metricRange">
+                <option value="5m">5 menit</option>
+                <option value="15m">15 menit</option>
+                <option value="30m">30 menit</option>
+                <option value="1h">1 jam</option>
+                <option value="5h">5 jam</option>
+                <option value="12h">12 jam</option>
+                <option value="24h" selected>24 jam</option>
+                <option value="7d">7 hari</option>
+                <option value="30d">30 hari</option>
+                <option value="90d" data-metric-only>90 hari</option>
+                <option value="180d" data-metric-only>180 hari</option>
+                <option value="365d" data-metric-only>365 hari</option>
+                <option value="730d" data-metric-only>730 hari</option>
+                <option value="1460d" data-metric-only>1460 hari</option>
+              </select>
+            </label>
             <fieldset id="matrixBox" hidden><legend id="matrixLegend">Pilih 2–8 layanan dengan satuan sama</legend>
               <div class="scroll" style="max-height:180px" id="matrixChoices" aria-live="polite"></div>
             </fieldset>
@@ -2870,10 +3382,69 @@
         const picker = $("bookSite"), target = $("bookHost"), scope = $("bookScope");
         picker.value = site || (data.sites.length === 1 ? data.sites[0].site : "");
         const groupBox = $("groupBox"), groupChoices = $("groupChoices");
+        const dates = $("bookDates"), from = $("bookFrom"), through = $("bookThrough");
+        const metricRangeBox = $("metricRangeBox"), metricRange = $("metricRange");
+        let dateScope = null;
+        const dateRangeChanged = () => {
+          metricRange.disabled = metricRangeBox.hidden ||
+            (!dates.hidden && Boolean(from.value || through.value));
+        };
+        from.oninput = through.oninput = dateRangeChanged;
+        const patternBox = $("bookPattern"), pattern = $("bookRegex"), patternMetric = $("bookRegexMetric");
         const choices = $("matrixChoices"), box = $("matrixBox");
         let version = 0;
         const find = $("findMetrics"), common = $("commonMetrics"), status = $("metricStatus");
-        const selectedHosts = () => Array.from(groupChoices.querySelectorAll("input:checked"),i=>i.value);
+        const groupSelected = new Set();
+        const groupPrev = $("groupPrev"), groupNext = $("groupNext");
+        let groupPage = 0, groupSeq = 0, groupSite = null;
+        function selectedHosts() {
+          const inputs = Array.from(groupChoices.querySelectorAll("input"));
+          for (const input of inputs) if (!input.checked) groupSelected.delete(input.value);
+          for (const input of inputs) if (input.checked && !groupSelected.has(input.value)) {
+            if (groupSelected.size < 50) groupSelected.add(input.value);
+            else input.checked = false;
+          }
+          $("groupCount").textContent = groupSelected.size + " host dipilih (maks. 50)";
+          $("groupNames").textContent = [...groupSelected].join(", ");
+          return [...groupSelected];
+        }
+        async function loadGroup(pageNumber) {
+          const request = ++groupSeq, chosenSite = picker.value;
+          groupPrev.disabled = groupNext.disabled = true;
+          groupChoices.textContent = chosenSite ? "Memuat host…" : "Pilih site.";
+          if (!chosenSite) return;
+          try {
+            const response = await api("reports?" + new URLSearchParams({site:chosenSite,page:pageNumber}));
+            if (request !== groupSeq || !groupChoices.isConnected) return;
+            groupPage = pageNumber;
+            $("groupPage").textContent = "Halaman " + (pageNumber + 1);
+            const rows = response.rows.filter(row=>row.site===chosenSite);
+            groupChoices.replaceChildren();
+            for (const row of rows) {
+              const input = document.createElement("input"), label = document.createElement("label");
+              input.type = "checkbox";
+              input.value = row.host;
+              input.checked = groupSelected.has(row.host);
+              label.append(input," " + row.host);
+              groupChoices.append(label);
+            }
+            if (!rows.length) groupChoices.textContent = "Tidak ada host pada halaman ini.";
+            groupPrev.disabled = pageNumber === 0;
+            groupNext.disabled = (pageNumber + 1) * 100 >= response.total;
+            selectedHosts();
+          } catch(err) {
+            if (request !== groupSeq || !groupChoices.isConnected) return;
+            groupChoices.textContent = err.message;
+            groupPrev.disabled = groupPage === 0;
+          }
+        }
+        groupPrev.onclick = () => { selectedHosts(); return loadGroup(groupPage - 1); };
+        groupNext.onclick = () => { selectedHosts(); return loadGroup(groupPage + 1); };
+        $("groupClear").onclick = () => {
+          groupSelected.clear();
+          groupChoices.querySelectorAll("input").forEach(input=>input.checked=false);
+          resetMetrics();
+        };
         let lookup = 0;
         function resetMetrics() {
           lookup++;
@@ -2906,25 +3477,31 @@
           const ticket = ++version;
           const full = scope.value === "full";
           groupBox.hidden = scope.value !== "group";
-          target.closest("label").hidden = !groupBox.hidden;
-          groupChoices.replaceChildren();
-          resetMetrics();
-          if (!groupBox.hidden) {
-            for (const row of data.rows.filter(r=>r.site===picker.value)) {
-              const input = document.createElement("input"), label = document.createElement("label");
-              input.type = "checkbox";
-              input.value = row.host;
-              label.append(input," " + row.host);
-              groupChoices.append(label);
-            }
-            if (!groupChoices.childElementCount) groupChoices.textContent = "Pilih site dengan host di halaman ini.";
+          patternBox.hidden = scope.value !== "full_regex";
+          target.closest("label").hidden = !groupBox.hidden || !patternBox.hidden;
+          if (groupBox.hidden) {
+            groupSeq++;
+            groupSite = null;
+            groupSelected.clear();
+            groupChoices.replaceChildren();
+            resetMetrics();
           }
           box.hidden = !full && scope.value !== "rrd_matrix";
-          $("bookHostLabel").textContent = box.hidden ? "Host (opsional)" : "Host (wajib)";
-          target.placeholder = box.hidden ? "Semua host di site" : "Pilih satu host";
-          $("matrixLegend").textContent = (full ? "Grafik opsional · " : "") + "Pilih 2–8 layanan dengan satuan sama";
-          target.required = !box.hidden;
+          const hostRequired = !box.hidden || scope.value === "rrd";
+          $("bookHostLabel").textContent = hostRequired ? "Host (wajib)" : "Host (opsional)";
+          target.placeholder = hostRequired ? "Pilih satu host" : "Semua host di site";
+          $("matrixLegend").textContent = full ? "Grafik opsional · Pilih 2–8 layanan dengan satuan sama" : "Pilih 1–8 layanan dengan satuan sama";
+          target.required = hostRequired;
           choices.replaceChildren();
+          if (!groupBox.hidden && groupSite !== picker.value) {
+            groupSite = picker.value;
+            groupPage = 0;
+            $("groupPage").textContent = "Halaman 1";
+            groupSelected.clear();
+            groupChoices.replaceChildren();
+            resetMetrics();
+            await loadGroup(0);
+          }
           if (box.hidden) return;
           const row = data.rows.find(r=>r.site===picker.value && r.host===target.value.trim());
           if (!row) { choices.textContent = "Pilih host dari halaman ini."; return; }
@@ -2947,24 +3524,45 @@
         }
         target.oninput = () => { ++version; choices.replaceChildren(); };
         target.onchange = listMetrics;
+        pattern.oninput = () => { patternMetric.value = ""; };
         picker.onchange = () => {
           target.value = "";
-          listMetrics();
+          patternMetric.value = "";
+          groupSite = null;
           $("bookChoices").replaceChildren(...data.rows.filter(r=>r.site===picker.value)
             .map(r=>new Option(r.host,r.host)));
+          return listMetrics();
         };
         scope.onchange = () => {
           $("hostError").textContent = "";
+          dates.hidden = !["alerts", "rrd", "rrd_matrix", "host_sla", "service_sla"].includes(scope.value);
+          if (dateScope !== scope.value) {
+            from.value = through.value = "";
+            dateScope = scope.value;
+          }
+          const combined = ["full", "group", "full_regex"].includes(scope.value);
+          const sla = ["host_sla", "service_sla"].includes(scope.value);
+          metricRangeBox.hidden = !combined && !sla && !["rrd", "rrd_matrix", "alerts"].includes(scope.value);
+          $("metricRangeLabel").textContent = combined ? "Rentang grafik opsional" : "Rentang laporan";
+          dateRangeChanged();
+          for (const option of metricRange.querySelectorAll("option")) {
+            option.hidden = option.disabled = (scope.value === "alerts" && option.hasAttribute("data-metric-only")) ||
+              (sla && option.value.endsWith("d"));
+          }
+          if (metricRange.selectedOptions[0]?.disabled) metricRange.value = "24h";
           $("bookHint").textContent = scope.value === "group" ?
-            "Pilih 2–50 host dari satu site. Untuk grafik pilih 2–8 host dengan layanan numerik aktif bernama dan bersatuan sama. Maksimal 500 layanan dan 10.000 kejadian." :
+            "Pilih 2–50 host dari satu site, termasuk lintas halaman. Untuk grafik pilih 2–8 host dengan layanan numerik aktif bernama dan bersatuan sama. Maksimal 500 layanan dan 10.000 kejadian." :
+            scope.value === "full_regex" ?
+            "Cocokkan maksimal 50 host aktif dalam satu site. Grafik memerlukan 2–8 host dengan layanan numerik aktif bernama dan bersatuan sama." :
             scope.value === "full" ?
             "Ringkasan, status, SLA host dan layanan, serta kejadian. Maksimal 500 layanan dan 10.000 kejadian. Biarkan pilihan grafik kosong untuk lima lembar." :
             scope.value === "rrd_matrix" ?
-            "Rerata per 5 menit. Sel kosong menandakan tidak ada sampel." :
-            scope.value === "host_sla" ? "Maksimal 500 host. Hanya observasi host eksplisit, berlaku hingga 180 detik. DOWN dan UNREACHABLE mengurangi ketersediaan. Tanpa cakupan, persentase kosong." :
-            scope.value === "service_sla" ? "Maksimal 500 layanan aktif. Ketersediaan kosong bila cakupan nol." :
+            "Pilih preset atau maksimal 31 tanggal UTC yang sudah selesai (resolusi harian). Preset di atas 24 jam berhenti pada bucket UTC terakhir yang lengkap. Sel kosong menandakan tidak ada sampel." :
+            scope.value === "rrd" ? "Min, Avg, Peak dan Last. Pilih preset atau isi kedua tanggal UTC (maksimal 31 hari). Rentang tanggal dan preset di atas 24 jam menyertakan bucket arsip utuh. Last hanya memakai sampel mentah. Maksimal 500 layanan numerik pada satu host." :
+            scope.value === "host_sla" ? "Preset 5 menit–24 jam atau 1–31 tanggal UTC selesai. Maksimal 500 host. Hanya observasi host eksplisit, berlaku hingga 180 detik. DOWN dan UNREACHABLE mengurangi ketersediaan. Tanpa cakupan, persentase kosong." :
+            scope.value === "service_sla" ? "Preset 5 menit–24 jam atau 1–31 tanggal UTC selesai. Maksimal 500 layanan aktif; hanya histori mentah. Ketersediaan kosong bila cakupan nol." :
             scope.value === "alerts" ?
-            "Semua kejadian termasuk discovery dan perubahan ACK. Catatan bebas tidak disertakan." :
+            "Pilih preset hingga 30 hari atau isi kedua tanggal UTC untuk maksimal 31 hari. Tanggal UTC menggantikan preset. Discovery dan ACK termasuk. Catatan bebas tidak disertakan." :
             "Layanan aktif pada host enabled. Status terakhir dipisahkan dari penanda STALE dan VANISHED.";
           return listMetrics();
         };
@@ -2975,9 +3573,19 @@
           const button = $("downloadScope");
           if (!picker.value || button.disabled) return;
           const kind = scope.value;
-          const query = new URLSearchParams({site:picker.value,scope:kind==="group"?"full":kind});
-          if (kind === "group") {
-            const names = Array.from(groupChoices.querySelectorAll("input:checked"),i=>i.value);
+          const grouped = kind === "group" || kind === "full_regex";
+          const query = new URLSearchParams({site:picker.value,scope:grouped?"full":kind});
+          if (kind === "full_regex") {
+            if (!pattern.value.trim()) {
+              $("hostError").textContent = "Isi pola nama host.";
+              pattern.focus();
+              return;
+            }
+            query.set("host_regex",pattern.value.trim());
+            const metric = patternMetric.value.trim();
+            if (metric) query.set("metric",metric);
+          } else if (kind === "group") {
+            const names = selectedHosts();
             const metric = $("groupMetric").value.trim();
             if (names.length < 2 || names.length > (metric ? 8 : 50)) {
               $("hostError").textContent = metric ? "Pilih 2–8 host untuk grafik." : "Pilih 2–50 host.";
@@ -2986,15 +3594,40 @@
             query.set("hosts",names.join(","));
             if (metric) query.set("metric",metric);
           } else if (target.value.trim()) query.set("host",target.value.trim());
+          if (["alerts", "rrd", "rrd_matrix", "host_sla", "service_sla"].includes(kind) && (from.value || through.value)) {
+            if (!from.value || !through.value || from.value > through.value) {
+              $("hostError").textContent = "Isi kedua tanggal UTC dengan urutan yang benar.";
+              if (!from.value) from.focus(); else through.focus();
+              return;
+            }
+            if (through.valueAsNumber - from.valueAsNumber >= 31 * 86400000) {
+              $("hostError").textContent = "Rentang tanggal UTC maksimal 31 hari.";
+              through.focus();
+              return;
+            }
+            if (["rrd_matrix", "host_sla", "service_sla"].includes(kind) && through.value >= new Date().toISOString().slice(0,10)) {
+              $("hostError").textContent = kind === "rrd_matrix" ? "Grafik tanggal hanya untuk hari UTC yang sudah selesai." : "SLA tanggal hanya untuk hari UTC yang sudah selesai.";
+              through.focus();
+              return;
+            }
+            query.set("from",from.value);
+            query.set("through",through.value);
+          }
           const picked = Array.from(choices.querySelectorAll("input:checked"));
           if (kind === "rrd_matrix" || (kind === "full" && picked.length)) {
-            if (picked.length < 2 || picked.length > 8 || new Set(picked.map(i=>i.dataset.unit)).size !== 1) {
-              $("hostError").textContent = "Pilih 2–8 layanan dengan satuan sama.";
+            const minimum = kind === "rrd_matrix" ? 1 : 2;
+            if (picked.length < minimum || picked.length > 8 || new Set(picked.map(i=>i.dataset.unit)).size !== 1) {
+              $("hostError").textContent = "Pilih " + minimum + "–8 layanan dengan satuan sama.";
               return;
             }
             query.set("services",picked.map(i=>i.value).join("||"));
           }
-          const controls = [button,picker,target,scope,box,groupBox];
+          const controls = [button,picker,target,scope,box,groupBox,dates,patternBox];
+          const combinedChart = (kind === "full" || grouped) && (query.has("metric") || query.has("services"));
+          if (combinedChart || (["rrd", "rrd_matrix", "alerts", "host_sla", "service_sla"].includes(kind) && !query.has("from"))) {
+            query.set("range",metricRange.value);
+            controls.push(metricRange);
+          }
           controls.forEach(c=>c.disabled=true);
           $("hostError").textContent = "";
           try {
@@ -3007,11 +3640,19 @@
             setTimeout(()=>URL.revokeObjectURL(link.href),10000);
           } catch(err) {
             if (button.isConnected) $("hostError").textContent =
+              kind === "full_regex" && err.message === "API error 400" ? "Periksa pola, jumlah host, dan kesamaan satuan layanan." :
+              kind === "full_regex" && err.message === "API error 404" ? "Host atau layanan numerik aktif tidak ditemukan pada semua hasil pola." :
+              kind === "full_regex" && err.message === "API error 408" ? "Pola terlalu lama diproses. Persempit pola host." :
+              kind === "full_regex" && err.message === "API error 413" ? "Batas laporan terlampaui. Persempit pola host." :
               kind === "group" && err.message === "API error 400" ? "Periksa pilihan host dan satuan layanan bersama." :
               kind === "group" && err.message === "API error 404" ? "Host atau layanan numerik aktif tidak ditemukan di semua host pilihan." :
+              kind === "rrd_matrix" && query.has("from") && err.message === "API error 400" ? "Periksa tanggal UTC yang sudah selesai dan pilihan layanan." :
               err.message === "API error 413" ? "Batas laporan terlampaui. Pilih satu host atau cakupan lain." :
               err.message === "API error 404" ? "Tidak ada data untuk pilihan ini." : err.message;
-          } finally { controls.forEach(c=>c.disabled=false); }
+          } finally {
+            controls.forEach(c=>c.disabled=false);
+            dateRangeChanged();
+          }
         };
         $("reportPrev").onclick=()=>reports(page-1,site);
         $("reportNext").onclick=()=>reports(page+1,site);
@@ -3187,19 +3828,199 @@
       return '<details open id="scanDiff"><summary>Rescan · perubahan status (' + changes.length +
         ')</summary>' + changes.map(x => "<div>" + esc(x) + "</div>").join("") + "</details>";
     }
-    async function discover(id, edit = false, before = null, filter = "", search = "") {
+    async function agentEnrollment(id, host, back) {
+      if (!["operator", "admin"].includes(document.body.dataset.role)) return;
+      const path = "hosts/" + Number(id) + "/agent-enrollment";
+      openHostDialog(`<h2>Identitas agen mTLS</h2><p>${esc(host)}</p>
+        <section id="agentIdentity">
+          <p id="agentEnrollmentStatus" role="status">Memuat status agen…</p>
+          <p id="agentEnrollmentHelp" class="muted"></p>
+          <p id="agentEnrollmentDetail" hidden></p>
+          <div id="agentReceiverInfo" hidden>
+            <p>Receiver mTLS <code id="agentReceiverAddress"></code></p>
+            <p>Bandingkan SHA-256 berikut dengan sidik jari yang ditampilkan agen. Batalkan jika berbeda.</p>
+            <code id="agentReceiverPin" style="overflow-wrap:anywhere"></code>
+          </div>
+          <div id="agentEnrollmentActions"></div>
+          <label id="agentTokenBox" hidden>Token sekali pakai
+            <input id="agentEnrollmentToken" type="text" readonly autocomplete="off" spellcheck="false">
+          </label>
+          <div class="row"><button id="agentEnrollmentRefresh" type="button">Muat ulang</button>
+            <button id="agentEnrollmentBack" type="button">Kembali ke discovery</button></div>
+        </section>`);
+      const root = $("agentIdentity");
+      const dialog = $("modal");
+      const status = $("agentEnrollmentStatus");
+      const detail = $("agentEnrollmentDetail");
+      const receiver = $("agentReceiverInfo");
+      const actions = $("agentEnrollmentActions");
+      const tokenField = $("agentEnrollmentToken");
+      const tokenBox = $("agentTokenBox");
+      const current = () => root.isConnected && dialog.open;
+      const help = $("agentEnrollmentHelp");
+      const tokenTTL = 300;
+      let expiryTimer;
+      function clearToken() {
+        clearTimeout(expiryTimer);
+        tokenField.value = "";
+        tokenBox.hidden = true;
+      }
+      dialog.addEventListener("close", clearToken, {once:true});
+      const refresh = $("agentEnrollmentRefresh");
+      const labels = {
+        unregistered:"Belum terdaftar", pending:"Menunggu agen", registered:"Terdaftar",
+        revoked:"Dicabut", stale:"Konfigurasi berubah", disabled:"Host tidak aktif",
+        invalid:"Sertifikat tidak valid"
+      };
+
+      async function load() {
+        actions.replaceChildren();
+        detail.hidden = true;
+        receiver.hidden = true;
+        $("agentReceiverAddress").textContent = "";
+        $("agentReceiverPin").textContent = "";
+        help.textContent = "";
+        refresh.disabled = true;
+        try {
+          const data = await api(path);
+          if (!current()) return;
+          status.textContent = labels[data.status] || "Status tidak dikenal";
+          if (data.status !== "pending") clearToken();
+          const warning = "Gunakan agen lab terisolasi. Jika agen sudah terhubung ke site lain, jangan daftarkan ulang sebelum isolasi sertifikat antar-site terverifikasi.";
+          switch (data.status) {
+            case "unregistered":
+            case "revoked":
+              help.textContent = warning + " Token sekali pakai berlaku 5 menit.";
+              break;
+            case "pending":
+              help.textContent = warning + " Setelah registrasi, pilih Muat ulang. Menerbitkan token baru membatalkan token sebelumnya.";
+              break;
+            case "registered":
+              help.textContent = "Server menjadwalkan Pull. Kembali ke discovery, pilih Rescan, lalu Accept All setelah layanan ditemukan.";
+              break;
+          }
+          const metadata = [];
+          if (Number.isFinite(data.expires_at)) {
+            metadata.push("Berlaku hingga " + new Date(data.expires_at * 1000).toLocaleString("id-ID"));
+          }
+          if (document.body.dataset.role === "admin" && data.uuid) {
+            metadata.push("UUID " + data.uuid);
+          }
+          detail.textContent = metadata.join(" · ");
+          detail.hidden = !metadata.length;
+          if (document.body.dataset.role !== "admin" || !Number.isInteger(data.revision)) return;
+          const stale = data.status === "stale" && Number.isSafeInteger(data.stale_revision)
+            && data.stale_revision > 0 && data.stale_revision < data.revision;
+          if (stale) {
+            help.textContent = "Sertifikat revisi " + data.stale_revision +
+              " sudah tidak sesuai. Cabut sertifikat lama sebelum menerbitkan token pengganti.";
+          }
+          const kind = ["unregistered", "pending"].includes(data.status) ? "issue"
+            : data.status === "revoked" ? "recover"
+            : (stale || ["registered", "invalid"].includes(data.status)) ? "revoke" : "";
+          if (!kind || (kind !== "issue" && !/^[0-9a-f]{64}$/.test(data.leaf_pin || ""))) return;
+          if (kind !== "revoke" && data.receiver && /^[0-9a-f]{64}$/i.test(data.receiver_pin || "")) {
+            $("agentReceiverAddress").textContent = data.receiver;
+            $("agentReceiverPin").textContent = data.receiver_pin.toUpperCase().match(/../g).join(":");
+            receiver.hidden = false;
+          }
+          const verbs = {issue:"Terbitkan token", recover:"Terbitkan token pengganti", revoke:"Cabut sertifikat"};
+          const button = document.createElement("button");
+          button.type = "button";
+          button.id = "agentEnrollmentAction";
+          button.textContent = stale ? "Cabut sertifikat lama" : verbs[kind];
+          actions.append(button);
+          button.onclick = async () => {
+            if (kind === "revoke" && !confirm("Cabut sertifikat agen untuk " + host + "?")) return;
+            clearToken();
+            button.disabled = refresh.disabled = true;
+            const body = {revision:data.revision};
+            if (stale) body.stale_revision = data.stale_revision;
+            if (kind !== "revoke") body.ttl_seconds = tokenTTL;
+            if (kind !== "issue") body.leaf_pin = data.leaf_pin;
+            const deadline = Date.now() + tokenTTL * 1000;
+            try {
+              const result = await api(path + (kind === "issue" ? "" : "/" + kind), body);
+              if (!current()) return;
+              const remaining = deadline - Date.now();
+              if (remaining > 0 && result && typeof result.token === "string") {
+                expiryTimer = setTimeout(clearToken, remaining);
+                tokenField.value = result.token;
+                tokenBox.hidden = false;
+                tokenField.focus();
+                tokenField.select();
+              }
+              await load();
+            } catch (error) {
+              if (current()) status.textContent = error.status === 409
+                ? "Identitas atau revisi berubah. Muat ulang status agen."
+                : error.message;
+              refresh.disabled = false;
+            }
+          };
+        } catch (error) {
+          clearToken();
+          if (current()) status.textContent = error.status === 404
+            ? "Receiver mTLS lab belum tersedia untuk host ini."
+            : error.message;
+        } finally {
+          refresh.disabled = false;
+        }
+      }
+      refresh.onclick = () => { clearToken(); return load(); };
+      $("agentEnrollmentBack").onclick = () => { clearToken(); back(); };
+      await load();
+    }
+    async function showPullReadiness(path, panel, canDecide, pendingCount, poll, hostRevision) {
+      poll.disabled = true;
+      poll.setAttribute("aria-describedby", panel.id);
+      const unavailable = "Status mTLS belum tersedia. Periksa Identitas agen mTLS lalu pilih Refresh.";
+      try {
+        const {status, revision} = await api(path + "/agent-enrollment");
+        if (!panel.isConnected) return;
+        // Operators receive only the status. Admins can also detect a stale preview.
+        if (canDecide && revision !== hostRevision) {
+          panel.textContent = "Konfigurasi host berubah. Pilih Refresh sebelum Rescan.";
+          return;
+        }
+        poll.disabled = status !== "registered";
+        const states = {
+          unregistered: "Belum terdaftar. Buka Identitas agen mTLS sebelum Rescan.",
+          pending: "Menunggu registrasi agen. Pilih Refresh setelah registrasi selesai.",
+          revoked: "Sertifikat dicabut. Hubungi admin untuk pemulihan identitas.",
+          stale: "Identitas tidak sesuai dengan konfigurasi host. Periksa Identitas agen mTLS.",
+          invalid: "Sertifikat tidak valid. Periksa Identitas agen mTLS.",
+          disabled: "Pemantauan host tidak aktif.",
+          registered: pendingCount
+            ? (canDecide ? "Terdaftar. Tinjau layanan baru sebelum memilih Accept All."
+                         : "Terdaftar. Persetujuan layanan baru memerlukan admin.")
+            : "Terdaftar. Server menjadwalkan Pull. Pilih Rescan untuk memeriksa layanan sekarang.",
+        };
+        panel.textContent = Object.hasOwn(states, status) ? states[status] : unavailable;
+      } catch {
+        if (panel.isConnected) panel.textContent = unavailable;
+      }
+    }
+    async function discover(id, edit = false, before = null, filter = "", search = "", conflictSource = null) {
       const path = "hosts/" + id;
       try {
         const { host: h, services, inventory, cmkagent } = await api(path);
+        if (conflictSource && (!conflictSource.isConnected || !$("modal").open)) return;
         const canDecide = document.body.dataset.role === "admin";
+        const canPoll = canDecide || document.body.dataset.role === "operator";
         const pending = services.filter(s => s.decision === "new" && s.misses === 0);
         if (edit) return editHost(h);
         const active = h.status === "enabled";
         openHostDialog(`<small>Service discovery · ${esc(h.site)} · ${h.mode} · ${h.status}</small><h2>${esc(h.host)}</h2>
  ${["admin","operator"].includes(document.body.dataset.role) ? '<button id="bookOpen">Cardbook</button>' : ""}
+ ${active && canPoll && h.mode === "pull" && h.dynamic_pull_endpoint
+    ? '<p id="pullReadiness" role="status">Memeriksa status mTLS…</p>' : ""}
+ ${cmkagent && h.mode === "pull" && canPoll ? '<button id="agentEnrollmentOpen" type="button">Identitas agen mTLS</button>' : ""}
  <p>Last report · ${h.last_seen ? new Date(h.last_seen).toLocaleString() : "Belum ada laporan"}</p>
+ ${conflictSource?.id === "poll" ? '<p role="alert" id="pollConflict">Rescan ditolak. Periksa status host dan identitas mTLS terbaru. Server tidak mengulang permintaan ini.</p>'
+    : conflictSource ? '<p role="alert" id="acceptConflict">Accept All dibatalkan karena data berubah. Daftar sudah dimuat ulang. Tinjau kembali layanan baru sebelum menyetujui.</p>' : ""}
  ${discoveryDiff(before, services)}\n ${inventoryTree(h, services, inventory)}
- <div class="row"><button id="reloadHost">Refresh</button><button id="editHost">Edit host</button><button id="configHistory" class="admin-only">Riwayat konfigurasi</button>${active && h.mode !== "push" ? '<button id="poll" class="green">Rescan</button>' : ""}</div>
+ <div class="row"><button id="reloadHost">Refresh</button><button id="editHost">Edit host</button><button id="configHistory" class="admin-only">Riwayat konfigurasi</button>${active && canPoll && h.mode !== "push" ? '<button id="poll" class="green">Rescan</button>' : ""}</div>
  ${active && canDecide && pending.length ?
    '<button id="acceptAll" class="green">Accept All (' + pending.length + ')</button>' : ""}
  ${cmkagent ? "<p>cmkagent-rust · Hanya local checks pilihan agen. Accept All mengaktifkan layanan baru yang terdeteksi. Layanan yang diabaikan tetap diabaikan.</p>" : ""}
@@ -3215,6 +4036,10 @@
  <p id="discoveryEmpty" hidden>Tidak ada layanan yang cocok.</p>
  <div class="scroll"><table><thead><tr><th>Service</th><th>Discovery</th><th>Last value</th><th>Status · waktu lokal</th><th>Action</th></tr></thead>
  <tbody id="inventory">${services.map((s, i) => `<tr><td>${s.lifecycle === "active" ? `<button type="button" class="chip" data-history="${i}">${esc(s.name)}</button>` : esc(s.name)}</td><td>${esc(s.lifecycle)}</td><td>${measurement(s)}</td><td>${badge(s.state)} · ${s.seen ? esc(new Date(s.seen).toLocaleString()) : "—"}</td><td>${active && canDecide && s.decision !== "active" && !s.misses ? '<button data-i="' + i + '" data-choice="active" class="chip active">Accept</button> ' : ""}${active && canDecide && s.decision !== "ignored" ? '<button data-i="' + i + '" data-choice="ignored" class="chip">Ignore</button>' : ""}</td></tr>`).join("")}</tbody></table></div>${services.length ? "" : "<p>Menunggu laporan agen.</p>"}`);
+        const readiness = $("pullReadiness");
+        if (readiness) void showPullReadiness(path, readiness, canDecide, pending.length, $("poll"), h.revision);
+        if ($("agentEnrollmentOpen")) $("agentEnrollmentOpen").onclick = () =>
+          agentEnrollment(id, h.site + " / " + h.host, () => discover(id, false, null, filter, search));
         if ($("bookOpen")) $("bookOpen").onclick = () => cardbook(id,h.site+" / "+h.host,() => discover(id,false,null,filter,search));
         if ($("bake")) $("bake").onsubmit = async e => {
           e.preventDefault();
@@ -3267,12 +4092,21 @@
           }
         };
         const update = async (url, body, b) => {
+          if (b.disabled) return;
           b.disabled = true;
+          let saved = false;
           try {
             await api(url, body);
+            saved = true;
             await hosts();
             if ($("modal").open && b.isConnected) await discover(id, false, b.id === "poll" ? services : null, filter, search);
           } catch (e) {
+            if (!b.isConnected || !$("modal").open) return;
+            if (!saved && e.status === 409 && (b.id === "acceptAll" || (b.id === "poll" && readiness))) {
+              // Reload discovery without retrying the poll or accepting a different snapshot.
+              await discover(id, false, null, filter, search, b);
+              return;
+            }
             b.disabled = false;
             hostError(e);
           }
@@ -3283,7 +4117,7 @@
           }, e.currentTarget);
         }
         if ($("poll"))
-          $("poll").onclick = (e) => update(path + "/poll", {}, e.target);
+          $("poll").onclick = (e) => update(path + "/poll", {}, e.currentTarget);
         const table = $("inventory");
         const buttons = $("discoveryFilters").querySelectorAll("button");
         const query = $("discoveryQuery");
@@ -3323,6 +4157,7 @@
         }
         for (const b of buttons) b.onclick = () => applyFilter(b.dataset.life);
         applyFilter(filter);
+        if (conflictSource?.id === "acceptAll" && $("acceptReview")) $("acceptReview").open = true;
         table.onclick = (e) => {
           const b = e.target.closest("button");
           if (!b) return;
@@ -3341,7 +4176,7 @@
           );
         };
       } catch (e) {
-        hostError(e);
+        if (!conflictSource || (conflictSource.isConnected && $("modal").open)) hostError(e);
       }
     }
     let hostPageRows = [];
@@ -3367,16 +4202,164 @@
       }
       const targets = selected.map(({id,revision}) => ({id,revision}));
       openHostDialog(`<h2>Pratinjau folder · ${esc(site)}</h2>
-        <p>${targets.length} host dipilih. Simulasi ini tidak disimpan atau diterapkan.</p>
+        <p>${targets.length} host dipilih. Draf tersimpan per Admin dan pilihan host. Penyimpanan tidak mengaktifkan perubahan.</p>
+        <button id="folderLoad" type="button">Buka draf tersimpan</button>
+        <details><summary>Pohon draf saya</summary>
+          <button type="button" id="treeRefresh">Muat pohon</button>
+          <div id="treePanel"></div>
+        </details>
+        <details><summary>Pohon folder aktif</summary>
+          <p class="muted">Jalur dari aktivasi terakhir tiap host. Termasuk host yang dijeda atau diarsipkan. Definisi bertentangan perlu diperiksa sebelum aktivasi berikutnya.</p>
+          <div class="row"><button type="button" id="activeTreeRefresh">Muat dari awal</button>
+          <button type="button" id="activeTreeNext" disabled>Halaman berikutnya</button></div>
+          <div id="activeTreePanel" aria-live="polite"></div>
+        </details>
+        <div id="folderHistory"></div>
+        <span id="folderNotice" role="status"></span>
         <form id="folderForm">
           <label>Jalur folder <input id="folderPath" placeholder="Wilayah/Cabang" required maxlength="807"></label>
-          <p>Tulis pasangan nama=nilai, pisahkan dengan koma. Nilai pada tingkat lebih dalam menggantikan nilai induk.</p>
+          <p>Tulis pasangan nama=nilai, pisahkan dengan koma. Nilai pada tingkat lebih dalam menggantikan nilai induk. Atribut hw.cpu_pct, hw.memory_pct dan hw.disk_pct memakai WARN/CRIT, misalnya hw.cpu_pct=75/90. Untuk metrik native tambahan gunakan hw.metric.ID=unit/WARN/CRIT, misalnya hw.metric.WiFi=dBm/-70/-80. Untuk local check cmkagent gunakan nama persis, misalnya hw.local.Power Supply (1)=%/75/90. Koma dan tanda sama dengan tidak didukung dalam nama ini. Unit yang didukung adalah %, °C, dBm, ms dan s. Aturan layanan lebih diutamakan. Kalender jam layanan seluruh layanan host dapat diatur dengan hw.service_hours=1-5/08:00/12:00+1-5/13:00/17:00 (hari ISO 1=Senin, 7=Minggu). Pisahkan maksimal empat shift dengan tanda +. Shift pada hari yang sama tidak boleh tumpang tindih. Untuk mengecualikan tanggal lokal, gunakan hw.service_excluded_dates=2026-12-20+2026-12-25 (maksimal 12 tanggal). Isi none untuk mengosongkan daftar warisan.</p>
           <div id="folderLayers"></div>
           <button class="green" id="folderCheck">Periksa hasil</button>
+          <button type="button" id="folderSave" disabled>Simpan draf</button>
+          <button type="button" id="folderActivate" hidden>Aktifkan draf tersimpan</button>
+          <button type="button" id="folderBaseline" disabled>Jadikan hasil sebagai acuan</button>
         </form><div id="folderResult" aria-live="polite"></div>`);
       const form = $("folderForm"), fields = $("folderLayers"), output = $("folderResult");
       const error = $("hostError"), path = $("folderPath");
       let generation = 0;
+      const save = $("folderSave"), load = $("folderLoad"), notice = $("folderNotice");
+      let draftRevision = 0, checkedDraft = null;
+      const activeRefresh = $("activeTreeRefresh"), activeNext = $("activeTreeNext");
+      const activePanel = $("activeTreePanel");
+      let activeCursor = "";
+      async function readActiveTree(after = "") {
+        activeRefresh.disabled = activeNext.disabled = true;
+        activePanel.textContent = "Memuat folder aktif…";
+        try {
+          const data = await api("folder-active?" + new URLSearchParams({site,after}));
+          if (!form.isConnected) return;
+          const rows = data.rows.slice(0,100);
+          activeCursor = data.rows.length > 100 ? rows[rows.length - 1].path : "";
+          activePanel.innerHTML = "<p>Tanpa folder aktif: " + Number(data.unassigned) +
+            " host · Snapshot tiap halaman</p>" + (rows.length ?
+            '<div class="scroll"><table><thead><tr><th>Jalur</th><th>Langsung</th><th>Subtree</th><th>Definisi</th></tr></thead><tbody>' +
+            rows.map(row => '<tr><td>' + esc(row.path) + '</td><td>' + Number(row.direct) +
+              '</td><td>' + Number(row.hosts) + '</td><td>' +
+              (row.conflicting ? 'Bertentangan' : 'Konsisten') + '</td></tr>').join("") +
+            '</tbody></table></div>' : "<p>Belum ada jalur folder pada halaman ini.</p>");
+        } catch (ex) {
+          activeCursor = "";
+          if (form.isConnected) activePanel.textContent = ex.message;
+        } finally {
+          activeRefresh.disabled = false;
+          activeNext.disabled = !activeCursor;
+        }
+      }
+      activeRefresh.onclick = () => readActiveTree();
+      activeNext.onclick = () => readActiveTree(activeCursor);
+      const refreshTree = $("treeRefresh"), panel = $("treePanel");
+      refreshTree.onclick = async () => {
+        refreshTree.disabled = true;
+        panel.replaceChildren();
+        try {
+          const tree = await api("folder-tree",{site});
+          if (!form.isConnected) return;
+          if (!tree.length) {
+            panel.textContent = "Belum ada draf di site ini.";
+            return;
+          }
+          const branches = new Map();
+          for (const row of tree) {
+            for (let depth = 1; depth <= row.path.length; depth++) {
+              const key = row.path.slice(0,depth).join("/");
+              if (!branches.has(key)) branches.set(key,[]);
+              branches.get(key).push(row);
+            }
+          }
+          const options = [...branches.keys()].sort().map(key =>
+            '<option value="' + esc(key) + '">' + esc(key) + '</option>');
+          panel.innerHTML = '<label>Cabang <select id="treeFrom">' + options.join("") +
+            '</select></label><label>Jalur tujuan lengkap <input id="treeTo" placeholder="Wilayah/Baru"></label>' +
+            '<p id="treeImpact"></p><button type="button" id="treeMove">Pindahkan draf</button>';
+          const from = $("treeFrom"), to = $("treeTo"), move = $("treeMove");
+          function showImpact() {
+            const rows = branches.get(from.value);
+            const ids = [...new Set(rows.flatMap(row => row.ids))];
+            $("treeImpact").textContent = rows.length + " draf terdampak · ID host " + ids.join(", ");
+          }
+          from.onchange = showImpact;
+          showImpact();
+          move.onclick = async () => {
+            move.disabled = true;
+            refreshTree.disabled = true;
+            try {
+              const result = await api("folder-tree",{site,source:from.value.split("/"),
+                destination:to.value.trim().split("/"),expected:tree});
+              panel.textContent = result.changed + " draf dipindahkan. Buka kembali draf untuk menyunting.";
+            } catch (ex) {
+              panel.textContent = ex.message + " Periksa induk, tujuan dan revisi draf.";
+            } finally { refreshTree.disabled = false; }
+          };
+        } catch (ex) { panel.textContent = ex.message; }
+        finally { refreshTree.disabled = false; }
+      };
+      const activate = $("folderActivate");
+      activate.onclick = async () => {
+        if (!checkedDraft || activate.hidden || activate.disabled) return;
+        const names = currentPreview.hosts.map(h => h.host).join(", ");
+        if (!confirm("Aktifkan " + currentPreview.path + " untuk " + site + " · " + names + "?")) return;
+        activate.disabled = true;
+        save.disabled = true;
+        load.disabled = true;
+        try {
+          const result = await api("folder-drafts", {site,targets,save:checkedDraft,
+            revision:draftRevision,activate:true});
+          if (form.isConnected) {
+            form.hidden = true;
+            historyPanel.replaceChildren();
+            load.hidden = true;
+            notice.textContent = result.changed + " host diperbarui · aktivasi " + result.activation;
+            if (activePanel.textContent) await readActiveTree();
+          }
+          if (!$("hostView").hidden) await hosts();
+        } catch (ex) {
+          error.textContent = ex.status === 409
+            ? "Aktivasi ditolak. Muat ulang revisi dan periksa definisi yang berbeda pada pohon folder aktif."
+            : ex.message;
+          load.disabled = false;
+          save.disabled = !checkedDraft;
+          activate.disabled = false;
+        }
+      };
+      const baselineButton = $("folderBaseline");
+      let baseline = null;
+      let currentPreview = null;
+      baselineButton.onclick = () => {
+        if (!currentPreview) return;
+        baseline = currentPreview;
+        baselineButton.disabled = true;
+        output.querySelector(".folder-diff")?.remove();
+        baselineButton.textContent = "Acuan tersimpan selama dialog terbuka";
+      };
+      function compareFolders(before, after) {
+        const changes = [];
+        for (const kind of ["tags", "attributes"]) {
+          const oldValues = before.effective[kind], newValues = after.effective[kind];
+          const keys = new Set([...Object.keys(oldValues), ...Object.keys(newValues)]);
+          const describe = entry => entry ? esc(entry.value) + " (" + esc(entry.source) + ")" : "—";
+          for (const key of keys) {
+            const oldEntry = Object.hasOwn(oldValues, key) ? oldValues[key] : null;
+            const newEntry = Object.hasOwn(newValues, key) ? newValues[key] : null;
+            if (oldEntry?.value === newEntry?.value && oldEntry?.source === newEntry?.source) continue;
+            changes.push("<li>" + (kind === "tags" ? "Tag " : "Atribut ") + esc(key) + ": " +
+              describe(oldEntry) + " → " + describe(newEntry) + "</li>");
+          }
+        }
+        return '<section class="folder-diff"><h3>Perbandingan simulasi</h3><p>' +
+          esc(before.path) + " → " + esc(after.path) + "</p>" +
+          (changes.length ? "<ul>" + changes.join("") + "</ul>" : "<p>Nilai dan sumber sama.</p>") + "</section>";
+      }
       const previous = new Map();
       function renderPath() {
         for (const row of fields.children) previous.set(row.dataset.key,
@@ -3400,12 +4383,105 @@
           fields.append(row);
         }
       }
-      function pairs(raw) {
+      function serializePairs(values) {
+        return Object.entries(values).map(([key,value]) => key + "=" + value).join(",");
+      }
+      const historyPanel = $("folderHistory");
+      function fillFolder(draft) {
+        path.value = draft.folders.map(layer => layer.name).join("/");
+        path.dispatchEvent(new Event("input",{bubbles:true}));
+        const layers = [...draft.folders,draft.overrides];
+        Array.from(fields.children).forEach((row,index) => {
+          const [tags,attrs] = row.querySelectorAll("input");
+          tags.value = serializePairs(layers[index].tags);
+          attrs.value = serializePairs(layers[index].attributes);
+        });
+      }
+      function renderHistory(entries) {
+        historyPanel.replaceChildren();
+        if (!entries.length) return;
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "Riwayat aktivasi saya · " + entries.length + " terakhir";
+        details.append(summary);
+        const activeEntry = entries.find(entry => entry.active);
+        for (const entry of entries) {
+          const row = document.createElement("p");
+          row.textContent = "#" + entry.id + " · " + new Date(entry.activated_at).toLocaleString() +
+            " · " + entry.resolved.path + (entry.active ? " · aktif" : " ");
+          if (!entry.active) {
+            const restore = document.createElement("button");
+            restore.type = "button";
+            restore.textContent = "Pratinjau pemulihan";
+            restore.dataset.activation = entry.id;
+            restore.onclick = () => {
+              if (load.disabled || !form.isConnected) return;
+              fillFolder(entry.draft);
+              baseline = activeEntry?.resolved || null;
+              notice.textContent = "Simulasi aktivasi #" + entry.id + ". Tinjau hasil lalu simpan dan konfirmasi aktivasi.";
+              $("folderCheck").click();
+            };
+            row.append(restore);
+          }
+          details.append(row);
+        }
+        historyPanel.append(details);
+      }
+      load.onclick = async () => {
+        const ticket = ++generation;
+        historyPanel.replaceChildren();
+        activate.hidden = true;
+        load.disabled = true;
+        save.disabled = true;
+        error.textContent = "";
+        try {
+          const result = await api("folder-drafts", {site,targets});
+          if (!form.isConnected || ticket !== generation) return;
+          renderHistory(result.history || []);
+          if (!result.draft) {
+            notice.textContent = "Belum ada draf untuk pilihan ini.";
+            save.disabled = !checkedDraft;
+            return;
+          }
+          const draft = result.draft;
+          fillFolder(draft);
+          draftRevision = result.revision;
+          const stale = targets.some(t => !draft.targets.some(old =>
+            old.id === t.id && old.revision === t.revision));
+          notice.textContent = "Draf r" + draftRevision +
+            (stale ? " · Revisi host berubah. Periksa ulang sebelum menyimpan." : " · Periksa hasil sebelum menyimpan.");
+        } catch (ex) { if (ticket === generation) error.textContent = ex.message; }
+        finally { load.disabled = false; }
+      };
+      save.onclick = async () => {
+        if (!checkedDraft || save.disabled) return;
+        const ticket = generation;
+        activate.hidden = true;
+        save.disabled = true;
+        load.disabled = true;
+        error.textContent = "";
+        try {
+          const result = await api("folder-drafts", {site,targets,save:checkedDraft,revision:draftRevision});
+          draftRevision = result.revision;
+          activate.hidden = ticket !== generation;
+          notice.textContent = "Draf r" + draftRevision + " tersimpan." +
+            (ticket === generation ? "" : " Periksa perubahan terbaru.");
+        } catch (ex) { error.textContent = ex.message; }
+        finally {
+          load.disabled = false;
+          save.disabled = !checkedDraft;
+        }
+      };
+      function pairs(raw, attributes = false) {
         const result = Object.create(null);
         if (!raw.trim()) return result;
         for (const pair of raw.split(",")) {
           const at = pair.indexOf("="), key = pair.slice(0,at).trim(), value = pair.slice(at+1).trim();
-          if (at < 1 || !/^[A-Za-z0-9_.-]{1,100}$/.test(key) || !value || key in result)
+          const localName = attributes && key.startsWith("hw.local.") ? key.slice(9) : null;
+          const validKey = localName === null ? /^[A-Za-z0-9_.-]{1,100}$/.test(key) :
+            key.length <= 100 && !!localName && localName.trim() === localName &&
+            !/[\u0000-\u001f\u007f-\u009f,=]/.test(localName);
+          if (at < 1 || !validKey || !value || key in result)
             throw Error("Periksa pasangan nama=nilai dan hindari nama ganda.");
           result[key] = value;
         }
@@ -3413,6 +4489,11 @@
       }
       form.oninput = e => {
         generation++;
+        currentPreview = null;
+        checkedDraft = null;
+        activate.hidden = true;
+        save.disabled = true;
+        baselineButton.disabled = true;
         output.replaceChildren();
         error.textContent = "";
         if (e.target === path) renderPath();
@@ -3422,12 +4503,17 @@
         const ticket = ++generation;
         error.textContent = "";
         output.replaceChildren();
+        currentPreview = null;
+        checkedDraft = null;
+        activate.hidden = true;
+        save.disabled = true;
+        baselineButton.disabled = true;
         renderPath();
         if (!fields.childElementCount) return;
         try {
           const folders = Array.from(fields.children, row => {
             const [tags,attrs] = row.querySelectorAll("input");
-            return {name:row.dataset.name,tags:pairs(tags.value),attributes:pairs(attrs.value)};
+            return {name:row.dataset.name,tags:pairs(tags.value),attributes:pairs(attrs.value,true)};
           });
           const overrides = folders.pop();
           const data = await api("folder-preview",{site,targets,folders,overrides});
@@ -3440,6 +4526,21 @@
             data.hosts.map(h => esc(h.host) + " (r" + Number(h.revision) + ")").join(", ") + "</p>" +
             (rows.length ? '<div class="scroll"><table><thead><tr><th>Jenis</th><th>Nama</th><th>Nilai</th><th>Sumber</th></tr></thead><tbody>' +
             rows.join("") + "</tbody></table></div>" : "<p>Tanpa tag dan atribut.</p>");
+          for (const [service,limits] of Object.entries(data.thresholds || {})) {
+            const line = document.createElement("p");
+            const unit = limits[2] || "%";
+            const sign = limits[0] < limits[1] ? " ≥ " : " ≤ ";
+            const source = service.startsWith("local:") ? "cmkagent" : "native";
+            line.textContent = service + " · mulai laporan " + source + " berikutnya · WARN" + sign +
+              limits[0] + " " + unit + " · CRIT" + sign + limits[1] + " " + unit;
+            output.append(line);
+          }
+          if (baseline) output.insertAdjacentHTML("beforeend", compareFolders(baseline, data));
+          currentPreview = data;
+          checkedDraft = {site,targets,folders,overrides};
+          save.disabled = load.disabled;
+          baselineButton.textContent = baseline ? "Ganti acuan dengan hasil ini" : "Jadikan hasil sebagai acuan";
+          baselineButton.disabled = false;
         } catch (ex) { if (ticket === generation) error.textContent = ex.message; }
       };
       path.focus();
@@ -3505,4 +4606,5 @@
     };
   </script>
 </html>
+
 

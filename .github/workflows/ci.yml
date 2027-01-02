@@ -32,7 +32,27 @@ jobs:
           cargo +1.88.0 fmt --check
           cargo +1.88.0 clippy --locked --all-targets -- -D warnings
           cargo +1.88.0 test --locked
+          python3 tests/test-cmkagent-wire.py
+          python3 tests/test-omv-lab-owner.py
+          python3 tests/test-pull-lab-compose.py
+          python3 tests/test-cmkagent-binary.py --self-test
           python3 scripts/release-check.py 0.3.0
+
+      - name: Exercise OMV lab profile with the CI build
+        if: github.event_name == 'pull_request'
+        run: |
+          sh tests/omv-lab-owner.sh
+          sh scripts/omv-lab.sh start
+          sh scripts/omv-lab.sh check
+          sh tests/omv-recovery.sh
+          docker compose -f compose.omv-lab.yaml down -v
+          sh tests/pull-compose.sh
+
+      - name: Exercise pinned baseline rollback on isolated Compose volumes
+        if: github.event_name == 'pull_request'
+        run: |
+          sh tests/omv-rollback.sh
+          rm .env
 
       - name: Configure Compose
         id: configure
@@ -59,6 +79,16 @@ jobs:
           sh tests/sla.sh | docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U rustmon
           python3 scripts/smoke.py
           node tests/dashboard.cjs
+
+      - name: Measure Chrome rendering with 10,000 synthetic hosts
+        if: github.event_name == 'pull_request'
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          set -a
+          . ./.env
+          set +a
+          docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U rustmon < tests/chrome-fleet.sql
+          node tests/chrome-fleet.cjs
 
       - name: Verify gateway failover on the disposable Compose stack
         run: |
@@ -88,7 +118,9 @@ jobs:
   isolated-benchmark:
     if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Multiple natural 60s lease recovery profiles plus backup/restore.
+    # Keep individual test deadlines and acceptance thresholds unchanged.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -111,15 +143,32 @@ jobs:
         run: |
           export PATH="$(pg_config --bindir):$PATH"
           postgres --version
+          cargo +1.88.0 test --locked --test agent_registration -- --ignored --skip networkless_lab --skip m_tls_fleet_100_distinct_identities_and_faults
           python3 scripts/test-directory.py
           python3 scripts/test-delivery.py
           sh scripts/test-snmp.sh
           sh scripts/test-ha.sh
           sh scripts/test-db-failover.sh
+          sh scripts/test-db-failover.sh primary-crash
+          sh scripts/test-db-failover.sh primary-lagged
           python3 scripts/test-agent-recovery.py
+          python3 scripts/test-agent-network-recovery.py
           sh scripts/test-workers.sh
+          python3 scripts/test-worker-recovery-scale.py
+          python3 scripts/test-benchmark-workbook.py
+          python3 scripts/test-storage-enospc.py
+          python3 scripts/test-storage-enospc.py --fleet
+          python3 scripts/test-storage-enospc.py --backup-destination
+          python3 scripts/test-online-backup.py
+          python3 scripts/test-restore-delivery.py
+          python3 scripts/test-restore-delivery.py --ack-loss
+          python3 scripts/test-restore-delivery.py --smtp-ack-loss
+          python3 scripts/test-pitr.py
+          python3 scripts/test-retention-restore.py
           python3 scripts/benchmark.py
-          python3 scripts/endurance.py smoke
+          python3 scripts/endurance.py smoke | tee "$RUNNER_TEMP/endurance-smoke.jsonl"
+          python3 scripts/verify-endurance.py --smoke "$RUNNER_TEMP/endurance-smoke.jsonl" target/release/server
+          python3 scripts/test-endurance-retention.py
           python3 scripts/test-upgrade.py
           python3 tests/endurance-evidence.py
       - uses: actions/setup-python@v5
@@ -135,3 +184,115 @@ jobs:
           path: target/packages/hwmonitoring-agent-*
           if-no-files-found: error
           retention-days: 14
+
+  isolated-audit-scale:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select expensive audit regression only for relevant tip changes
+        id: scope
+        run: |
+          if ! git rev-parse --verify HEAD^ >/dev/null 2>&1; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif git diff --quiet HEAD^ HEAD -- scripts/test-endurance-scale.py scripts/endurance.py scripts/verify-endurance.py scripts/benchmark.py src/schema.sql src/bin/server.rs Cargo.toml Cargo.lock .github/workflows/ci.yml; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build exact release server for the SQL fixture
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          rustup toolchain install 1.88.0 --profile minimal
+          cargo +1.88.0 build --locked --release --bin server
+      - name: Measure 21.6 million direct-SQL observations in disposable PostgreSQL
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          python3 scripts/test-endurance-scale.py
+
+  isolated-native-agent-scale:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - hosts: 1000
+            profile: spool
+          - hosts: 10000
+            profile: single
+          - hosts: 10000
+            profile: cadence
+          - hosts: 10000
+            profile: spool
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select native fleet regression only for relevant tip changes
+        id: scope
+        run: |
+          if ! git rev-parse --verify HEAD^ >/dev/null 2>&1; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif git diff --quiet HEAD^ HEAD -- scripts/test-agent-network-recovery.py scripts/benchmark.py scripts/benchmark_storage.py scripts/backup_lab.py scripts/benchmark_workbook.py src Cargo.toml Cargo.lock .github/workflows/ci.yml; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build exact release server and native agent
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          rustup toolchain install 1.88.0 --profile minimal
+          cargo +1.88.0 build --locked --release --bin server --bin agent
+      - name: Exercise pinned native agents on isolated loopback
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          if [ "${{ matrix.profile }}" = cadence ]; then
+            python3 scripts/test-agent-network-recovery.py --scale 10000 --cadence
+          elif [ "${{ matrix.hosts }}" = 10000 ] && [ "${{ matrix.profile }}" = spool ]; then
+            python3 scripts/test-agent-network-recovery.py --scale 10000 --spool --restore
+          else
+            python3 scripts/test-agent-network-recovery.py --scale ${{ matrix.hosts }}
+          fi
+
+  isolated-mtls-fleet:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select fleet regression for relevant tip changes
+        id: scope
+        run: |
+          if ! git rev-parse --verify HEAD^ >/dev/null 2>&1; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif git diff --quiet HEAD^ HEAD -- tests/agent_registration.rs tests/agent_registration/fleet.rs src Cargo.toml Cargo.lock .github/workflows/ci.yml; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Exercise 100 distinct synthetic mTLS identities on exact release build
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          rustup toolchain install 1.88.0 --profile minimal
+          export PATH="$(pg_config --bindir):$PATH"
+          cargo +1.88.0 test --locked --release --test agent_registration m_tls_fleet_100_distinct_identities_and_faults -- --ignored --nocapture

@@ -59,7 +59,10 @@ def candidate_recovery(folder, env, sql, restart_cluster):
     from zipfile import ZipFile
 
     queues = ("host_cardbook", "contact_queue", "webhook_queue")
-    preserved = (*queues, "contact_policy", "report_schedule")
+    preserved = (*queues, "contact_policy", "report_schedule",
+                 "agent_registrations", "agent_retired_leaves", "agent_revocation_archive",
+                 "authentication_policy", "google_oidc_identities",
+                 "totp_factors", "totp_recovery_codes")
     report = {}
 
     def manifest():
@@ -67,7 +70,8 @@ def candidate_recovery(folder, env, sql, restart_cluster):
         for table in ("rustmon_migrations", "monitored_hosts", "host_config_history",
                       "checks", "samples", "host_inventory", "events", "local_admin",
                       "notifications", "directory_sessions", "host_observations", "rule_history", "dashboard_layouts", "service_maintenance",
-                      "access_audit", *preserved):
+                      "access_audit", "agent_enrollments", "oidc_login_attempts",
+                      "google_oidc_grants", "google_oidc_sessions", "totp_enrollment_requests", *preserved):
             result[table] = sql(f"""SELECT count(*),md5(string_agg(payload, ',' ORDER BY payload))
                 FROM (SELECT to_jsonb(t)::text AS payload FROM public.{table} t) records""")
         return result
@@ -178,6 +182,28 @@ def candidate_recovery(folder, env, sql, restart_cluster):
             WHERE c.site='queuelab'""")
         if counts != "1|1":
             raise RuntimeError("incomplete queue fixture")
+    from agent_enrollment_lab import exercise as enrollment_lab
+    enrollment_lab(sql)
+    sql("""INSERT INTO google_oidc_identities(issuer,subject,role)
+           VALUES ('https://accounts.google.com','backup-fixture','viewer')""")
+    sql("""INSERT INTO oidc_login_attempts
+        (state_digest,browser_digest,sealed,policy_revision,created_at,expires_at)
+        SELECT decode(repeat('aa',32),'hex'),decode(repeat('bb',32),'hex'),
+               decode(repeat('dd',114),'hex'),revision,now(),now()+interval '5 minutes'
+        FROM authentication_policy WHERE singleton""")
+    sql("""INSERT INTO google_oidc_grants(digest,browser_digest,issuer,subject,policy_revision)
+        SELECT decode(repeat('cc',32),'hex'),decode(repeat('bb',32),'hex'),issuer,subject,1
+        FROM google_oidc_identities WHERE subject='backup-fixture';
+        INSERT INTO google_oidc_sessions(digest,issuer,subject,policy_revision)
+        SELECT decode(repeat('dd',32),'hex'),issuer,subject,1
+        FROM google_oidc_identities WHERE subject='backup-fixture'""")
+    sql("""INSERT INTO totp_factors(provider,subject,generation,sealed,last_step)
+        VALUES ('local','hwadmin',decode(repeat('ee',32),'hex'),decode(repeat('ab',48),'hex'),1);
+        INSERT INTO totp_recovery_codes(generation,digest)
+        VALUES (decode(repeat('ee',32),'hex'),decode(repeat('aa',32),'hex'));
+        INSERT INTO totp_enrollment_requests
+        VALUES ('ldap','pending-fixture',decode(repeat('aa',32),'hex'),decode(repeat('bb',32),'hex'),
+                decode(repeat('cd',48),'hex'),1,now()+interval '10 minutes')""")
     started = time.monotonic()
     if sql("SELECT count(*) FROM access_audit") == "0":
         raise RuntimeError("missing audit evidence before backup")
@@ -236,12 +262,26 @@ def candidate_recovery(folder, env, sql, restart_cluster):
         if sequence_state() != sequences:
             raise RuntimeError("restored sequence values or settings differ from source")
         print(f"PASS restored PostgreSQL sequence state: {len(sequences.splitlines())} sequences")
-        # Invalidate the snapshot's interactive sessions before starting the copy.
+        # Invalidate interactive sessions and unused enrollment tokens from the
+        # snapshot before starting the copy. A backup may predate consumption.
         if sql("SELECT count(*) FROM directory_sessions") == "0":
             raise RuntimeError("expected a pre-backup session")
         sql("DELETE FROM directory_sessions")
         if sql("SELECT count(*) FROM directory_sessions") != "0":
             raise RuntimeError("restored sessions were not cleared")
+        assert sql("SELECT count(*) FROM agent_enrollments") == "3"
+        for table in ("oidc_login_attempts", "google_oidc_grants", "google_oidc_sessions",
+                      "totp_enrollment_requests"):
+            assert sql(f"SELECT count(*) FROM {table}") == "1"
+            sql(f"DELETE FROM {table}")
+            assert sql(f"SELECT count(*) FROM {table}") == "0"
+        print("PASS restored OIDC pending attempts, grants and sessions cleared")
+        sql("DELETE FROM agent_enrollments")
+        assert sql("SELECT count(*) FROM agent_enrollments") == "0"
+        assert sql("SELECT count(*) FROM agent_registrations") == "3"
+        assert sql("SELECT count(*) FROM agent_retired_leaves") == "1"
+        assert sql("SELECT count(*) FROM agent_revocation_archive") == "1"
+        print("PASS restored agent identities preserved and enrollment tokens cleared")
         # Only the restored copy receives this probe, so an accidental reconnect
         # to the original database cannot pass the HTTP test.
         sql("""INSERT INTO monitored_hosts(site,host) VALUES ('restorelab','marker');
@@ -303,7 +343,7 @@ def candidate_recovery(folder, env, sql, restart_cluster):
               f"without re-ingest, restart_probe_seconds={restart_seconds:.3f}")
         after = manifest()
         if any(after[table] != original[table] for table in preserved):
-            raise RuntimeError("restored queue, policy or schedule changed after isolated restart")
+            raise RuntimeError("restored queue, policy, schedule or agent identity changed after isolated restart")
     finally:
         env["PGDATABASE"] = "postgres"
     if manifest() != original or sequence_state() != sequences:
@@ -315,7 +355,24 @@ def candidate_recovery(folder, env, sql, restart_cluster):
 
 
 def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None, restore_candidate=False,
-        local_agent_port=None, relay_ports=None):
+        local_agent_port=None, relay_ports=None, replica_exercise=None, exercise_with_env=None):
+    if replica_exercise is not None:
+        if exercise is not None:
+            raise ValueError("choose one exercise")
+
+        def exercise(first_port, _first_agent, first_admin, sql, _first_server):
+            def with_replica(second_port, _second_agent, second_admin, sql, _second_server):
+                return replica_exercise((first_port, first_admin), (second_port, second_admin), sql)
+
+            return launch(env, sql, with_replica)
+
+    if exercise_with_env is not None:
+        if exercise is not None:
+            raise ValueError("choose one exercise")
+
+        def exercise(port, agent, admin, sql, server):
+            return exercise_with_env(folder, env, port, agent, admin, sql, server)
+
     env = dict(PATH=os.environ["PATH"], LC_ALL="C", PGUSER="postgres", PGHOST=LOCAL,
                PGDATABASE="postgres", PGPORT=str(free_port()), PGPASSWORD=secrets.token_hex(24))
     password = folder / "pw"
@@ -361,12 +418,17 @@ def run(folder, exercise=None, prepare=None, starts=1, verify_restore=None, rest
 def launch(env, sql, exercise, local_agent_port=None, relay_ports=None):
     relays = {}
     if relay_ports is not None:
-        http, smtp = relay_ports
-        if not all(type(p) is int and 0 < p < 65536 for p in (http, smtp)):
+        if len(relay_ports) not in (2, 3) or not all(
+            type(p) is int and 0 < p < 65536 for p in relay_ports
+        ):
             raise ValueError("expected local simulator ports")
+        http, smtp = relay_ports[:2]
         relays = dict(WHATSAPP_URL=f"http://{LOCAL}:{http}/wa",
                       TELEGRAM_URL=f"http://{LOCAL}:{http}/tg",
                       SMTP_URL=f"smtp://{LOCAL}:{smtp}", SMTP_FROM="lab@example.invalid")
+        if len(relay_ports) == 3:
+            relays.update(WEBHOOK_ID="restore-probe",
+                          WEBHOOK_URL=f"http://{LOCAL}:{relay_ports[2]}/events")
     targets = ""
     if local_agent_port is not None:
         assert type(local_agent_port) is int and 0 < local_agent_port < 65536
@@ -453,65 +515,187 @@ def launch(env, sql, exercise, local_agent_port=None, relay_ports=None):
 
 def mixed_load(port, agent, admin, sql, server):
     """Grow a fresh loopback fleet. Each of 20 waves has one API visibility probe."""
-    from io import BytesIO
     from math import ceil
     from threading import Barrier
-    from xml.etree import ElementTree
-    from zipfile import ZipFile
+    from benchmark_workbook import audit_workbook
 
-    def request(path, body=None):
+    def request(path, body=None, stamp=None, expected=None):
         key = agent if body is not None else admin
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        if stamp is not None:
+            assert body is not None
+            headers["x-hw-sample-ms"] = str(stamp)
         with closing(HTTPConnection(LOCAL, port, timeout=60)) as conn:
             conn.request("POST" if body else "GET", "/api/" + path, body, headers)
             response = conn.getresponse()
             raw = response.read()
-            if response.status != (204 if body else 200):
+            if response.status != (expected if expected is not None else (204 if body else 200)):
                 raise RuntimeError(f"{path}: HTTP {response.status}")
             return raw
 
     def name(i):
         return f"lab-{i:05d}"
 
-    def send(i, cpu):
-        payload = json.dumps(dict(site="load", host=name(i), cpu=cpu, memory=33, disk=40,
+    def values(i, cpu):
+        # The triplet is unique for every host in a stage (0..9999).
+        return cpu + i % 10, 33 + i // 10 % 10, i // 100
+
+    def send(i, cpu, stamp=None):
+        cpu_value, memory, disk = values(i, cpu)
+        payload = json.dumps(dict(site="load", host=name(i), cpu=cpu_value, memory=memory, disk=disk,
                                   services={f"queue{k}": k for k in range(27 if skew and i >= 5000 else 7)}))
         begin = time.perf_counter()
-        request("ingest", payload)
+        request("ingest", payload, stamp)
         return begin, 1000 * (time.perf_counter() - begin)
 
-    def writer(offset, first, stop, value, gate):
+    def writer(offset, first, stop, value, stamp, gate):
         gate.wait()
-        return [send(i, value)[1] for i in range(first + offset, stop, 8)]
+        return [send(i, value, stamp) for i in range(first + offset, stop, 8)]
 
-    def view(count, gate):
+    def history_rows(exclude=None):
+        # Full canonical sample rows, including timestamps, units and state.
+        # JSON rows are short and each series has only a few observations here.
+        condition = "" if exclude is None else f" AND s.sample_ms IS DISTINCT FROM {exclude}"
+        return f"""SELECT c.id,count(s.check_id) AS points,
+                   sha256(convert_to(coalesce(string_agg(to_jsonb(s)::text, chr(10)
+                      ORDER BY to_jsonb(s)::text COLLATE "C")
+                      FILTER (WHERE s.check_id IS NOT NULL),''),'UTF8')) AS digest
+                   FROM checks c LEFT JOIN samples s ON c.id=s.check_id{condition}
+                   GROUP BY c.id"""
+
+    def audit_wave(count, cpu, skew, stamp, service_count):
+        # Independent SQL oracle derives the expected full service set and values
+        # from the host index, not from what the HTTP or DB happened to return.
+        assert int(sql(f"SELECT count(*) FROM samples WHERE sample_ms={stamp}")) == service_count
+        current_query = f"""WITH expected AS (
+            SELECT 'lab-'||lpad(i::text,5,'0') AS host,
+                   CASE j WHEN 0 THEN 'CPU' WHEN 1 THEN 'Memory'
+                          WHEN 2 THEN 'Filesystem /' ELSE 'queue'||(j-3)::text END AS service,
+                   CASE j WHEN 0 THEN {cpu}+i%10 WHEN 1 THEN 33+(i/10)%10
+                          WHEN 2 THEN i/100 ELSE j-3 END AS value
+            FROM generate_series(0,{count-1}) i
+            CROSS JOIN LATERAL generate_series(0,
+                 CASE WHEN {str(skew).lower()} AND i>=5000 THEN 29 ELSE 9 END) j
+        ), current_checks AS (
+            SELECT id,host,service,value,decision FROM checks WHERE site='load'
+        )
+        SELECT count(*) FROM expected e FULL JOIN current_checks c USING(host,service)
+        LEFT JOIN samples s ON s.check_id=c.id AND s.sample_ms={stamp}
+        WHERE e.host IS NULL OR c.id IS NULL OR c.decision<>'active'
+           OR s.check_id IS NULL OR c.value IS DISTINCT FROM e.value::float8
+           OR s.value IS DISTINCT FROM e.value::float8"""
+        history_query = f"""WITH wave_after AS ({history_rows(stamp)})
+            SELECT count(*) FROM wave_baseline b FULL JOIN wave_after a USING(id)
+            WHERE b.id IS NULL OR a.id IS NULL OR a.points<>b.points OR a.digest<>b.digest"""
+
+        def verify():
+            mismatch = sql(current_query)
+            assert mismatch == "0", f"current/stamped sample mismatch: {mismatch}"
+            mismatch = sql("SET timezone='UTC'; " + history_query)
+            assert mismatch == "0", f"prior history mismatch: {mismatch}"
+
+        verify()
+        if count == 1000:
+            # Negative checks in rollback-only transactions. A changed number,
+            # with the same count, must be rejected by both independent gates.
+            for condition, query in (
+                (f"sample_ms={stamp}", current_query),
+                (f"sample_ms IS DISTINCT FROM {stamp}", history_query),
+            ):
+                mismatch = sql(f"""BEGIN; SET LOCAL timezone='UTC';
+                    UPDATE samples SET value=value+1 WHERE ctid=(
+                        SELECT ctid FROM samples WHERE {condition} LIMIT 1);
+                    {query}; ROLLBACK;""")
+                assert int(mismatch) == 1, f"same-count corruption not detected: {mismatch}"
+            verify()
+            print("PASS same-count wave and historical value corruption rejected; transactions rolled back", flush=True)
+
+    def view(count, first, gate):
         gate.wait()
         begin = time.perf_counter()
         result = json.loads(request("dashboard?site=load"))
         elapsed = 1000 * (time.perf_counter() - begin)
         assert (result["hosts"], result["matches"], len(result["rows"])) == (count, service_count, 50)
-        return elapsed
+        page = first // 50
+        offset = page * 50
+        begin = time.perf_counter()
+        hosts = json.loads(request(f"hosts?site=load&status=enabled&page={page}"))
+        host_ms = 1000 * (time.perf_counter() - begin)
+        assert [h["host"] for h in hosts] == [name(i) for i in range(offset, min(count, offset + 51))]
+        assert all(h["site"] == "load" for h in hosts)
+        begin = time.perf_counter()
+        exact = json.loads(request("hosts?site=load&q=" + name(first)))
+        filter_ms = 1000 * (time.perf_counter() - begin)
+        assert len(exact) == 1 and exact[0]["host"] == name(first) and exact[0]["site"] == "load"
+        return elapsed, host_ms, filter_ms
 
-    def workbook(gate):
+    def workbook(gate, first, width, cpu, skew, previous):
+        # Cover the active write wave, including dense hosts in the final profile.
+        # 5*10 + 15*30 reaches the exact 500-service export limit.
+        if not skew:
+            selected = list(range(first, first + 20))
+        elif first < 5000:
+            offset = (first // width) * 15
+            selected = list(range(first, first + 5)) + list(range(5000 + offset, 5015 + offset))
+        else:
+            offset = ((first - 5000) // width) * 5
+            selected = list(range(offset, offset + 5)) + list(range(first, first + 15))
+        expected = {}
+        for i in selected:
+            baseline = 20 if (skew and i >= 5000) or i >= previous else cpu - 1
+            cpus = {cpu} if i < first else {baseline} if i >= first + width else {baseline, cpu}
+            readings = {"CPU": {values(i, v)[0] for v in cpus},
+                        "Memory": {values(i, cpu)[1]}, "Filesystem /": {values(i, cpu)[2]}}
+            readings.update({f"queue{k}": {k} for k in range(27 if skew and i >= 5000 else 7)})
+            expected.update({("load", name(i), service): allowed for service, allowed in readings.items()})
+        assert len(expected) == (500 if skew else 200)
+        hosts = ",".join(name(i) for i in selected)
         gate.wait()
-        hosts = ",".join(name(i) for i in range(20))
         begin = time.perf_counter()
         data = request("reports/xlsx?scope=full&site=load&hosts=" + hosts)
-        elapsed = 1000 * (time.perf_counter() - begin)
-        with ZipFile(BytesIO(data)) as book:
-            assert book.testzip() is None
-            root = ElementTree.fromstring(book.read("xl/worksheets/sheet2.xml"))
-            rows = root.findall(".//{*}row")[1:]
-            assert len(rows) == 200
-            assert {r.findall(".//{*}t")[1].text for r in rows} == {name(i) for i in range(20)}
-        return elapsed
+        end = time.perf_counter()
+        verified = audit_workbook(data, expected)
+        return begin, end, verified
 
     def stats(values):
         ordered = sorted(values)
+        assert ordered and ordered[0] >= 0
         return dict(n=len(values), p95_ms=round(ordered[ceil(len(values)*.95)-1], 3),
+                    p99_ms=round(ordered[ceil(len(values)*.99)-1], 3),
                     max_ms=round(ordered[-1], 3))
 
+    # Measure the disposable Linux runner at stage boundaries. RSS summed over
+    # PostgreSQL processes can count shared pages repeatedly, so report it separately.
+    def memory_fields(path):
+        return {line.split(":")[0]: int(line.split()[1])
+                for line in path.read_text().splitlines() if line.startswith(("VmRSS:", "VmHWM:", "MemTotal:", "MemAvailable:"))}
+
+    def resources():
+        from shutil import disk_usage
+        rust = memory_fields(Path(f"/proc/{server.pid}/status"))
+        assert 0 < rust["VmRSS"] <= rust["VmHWM"]
+        system = memory_fields(Path("/proc/meminfo"))
+        pids = sql("SELECT pid FROM pg_stat_activity WHERE pid<>pg_backend_pid()").splitlines()
+        backend_rss, sampled = 0, 0
+        for pid in pids:
+            try:
+                fields = memory_fields(Path(f"/proc/{int(pid)}/status"))
+                backend_rss += fields["VmRSS"]
+                sampled += 1
+            except (FileNotFoundError, PermissionError, KeyError):
+                # A backend can exit between the SQL snapshot and /proc read.
+                continue
+        data_dir = Path(sql("SHOW data_directory"))
+        disk = disk_usage(data_dir)
+        return dict(rust_rss_kib=rust["VmRSS"], rust_peak_kib=rust["VmHWM"],
+                    postgres_backend_rss_kib_sum=backend_rss, postgres_backends_sampled=sampled,
+                    postgres_backends_observed=len(pids), db_bytes=int(sql("SELECT pg_database_size(current_database())")),
+                    runner_ram_kib=system["MemTotal"], runner_available_kib=system["MemAvailable"],
+                    data_filesystem_free_bytes=disk.free)
+
+    binary_sha256 = hashlib.sha256(SERVER.read_bytes()).hexdigest()
     previous = 0
+    previous_stamp = 0
     with ThreadPoolExecutor(10) as pool:
         for count, cpu, skew in ((1000, 31, False), (5000, 32, False),
                                  (10000, 33, False), (10000, 34, True)):
@@ -520,46 +704,84 @@ def mixed_load(port, agent, admin, sql, server):
             list(pool.map(lambda i: send(i, 20), range(5000 if skew else previous, count)))
             sql("UPDATE checks SET decision='active' WHERE decision='new'; ANALYZE checks")
             before = int(sql("SELECT count(*) FROM samples"))
-            sql("""CREATE TABLE wave_baseline AS SELECT c.id,count(s.check_id) AS points
-                FROM checks c LEFT JOIN samples s ON c.id=s.check_id GROUP BY c.id""")
+            sql("SET timezone='UTC'; CREATE TABLE wave_baseline AS " + history_rows())
             assert int(sql("SELECT count(*) FROM wave_baseline")) == service_count
             width = count // 20
             ingest, visible, search, dashboard, books = [], [], [], [], []
+            host_list, host_filter = [], []
+            verified_workbook_rows, overlapping_workbooks = 0, 0
+            resource_before = resources()
+            stamp = int(time.time() * 1000)
+            assert stamp > previous_stamp
+            assert sql(f"SELECT count(*) FROM samples WHERE sample_ms={stamp}") == "0"
             for first in range(0, count, width):
                 gate = Barrier(11, timeout=30)
-                tasks = [pool.submit(writer, n, first+1, first+width, cpu, gate) for n in range(8)]
-                overview = pool.submit(view, count, gate)
-                report = pool.submit(workbook, gate)
+                tasks = [pool.submit(writer, n, first+1, first+width, cpu, stamp, gate) for n in range(8)]
+                overview = pool.submit(view, count, first, gate)
+                report = pool.submit(workbook, gate, first, width, cpu, skew, previous)
                 gate.wait()
-                started, latency = send(first, cpu)
+                started, latency = send(first, cpu, stamp)
                 ingest.append(latency)
                 begin = time.perf_counter()
                 result = json.loads(request("dashboard?site=load&q=" + name(first) + "%20CPU"))
                 end = time.perf_counter()
                 row, = result["rows"]
                 assert result["matches"] == 1 and row["host"] == name(first)
-                assert row["service"] == "CPU" and row["value"] == cpu
+                assert row["service"] == "CPU" and row["value"] == values(first, cpu)[0]
                 visible.append(1000 * (end - started))
                 search.append(1000 * (end - begin))
-                dashboard.append(overview.result())
-                books.append(report.result())
+                dashboard_ms, host_ms, filter_ms = overview.result()
+                dashboard.append(dashboard_ms)
+                host_list.append(host_ms)
+                host_filter.append(filter_ms)
+                book_begin, book_end, verified = report.result()
+                books.append(1000 * (book_end - book_begin))
+                verified_workbook_rows += verified
+                writes = [(started, latency)]
                 for task in tasks:
-                    ingest.extend(task.result())
+                    batch = task.result()
+                    writes.extend(batch)
+                    ingest.extend(ms for _, ms in batch)
+                assert any(start < book_end and start + ms / 1000 > book_begin
+                           for start, ms in writes), "XLSX fetch did not overlap acknowledged ingest"
+                overlapping_workbooks += 1
             assert len(ingest) == count and server.poll() is None
             assert int(sql("SELECT count(*) FROM samples")) - before == service_count
-            # Every active service in the measured wave must gain exactly one sample.
-            mismatch = sql("""SELECT count(*) FROM (
-                SELECT b.id FROM wave_baseline b LEFT JOIN samples s ON b.id=s.check_id
-                GROUP BY b.id,b.points HAVING count(s.check_id) <> b.points+1
-                ) bad""")
-            assert mismatch == "0", mismatch
+            audit_started = time.perf_counter()
+            audit_wave(count, cpu, skew, stamp, service_count)
+            audit_seconds = round(time.perf_counter() - audit_started, 3)
             sql("DROP TABLE wave_baseline")
+            if skew:
+                # The same fixture proves overflow is rejected, not truncated.
+                oversized = list(range(6)) + list(range(5000, 5015))
+                request("reports/xlsx?scope=full&site=load&hosts=" +
+                        ",".join(name(i) for i in oversized), expected=413)
+                print("PASS 510-service workbook rejected HTTP 413", flush=True)
+            resource_after = resources()
+            assert len(host_list) == len(host_filter) == len(books) == overlapping_workbooks == 20
+            assert verified_workbook_rows == 20 * (500 if skew else 200)
+            host_stats, filter_stats, visible_stats = stats(host_list), stats(host_filter), stats(visible)
+            dashboard_stats, search_stats = stats(dashboard), stats(search)
+            targets = dict(host_list_p95=host_stats["p95_ms"] <= 1500,
+                           host_filter_p95=filter_stats["p95_ms"] <= 1000,
+                           visibility_p95=visible_stats["p95_ms"] <= 30000,
+                           dashboard_p95=dashboard_stats["p95_ms"] <= 1500,
+                           exact_search_p95=search_stats["p95_ms"] <= 1000)
             print(json.dumps(dict(profile="concurrent", hosts=count, services=service_count,
                                   services_per_host=[10, 30] if skew else [10],
-                                  ingest=stats(ingest), probe_to_dashboard=stats(visible),
-                                  exact_search=stats(search), dashboard=stats(dashboard),
-                                  xlsx=stats(books))), flush=True)
+                                  binary_sha256=binary_sha256, runner_logical_cpus=os.cpu_count(),
+                                  ingest=stats(ingest), probe_to_dashboard=visible_stats,
+                                  exact_search=search_stats, dashboard=dashboard_stats,
+                                  xlsx=stats(books), verified_workbook_service_rows=verified_workbook_rows,
+                                  overlapping_workbooks=overlapping_workbooks, host_list=host_stats, host_filter=filter_stats,
+                                  resources_before=resource_before, resources_after=resource_after,
+                                  targets=targets, wave_sample_ms=stamp,
+                                  verified_wave_samples=service_count,
+                                  prior_history_digest_matches=True,
+                                  audit_seconds=audit_seconds)), flush=True)
+            assert all(targets.values()), f"concurrent latency budget failed: {targets}"
             previous = count
+            previous_stamp = stamp
 
 
 def stamped_push(port, agent, host, stamp, cpu, replay=False, expected=204):
@@ -789,7 +1011,10 @@ def operator_lab(port, agent, operator, sql, server, env):
 
 
 if __name__ == "__main__":
-    for scenario in (storage_lab, disconnect_lab):
+    from benchmark_network import network_fault_lab, network_fault_scale_lab
+    from benchmark_storage import storage_fleet_lab, storage_fleet_scale_lab
+
+    for scenario in (storage_lab, disconnect_lab, network_fault_lab, network_fault_scale_lab, storage_fleet_lab, storage_fleet_scale_lab):
         with tempfile.TemporaryDirectory() as directory:
             run(Path(directory), scenario)
     with tempfile.TemporaryDirectory() as directory:

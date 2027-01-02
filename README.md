@@ -1095,3 +1095,36 @@ dipertahankan. Catatan rilis dan batasan penerapan tersedia di RELEASE.md.
 
 Uji ketahanan 24 jam untuk 10.000 host ditunda. Kapasitas berkelanjutan
 pada beban tersebut belum terverifikasi.
+
+## PKI Pull LAN untuk lab sintetis
+
+Khusus lab terisolasi, image kandidat 0.3.0 menyediakan perintah
+`server provision-pull-lab-pki`. Gunakan profil Compose Pull lab yang
+dibatasi jaringan internal dan pin image hasil build. Contoh berikut hanya
+untuk lab dengan receiver sintetis `192.168.250.20`, bukan jaringan
+produksi atau agen yang sudah terdaftar. Jalankan di lab baru.
+
+```sh
+set -eu
+umask 077
+LAB_IMAGE=$(docker image inspect -f '{{.Id}}' "hwmonitoring:omv-lab-$(git rev-parse --short=12 HEAD)")
+LAB_WORK=$(mktemp -d)
+export LAB_SERVER_PKI="$LAB_WORK/pki"
+mkdir -m 0700 "$LAB_SERVER_PKI"
+sudo chown 10001:10001 "$LAB_SERVER_PKI"
+docker run --rm --pull never --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges \
+  --mount "type=bind,src=$LAB_SERVER_PKI,dst=/run/pull" \
+  --entrypoint server "$LAB_IMAGE" \
+  provision-pull-lab-pki /run/pull 192.168.250.20 > "$LAB_WORK/pins.env"
+```
+
+Perintah menghasilkan tiga pin SHA-256 (`LAB_CA_PIN`, `LAB_POLLER_PIN`,
+`LAB_RECEIVER_PIN`) serta direktori `ca`, `poller` dan `receiver`.
+Gunakan nilai pin untuk profil lab; pasang PKI secara read-only saat server
+berjalan. Jaga direktori privat, jangan commit atau bagikan kunci privat,
+dan jangan tambahkan CA lab ke trust store produksi. Jika provisioning
+gagal, gunakan direktori lab baru, bukan direktori yang sudah berisi
+identitas. Untuk subnet alternatif, IP receiver harus cocok dengan profil
+yang dibuat melalui `scripts/render-pull-lab.py`. Tidak ada perubahan mode
+host otomatis atau pengiriman data keluar.

@@ -58,26 +58,28 @@ pub async fn record(
     Ok(Code::NO_CONTENT)
 }
 
-pub const SUMMARY: &str = "WITH targets AS MATERIALIZED (
+pub const SUMMARY: &str = "WITH bounds AS (
+    SELECT coalesce((($4::text::date+1)::timestamp AT TIME ZONE 'UTC'),now()) AS ends
+), targets AS MATERIALIZED (
     SELECT id,site,host FROM monitored_hosts
     WHERE site=$1 AND ($2::text IS NULL OR host=ANY(string_to_array($2,','))) LIMIT 501
 )
-SELECT t.site,t.host,to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),
+SELECT t.site,t.host,to_char(b.ends AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),
     up::float8,down::float8,unreachable::float8,
-    (86400-up-down-unreachable)::float8,
-    ((up+down+unreachable)*100/86400)::float8,
+    ($3::int-up-down-unreachable)::float8,
+    ((up+down+unreachable)*100/$3::int)::float8,
     (up*100/nullif(up+down+unreachable,0))::float8
-FROM targets t CROSS JOIN LATERAL (
+FROM targets t CROSS JOIN bounds b CROSS JOIN LATERAL (
     SELECT coalesce(sum(duration) FILTER (WHERE state='UP'),0) AS up,
            coalesce(sum(duration) FILTER (WHERE state='DOWN'),0) AS down,
            coalesce(sum(duration) FILTER (WHERE state='UNREACHABLE'),0) AS unreachable
     FROM (
         SELECT state,greatest(0,extract(epoch FROM
-          least(lead(observed_at,1,now()) OVER (ORDER BY observed_at,id),
+          least(lead(observed_at,1,b.ends) OVER (ORDER BY observed_at,id),
                 observed_at+interval '180 seconds')
-          - greatest(observed_at,now()-interval '24 hours'))) AS duration
+          - greatest(observed_at,b.ends-make_interval(secs=>$3::int)))) AS duration
         FROM host_observations WHERE host_id=t.id
-          AND observed_at BETWEEN now()-interval '24 hours 180 seconds' AND now()
+          AND observed_at BETWEEN b.ends-make_interval(secs=>$3::int+180) AND b.ends
           AND (SELECT count(*) FROM targets)<=500
     ) spans
 ) totals ORDER BY t.host";

@@ -47,6 +47,137 @@ def seed(sql, commit, revision):
             COMMIT;""")
 
 
+def verify_oidc_attempts(sql):
+    state = "decode(repeat('aa',32),'hex')"
+    browser = "decode(repeat('bb',32),'hex')"
+    other = "decode(repeat('cc',32),'hex')"
+    sealed = "decode(repeat('dd',114),'hex')"
+    stage = f"SELECT stage_oidc_attempt({state},{browser},{sealed},300)"
+    consume = f"SELECT count(*) FROM consume_oidc_attempt({state},{browser})"
+    assert sql(stage) == "f"
+    sql("UPDATE authentication_policy SET totp_enabled=true")
+    assert sql(stage) == "f"
+    sql("UPDATE authentication_policy SET google_oidc_enabled=true,totp_enabled=false")
+    assert sql(stage) == "t"
+    assert sql(stage) == "f"
+    assert sql(f"SELECT count(*) FROM consume_oidc_attempt({state},{other})") == "0"
+    assert sql(f"SELECT count(*) FROM consume_oidc_attempt({other},{browser})") == "0"
+    assert sql(consume) == "1"
+    assert sql(consume) == "0"
+    assert sql(stage) == "t"
+    sql("UPDATE authentication_policy SET revision=revision+1")
+    assert sql(consume) == "0"
+    sql("""UPDATE oidc_login_attempts SET policy_revision=2,
+           created_at=now()-interval '6 minutes',expires_at=now()-interval '1 minute'""")
+    assert sql(consume) == "0"
+    sql("DELETE FROM oidc_login_attempts")
+    sql("UPDATE authentication_policy SET google_oidc_enabled=false,revision=1")
+    print("PASS OIDC attempt policy, browser binding, replay and expiry")
+
+
+def verify_google_identity(sql):
+    issuer = "'https://accounts.google.com'"
+    subject = "'Fixture-01'"
+    lookup = f"SELECT coalesce(google_oidc_role({issuer},{subject},1),'denied')"
+    assert sql(lookup) == "denied"
+    sql(f"""DO $check$
+        BEGIN
+            INSERT INTO google_oidc_identities(issuer,subject,role)
+            VALUES ({issuer},'forbidden-admin','admin');
+            RAISE EXCEPTION 'OIDC allowlist accepted administrative role';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END $check$""")
+    sql(f"INSERT INTO google_oidc_identities(issuer,subject,role) VALUES ({issuer},{subject},'operator')")
+    assert sql(lookup) == "denied"
+    sql("UPDATE authentication_policy SET google_oidc_enabled=true")
+    assert sql(lookup) == "operator"
+    assert sql(f"SELECT coalesce(google_oidc_role({issuer},{subject},2),'denied')") == "denied"
+    assert sql(f"SELECT coalesce(google_oidc_role({issuer},'fixture-01',1),'denied')") == "denied"
+    assert sql(f"SELECT coalesce(google_oidc_role('https://example.invalid',{subject},1),'denied')") == "denied"
+    sql("UPDATE google_oidc_identities SET enabled=false")
+    assert sql(lookup) == "denied"
+    sql("DELETE FROM google_oidc_identities")
+    sql("UPDATE authentication_policy SET google_oidc_enabled=false")
+    print("PASS explicit Google issuer and subject mapping at current policy revision")
+
+
+def verify_google_session(sql):
+    from concurrent.futures import ThreadPoolExecutor
+
+    issuer = "'https://accounts.google.com'"
+    subject = "'session-fixture'"
+    grant = "decode(repeat('aa',32),'hex')"
+    browser = "decode(repeat('bb',32),'hex')"
+    wrong = "decode(repeat('cc',32),'hex')"
+    session = "decode(repeat('dd',32),'hex')"
+    stage = f"SELECT stage_google_grant({grant},{browser},{issuer},{subject},1)"
+    consume = f"SELECT consume_google_grant({grant},{browser},{session})"
+    lookup = f"SELECT subject,role FROM google_session_identity({session})"
+    sql(f"INSERT INTO google_oidc_identities(issuer,subject,role) VALUES ({issuer},{subject},'viewer')")
+    assert sql(stage) == "f"
+    sql("UPDATE authentication_policy SET google_oidc_enabled=true,totp_enabled=true")
+    assert sql(stage) == "t"
+    assert sql(consume) == "f"
+    sql("UPDATE authentication_policy SET totp_enabled=false")
+    assert sql(stage) == "f"
+    assert sql(f"SELECT consume_google_grant({grant},{wrong},{session})") == "f"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(sql, [consume, consume])) == ["f", "t"]
+    assert sql(consume) == "f"
+    assert sql(lookup) == "session-fixture|viewer"
+    sql("UPDATE authentication_policy SET totp_enabled=true")
+    assert sql(lookup) == ""
+    sql("UPDATE authentication_policy SET totp_enabled=false,revision=2")
+    assert sql(lookup) == ""
+    assert sql(stage) == "f"
+    sql("UPDATE authentication_policy SET revision=1")
+    assert sql(stage) == "t"
+    sql("UPDATE google_oidc_grants SET expires_at=now()-interval '1 second'")
+    assert sql(consume) == "f"
+    sql("UPDATE google_oidc_sessions SET expires_at=now()-interval '1 second'")
+    assert sql(lookup) == ""
+    sql(f"DELETE FROM google_oidc_identities WHERE issuer={issuer} AND subject={subject}")
+    assert sql("SELECT count(*) FROM google_oidc_sessions") == "0"
+    assert sql("SELECT count(*) FROM google_oidc_grants") == "0"
+    sql("UPDATE authentication_policy SET google_oidc_enabled=false")
+    print("PASS Google session handoff binding, single use, expiry and policy revocation")
+
+
+def verify_totp_storage(sql):
+    from concurrent.futures import ThreadPoolExecutor
+
+    generation = "decode(repeat('ee',32),'hex')"
+    wrong_generation = "decode(repeat('ff',32),'hex')"
+    digest = "decode(repeat('aa',32),'hex')"
+    current = "floor(extract(epoch FROM clock_timestamp())/30)::bigint"
+    sql(f"""INSERT INTO totp_factors(provider,subject,generation,sealed)
+          VALUES ('local','hwadmin',{generation},decode(repeat('12',48),'hex'));
+        INSERT INTO totp_recovery_codes(generation,digest) VALUES ({generation},{digest})""")
+    use_code = f"SELECT consume_totp_recovery('local','hwadmin',{generation},{digest},1)"
+    sql("UPDATE authentication_policy SET google_oidc_enabled=true")
+    assert sql(use_code) == "f"
+    sql("UPDATE authentication_policy SET google_oidc_enabled=false,totp_enabled=true")
+    assert sql(f"SELECT consume_totp_step('local','hwadmin',{wrong_generation},{current},1)") == "f"
+    assert sql(f"SELECT consume_totp_step('local','hwadmin',{generation},{current}-3,1)") == "f"
+    assert sql(f"SELECT consume_totp_step('local','hwadmin',{generation},{current}+3,1)") == "f"
+    step = sql(f"SELECT {current}")
+    use_step = f"SELECT consume_totp_step('local','hwadmin',{generation},{step},1)"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(sql, [use_step, use_step])) == ["f", "t"]
+    assert sql(use_step) == "f"
+    assert sql(f"SELECT consume_totp_recovery('ldap','hwadmin',{generation},{digest},1)") == "f"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(sql, [use_code, use_code])) == ["f", "t"]
+    sql(f"INSERT INTO totp_recovery_codes(generation,digest) VALUES ({generation},{digest})")
+    sql("UPDATE authentication_policy SET revision=2")
+    assert sql(use_step) == "f"
+    assert sql(use_code) == "f"
+    assert sql(f"SELECT consume_totp_recovery('local','hwadmin',{generation},{digest},2)") == "t"
+    sql("DELETE FROM totp_factors")
+    sql("UPDATE authentication_policy SET totp_enabled=false,revision=1")
+    print("PASS TOTP enrollment binding, accepted window, replay and one-time recovery codes")
+
+
 def verify_restore(sql):
     result = sql("""SELECT (SELECT max(revision) FROM rustmon_migrations),
         h.alias,c.ack,c.rule_warn,c.rule_crit,s.value,b.revision,
@@ -104,11 +235,19 @@ def verify(port, token, admin, sql, server, revision):
         raise RuntimeError("legacy data changed")
     if sql("SELECT alias FROM monitored_hosts WHERE host='legacy'") != "Before upgrade":
         raise RuntimeError("host alias changed")
-    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27)") != "11":
+    if sql(f"SELECT count(*) FROM rustmon_migrations WHERE revision IN ({revision},18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49)") != "33":
         raise RuntimeError("missing migrations")
+    if request("auth-policy", admin) != {
+        "revision": 1, "google_oidc_enabled": False, "totp_enabled": False
+    }:
+        raise RuntimeError("expected both candidate login providers to be disabled")
     if request("local-admin", admin) != {"setup": True}:
         raise RuntimeError("expected uninitialized local admin after legacy upgrade")
     if revision == 15:
+        verify_oidc_attempts(sql)
+        verify_google_identity(sql)
+        verify_google_session(sql)
+        verify_totp_storage(sql)
         verify_export(request("checks/1/xlsx?days=1", admin))
         saved = sql("""SELECT b.revision,b.contacts->'pic'->>'email',q.attempts,
             q.digest_at IS NULL AND q.items IS NULL AND NOT q.escalation,
@@ -375,17 +514,43 @@ def poll_window_check(sql):
         CREATE FUNCTION pg_temp.targets() RETURNS text[] LANGUAGE SQL AS $targets$
             SELECT array_agg('window/node-'||n) FROM generate_series(1,10000) n WHERE n<>6
         $targets$;
-        PREPARE take_hosts(text[]) AS """ + claim + """;
-        EXECUTE take_hosts(pg_temp.targets());
-        EXECUTE take_hosts(pg_temp.targets());
+        PREPARE take_hosts(text[],text,text[],text[]) AS """ + claim + """;
+        EXECUTE take_hosts(pg_temp.targets(), '', ARRAY[]::text[], ARRAY[]::text[]);
+        EXECUTE take_hosts(pg_temp.targets(), '', ARRAY[]::text[], ARRAY[]::text[]);
         SELECT count(*) FROM monitored_hosts WHERE next_poll=now()+interval '60 seconds';
         ROLLBACK;
     """).splitlines()
     assert result[-1] == "32", result[-1:]
     for batch, start in enumerate((7, 23)):
-        expected = {f"window|node-{i}|1" for i in range(start, start+16)}
+        expected = {f"window|node-{i}|1|" for i in range(start, start+16)}
         assert set(result[16*batch:16*(batch+1)]) == expected, result
     print("PASS 10000 synthetic candidates, two disjoint poll windows and hybrid eligibility")
+    result = sql("""
+        BEGIN;
+        CREATE TEMP TABLE monitored_hosts
+            (LIKE public.monitored_hosts INCLUDING ALL) ON COMMIT DROP;
+        INSERT INTO monitored_hosts(site,host,mode,status,next_poll,pull_endpoint,dynamic_pull_endpoint)
+        SELECT site,host,'pull',status,now()-interval '1 minute',endpoint,endpoint
+        FROM (VALUES
+          ('lan','allowed','enabled','192.168.250.10:6556'),
+          ('lan','wrong-port','enabled','192.168.250.10:8081'),
+          ('lan','wrong-subnet','enabled','192.168.251.10:6556'),
+          ('lan','network','enabled','192.168.250.0:6556'),
+          ('lan','broadcast','enabled','192.168.250.255:6556'),
+          ('lan','bad-ip','enabled','malformed:6556'),
+          ('lan','static-conflict','enabled','192.168.250.11:6556'),
+          ('other','wrong-site','enabled','192.168.250.10:6556'),
+          ('lan','paused','paused','192.168.250.12:6556')
+        ) AS v(site,host,status,endpoint);
+        PREPARE take_lan(text[],text,text[],text[]) AS """ + claim + """;
+        EXECUTE take_lan(ARRAY['lan/static-conflict'], 'lan',
+            ARRAY['192.168.250.0/24'], ARRAY['6556']);
+        EXECUTE take_lan(ARRAY['lan/static-conflict'], 'lan',
+            ARRAY['192.168.250.0/24'], ARRAY['6556']);
+        ROLLBACK;
+    """).splitlines()
+    assert result == ["lan|allowed|1|192.168.250.10:6556"], result
+    print("PASS dynamic claims honor subnet, port, site, status and static conflict")
 
 
 def workbook_sla_check(port, admin, sql):
@@ -571,7 +736,7 @@ def hourly_check(sql):
 
 
 def scoped_workbooks(port, admin, sql):
-    def download(query, status=200):
+    def download(query, status=200, dates=None):
         with closing(HTTPConnection(LOCAL, port, timeout=12)) as conn:
             conn.request("GET", "/api/reports/xlsx?" + query,
                          headers={"Authorization": "Bearer " + admin})
@@ -584,6 +749,9 @@ def scoped_workbooks(port, admin, sql):
         with zipfile.ZipFile(io.BytesIO(data)) as book:
             assert book.testzip() is None
             sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+            if dates is not None:
+                period = ElementTree.fromstring(book.read("xl/worksheets/sheet2.xml"))
+                assert [n.text for n in period.findall(".//{*}t")][1::2] == dates
             assert not sheet.findall(".//{*}f")
             return [[o.text for o in row.findall(".//{*}t")]
                     for row in sheet.findall(".//{*}row")][1:]
@@ -596,6 +764,11 @@ def scoped_workbooks(port, admin, sql):
     subset = download(live + "&host=node-1")
     assert len(subset) == 23 and all(r[1] == "node-1" for r in subset)
     download("scope=service_sla&site=fixture", 413)
+    service_sla = "scope=service_sla&site=fixture&host=node-1"
+    for preset in ("5m", "15m", "30m", "1h", "5h", "12h", "24h"):
+        assert len(download(service_sla + "&range=" + preset)) == 23
+    download(service_sla + "&range=7d", 400)
+    download(live + "&range=5m", 400)
     download(live + "&host=absent", 404)
     download("scope=full&site=fixture", 400)
     download("scope=alerts", 400)
@@ -607,6 +780,43 @@ def scoped_workbooks(port, admin, sql):
     events = download(history)
     assert len(events) == 24 and all(r[1] == "node-1" for r in events)
     assert events[0][-1] == "Other" and "private fixture" not in str(events)
+    sql(f"""INSERT INTO events(check_id,ts,state,note) VALUES
+        ({check},'2020-02-28 23:59:59+00','OK','outside fixture'),
+        ({check},'2020-02-29 00:00:00+00','OK','start fixture'),
+        ({check},'2020-02-29 23:59:59+00','CRIT','last fixture'),
+        ({check},'2020-03-01 00:00:00+00','WARN','outside fixture')""")
+    day = "2020-02-29"
+    dates = download(history + f"&from={day}&through={day}", dates=[day, day])
+    assert [(row[3], row[4]) for row in dates] == [
+        ("CRIT", "2020-02-29 23:59:59"), ("OK", "2020-02-29 00:00:00")]
+    for suffix in ("&from=2020-02-29", "&from=2021-02-29&through=2021-03-01",
+                   "&from=2020-03-01&through=2020-02-29", "&from=2020-01-01&through=2020-02-01",
+                   "&through=2020-02-29"):
+        download(history + suffix, 400)
+    download(live + f"&from={day}&through={day}", 400)
+    download(history + "&from=2020-03-02&through=2020-03-02", 404)
+    assert len(download(history + "&from=2020-02-01&through=2020-03-02")) == 4
+    print("PASS UTC incident XLSX date boundaries, validation, legacy fallback and period sheet")
+    sql(f"""INSERT INTO events(check_id,ts,state,note) VALUES
+        ({check},now()-interval '3 minutes','CRIT','preset fixture'),
+        ({check},now()-interval '10 minutes','WARN','preset fixture'),
+        ({check},now()+interval '10 minutes','UNKNOWN','preset fixture')""")
+    first = download(history + "&range=5m", dates=["5 menit"])
+    second = download(history + "&range=15m", dates=["15 menit"])
+    stamps = dict(row.split("|") for row in sql(f"""SELECT state || '|' ||
+        to_char(ts AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')
+        FROM events WHERE check_id={check} AND note='preset fixture'""").splitlines())
+    def includes(rows, state):
+        return any(r[3:5] == [state, stamps[state]] for r in rows)
+    assert includes(first, "CRIT") and not includes(first, "WARN")
+    assert includes(second, "WARN") and not includes(second, "UNKNOWN")
+    week = download(history + "&range=7d", dates=["7 hari"])
+    assert len(week) == len(download(history)) + 1
+    download(history + "&range=30d", dates=["30 hari"])
+    download(history + "&range=90d", 400)
+    download(history + f"&range=5m&from={day}&through={day}", 400)
+    download(live + "&range=5m", 400)
+    print("PASS rolling incident XLSX presets, UTC bounds, retention cap and date conflict")
     sql(f"""INSERT INTO events(check_id,state,note)
         SELECT {check},'WARN','overflow fixture' FROM generate_series(1,10001)""")
     download(history, 413)
@@ -660,8 +870,17 @@ def period_comparison(port, admin, sql):
 def comparison_workbooks(port, admin, sql):
     from urllib.parse import urlencode
 
-    def fetch(scope, names=None, code=200, host="probe", hosts=None, metric=None):
-        query = dict(site="compare", scope=scope)
+    def fetch(scope, names=None, code=200, host="probe", hosts=None, metric=None,
+              host_regex=None, site="compare", range_=None, from_=None, through=None):
+        query = dict(site=site, scope=scope)
+        if from_ is not None:
+            query["from"] = from_
+        if through is not None:
+            query["through"] = through
+        if range_ is not None:
+            query["range"] = range_
+        if host_regex is not None:
+            query["host_regex"] = host_regex
         if hosts is not None:
             query["hosts"] = ",".join(hosts)
         if metric is not None:
@@ -719,6 +938,51 @@ def comparison_workbooks(port, admin, sql):
         chart = ElementTree.fromstring(book.read("xl/charts/chart1.xml"))
         assert len(chart.findall(".//{*}ser")) == 2
         assert chart.find(".//{*}dispBlanksAs").get("val") == "gap"
+    for preset, count in [("5m", 5), ("15m", 15), ("30m", 30), ("1h", 60),
+                          ("5h", 60), ("12h", 144), ("24h", 288)]:
+        with fetch("rrd_matrix", names, range_=preset) as book:
+            sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+            assert len(sheet.findall(".//{*}row")) == count + 1
+            chart = ElementTree.fromstring(book.read("xl/charts/chart1.xml"))
+            formulas = [n.text for n in chart.findall(".//{*}f")]
+            assert any(f"$C${count + 1}" in ref for ref in formulas)
+            assert chart.find(".//{*}dispBlanksAs").get("val") == "gap"
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host) VALUES ('compare','archive-matrix');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        VALUES ('compare','archive-matrix','Load',10,'OK','%'),
+               ('compare','archive-matrix','Empty',0,'OK','%');
+        INSERT INTO samples(check_id,ts,value,unit)
+        SELECT id,date_bin(interval '1 day',now(),timestamptz 'epoch')-interval '2 hours'+interval '9 minutes',10,'%'
+        FROM checks WHERE site='compare' AND host='archive-matrix' AND service='Load';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT id,'%', 'OK',300,date_bin(interval '1 day',now(),timestamptz 'epoch')-interval '2 hours',2,40,18,22
+        FROM checks WHERE site='compare' AND host='archive-matrix' AND service='Load';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT id,'ms', 'OK',300,date_bin(interval '1 day',now(),timestamptz 'epoch')-interval '2 hours',2,1000,490,510
+        FROM checks WHERE site='compare' AND host='archive-matrix' AND service='Load';
+        COMMIT;""")
+    for preset, count in [("7d", 168), ("30d", 720), ("90d", 90), ("180d", 180),
+                          ("365d", 365), ("730d", 730), ("1460d", 1460)]:
+        with fetch("rrd_matrix", ["Load", "Empty"], host="archive-matrix", range_=preset) as book:
+            sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+            assert len(sheet.findall(".//{*}row")) == count + 1
+            numbers = [(c.attrib["r"][0], float(c.findtext("{*}v"))) for c in sheet.findall(".//{*}c")
+                       if c.find("{*}v") is not None]
+            assert len(numbers) == 1 and numbers[0][0] == "B"
+            assert abs(numbers[0][1] - 50 / 3) < 1e-8
+    with fetch("rrd_matrix", ["Loss A"], range_="5m") as book:
+        sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        assert len(sheet.findall(".//{*}row")) == 6
+        chart = ElementTree.fromstring(book.read("xl/charts/chart1.xml"))
+        assert len(chart.findall(".//{*}ser")) == 1
+        assert chart.find(".//{*}dispBlanksAs").get("val") == "gap"
+    fetch("rrd_matrix", code=400)
+    fetch("full", ["Loss A"], code=400)
+    fetch("rrd_matrix", names, range_="8d", code=400)
+    fetch("full", range_="7d", code=400)
+    fetch("full", names, range_="8d", code=400)
+    print("PASS fourteen matrix presets, weighted archive, chart bounds, gaps and scope validation")
     # A full report uses one transaction timestamp across all sheets.
     for series in (None, names):
         with fetch("full", series) as book:
@@ -819,6 +1083,67 @@ def comparison_workbooks(port, admin, sql):
     fetch("alerts", host=None, hosts=group, code=400)
     fetch("full", metric="Loss A", code=400)
     print("PASS multi-host workbook isolation, ordered series, limits and unit mismatch")
+    sql("""INSERT INTO monitored_hosts(site,host,status) VALUES ('compare','peer-paused','paused');
+        INSERT INTO monitored_hosts(site,host)
+        SELECT 'regex-lab','router-'||n FROM generate_series(1,51) AS n;""")
+    pattern = "^(peer(-paused)?|probe)$"
+    with fetch("full", host=None, host_regex=pattern) as book:
+        summary = sheet_rows(1)
+        assert summary[1].findall(".//{*}t")[1].text == "peer,probe"
+        assert int(summary[8].findtext(".//{*}v")) == 2
+        assert [n.text for n in summary[9].findall(".//{*}t")] == ["Pola host", pattern]
+        assert {tuple(n.text for n in row.findall(".//{*}t")[:2]) for row in sheet_rows(3)[1:]} == {
+            ("compare", "peer"), ("compare", "probe")}
+        assert "xl/charts/chart1.xml" not in book.namelist()
+    with fetch("full", host=None, host_regex="^probe$") as book:
+        assert int(sheet_rows(1)[8].findtext(".//{*}v")) == 1
+    fetch("full", host=None, host_regex="^missing$", code=404)
+    fetch("full", host=None, host_regex="[", site="empty-regex-lab", code=400)
+    fetch("full", host=None, host_regex="x" * 97, code=400)
+    fetch("full", host=None, host_regex=" ", code=400)
+    fetch("full", host_regex=pattern, code=400)
+    fetch("full", host=None, hosts=group, host_regex=pattern, code=400)
+    with fetch("full", host=None, host_regex=pattern, metric="Loss A") as book:
+        assert int(sheet_rows(1)[6].findtext(".//{*}v")) == 2
+        assert [n.text for n in sheet_rows(6)[0].findall(".//{*}t")][1:] == [
+            "peer / Loss A", "probe / Loss A"]
+        assert len(sheet_rows(6)) == 289 and "xl/charts/chart1.xml" in book.namelist()
+        numbers = [(c.attrib["r"][0], float(c.findtext("{*}v"))) for row in sheet_rows(6)
+                   for c in row.findall(".//{*}c") if c.find("{*}v") is not None]
+        assert numbers == [("C", 15), ("C", 40), ("B", 73)], numbers
+    fetch("full", host=None, host_regex="^probe$", metric="Loss A", code=400)
+    fetch("full", host=None, host_regex=pattern, metric="Loss B", code=404)
+    fetch("full", host=None, host_regex=pattern, metric="Delay", code=400)
+    fetch("full", host=None, host_regex=pattern, metric="", code=400)
+    fetch("full", host=None, host_regex="^router-", site="regex-lab", metric="Loss A", code=413)
+    print("PASS regex workbook chart order, same snapshot, missing metric, unit mismatch and host limits")
+
+    for preset, count, resolution, target in [
+        ("5m", 5, "1 menit", dict(names=names)),
+        ("7d", 168, "1 jam", dict(host=None, hosts=group, metric="Loss A")),
+        ("1460d", 1460, "1 hari", dict(host=None, host_regex=pattern, metric="Loss A")),
+    ]:
+        with fetch("full", range_=preset, **target) as book:
+            summary = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+            labels = {n.findtext(".//{*}t"): n for n in summary.findall(".//{*}row")}
+            assert int(labels["Jendela (jam)"].findtext(".//{*}v")) == 24
+            assert [n.text for n in labels["Resolusi grafik"].findall(".//{*}t")][-1] == resolution
+            assert "Rentang grafik" in labels
+            sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet6.xml"))
+            rows = sheet.findall(".//{*}row")
+            assert len(rows) == count + 1
+            assert labels["Awal grafik (UTC)"].findall(".//{*}t")[-1].text == rows[1].findtext(".//{*}t")
+            assert (labels["Awal bucket grafik terakhir (UTC)"].findall(".//{*}t")[-1].text
+                    == rows[-1].findtext(".//{*}t"))
+            chart = ElementTree.fromstring(book.read("xl/charts/chart1.xml"))
+            assert any(f"$C${count+1}" in n.text for n in chart.findall(".//{*}f"))
+    fetch("full", host=None, hosts=group, range_="5m", code=400)
+    fetch("full", host=None, host_regex=pattern, range_="5m", code=400)
+    print("PASS combined chart presets for exact host, group and regex without changing the SLA window")
+    fetch("full", names, host=None, host_regex=pattern, code=400)
+    fetch("alerts", host=None, host_regex=pattern, code=400)
+    fetch("full", host=None, host_regex="^router-", site="regex-lab", code=413)
+    print("PASS host regex workbook site isolation, active hosts, exact snapshot and overflow")
     fetch("full", names, 400, host=None)
     fetch("full", names, 404, host="missing")
     fetch("full", ["Loss A", "Delay"], 400)
@@ -830,6 +1155,343 @@ def comparison_workbooks(port, admin, sql):
     fetch("rrd_matrix", ["Loss A", "missing"], 404)
     fetch("service_sla", names, 400)
     print("PASS service SLA, sparse matrix, target order, mean, chart, missing and mixed units")
+
+
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host,status)
+        VALUES ('statistics','node','enabled'),('statistics','paused','paused'),
+               ('other-statistics','node','enabled'),('statistics','large','enabled');
+        INSERT INTO checks(site,host,service,value,state,unit,decision)
+        VALUES ('statistics','node','CPU',70,'OK','%','active'),
+               ('statistics','node','Empty',5,'OK','ms','active'),
+               ('statistics','node','Pending',99,'OK','%','new'),
+               ('statistics','node','Status',0,'OK','state','active'),
+               ('statistics','paused','CPU',10,'OK','%','active'),
+               ('other-statistics','node','CPU',999,'OK','%','active');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        SELECT 'statistics','large','metric-'||n,0,'OK','%' FROM generate_series(1,501) n;
+        INSERT INTO samples(check_id,ts,value,unit)
+        SELECT c.id,now()-v.age*interval '1 second',v.value,v.series_unit
+          FROM checks c CROSS JOIN (VALUES
+            (500,11,'%'),(180,70,'%'),(120,30,'%'),(30,999,'ms'),
+            (90000,999,'%'),(-60,999,'%')) v(age,value,series_unit)
+          WHERE c.site='statistics' AND c.host='node' AND c.service='CPU';
+        COMMIT;""")
+    with fetch("rrd", host="node", site="statistics") as workbook:
+        sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+        rows = sheet.findall(".//{*}row")
+        assert [v.text for v in rows[0].findall(".//{*}t")][4:] == [
+            "Sampel", "Min", "Avg", "Peak", "Last", "Last (UTC)"]
+        assert len(rows) == 3 and not sheet.findall(".//{*}f")
+        cpu, empty = rows[1:]
+        assert [v.text for v in cpu.findall(".//{*}t")][:4] == ["statistics", "node", "CPU", "%"]
+        assert [float(v.text) for v in cpu.findall(".//{*}v")] == [3, 11, 37, 70, 30]
+        assert len(cpu.findall(".//{*}t")) == 5
+        assert [v.text for v in empty.findall(".//{*}t")] == ["statistics", "node", "Empty", "ms"]
+        assert [float(v.text) for v in empty.findall(".//{*}v")] == [0]
+    cases = [
+        ("5m", "5 menit", [2, 30, 50, 70, 30]),
+        ("15m", "15 menit", [3, 11, 37, 70, 30]),
+        ("30m", "30 menit", [3, 11, 37, 70, 30]),
+        ("1h", "1 jam", [3, 11, 37, 70, 30]),
+        ("5h", "5 jam", [3, 11, 37, 70, 30]),
+        ("12h", "12 jam", [3, 11, 37, 70, 30]),
+        ("24h", "24 jam", [3, 11, 37, 70, 30]),
+    ]
+    for preset, label, expected in cases:
+        with fetch("rrd", host="node", site="statistics", range_=preset) as workbook:
+            manifest = ElementTree.fromstring(workbook.read("xl/workbook.xml"))
+            assert manifest.find(".//{*}sheet").get("name") == "Statistik metrik " + label
+            sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+            cpu = sheet.findall(".//{*}row")[1]
+            assert [float(v.text) for v in cpu.findall(".//{*}v")] == expected
+    fetch("rrd", host="node", site="statistics", range_="8d", code=400)
+    fetch("rrd", host="node", site="statistics", range_="", code=400)
+    fetch("live_services", host="node", site="statistics", range_="5m", code=400)
+    print("PASS seven metric statistics presets, window cutoff, sheet titles and validation")
+    fetch("rrd", host=None, site="statistics", code=400)
+    fetch("rrd", host="missing", site="statistics", code=404)
+    fetch("rrd", host="paused", site="statistics", code=404)
+    fetch("rrd", host="large", site="statistics", code=413)
+    fetch("rrd", ["CPU"], host="node", site="statistics", code=400)
+    print("PASS 24-hour metric statistics, latest value, units, empty, overflow and site isolation")
+
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host) VALUES ('statistics','archive');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        VALUES ('statistics','archive','CPU',10,'OK','%'),
+               ('statistics','archive','Archive only',10,'OK','%'),
+               ('statistics','archive','Window edge',10,'OK','%');
+        INSERT INTO samples(check_id,ts,value,unit)
+        SELECT id,now()-interval '1 minute',10,'%' FROM checks
+        WHERE site='statistics' AND host='archive' AND service='CPU';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT c.id,'%', 'OK', resolution, now()-age*interval '1 day',2,2*v,v-3,v+3
+        FROM checks c CROSS JOIN (VALUES
+          (2,300,20),(8,300,30),(45,3600,40),(100,3600,50),
+          (200,3600,60),(450,86400,70),(800,86400,80)) AS r(age,resolution,v)
+        WHERE c.site='statistics' AND c.host='archive' AND c.service='CPU';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT id,'%', 'OK',300,now()-interval '2 days',2,100,40,60 FROM checks
+        WHERE site='statistics' AND host='archive' AND service='Archive only';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT id,'%', 'OK',86400,now()-interval '7 days 1 hour',2,100,40,60 FROM checks
+        WHERE site='statistics' AND host='archive' AND service='Window edge';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT id,'ms', 'OK',300,now()-interval '2 days',30,3000,90,110 FROM checks
+        WHERE site='statistics' AND host='archive' AND service='CPU';
+        COMMIT;""")
+    for cohorts, preset in enumerate(["7d", "30d", "90d", "180d", "365d", "730d", "1460d"], 1):
+        with fetch("rrd", host="archive", site="statistics", range_=preset) as workbook:
+            sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+            header, archived, cpu, edge = sheet.findall(".//{*}row")
+            coverage = ElementTree.fromstring(workbook.read("xl/worksheets/sheet2.xml"))
+            labels = [r.findtext(".//{*}t") for r in coverage.findall(".//{*}row")]
+            assert labels == ["Mulai (UTC)", "Akhir (UTC)", "Sampel arsip", "Last mentah"]
+            assert [v.text for v in header.findall(".//{*}t")][-3:] == [
+                "Last mentah", "Last mentah (UTC)", "Sampel arsip"]
+            count = 1 + 2 * cohorts
+            values = [float(v.text) for v in cpu.findall(".//{*}v")]
+            expected_mean = (10 + sum(20 * n for n in range(2, cohorts + 2))) / count
+            assert values[:2] == [count, 10] and abs(values[2] - expected_mean) < 1e-8
+            assert values[3:] == [13 + 10 * cohorts, 10, 2 * cohorts]
+            assert [float(v.text) for v in archived.findall(".//{*}v")] == [2, 40, 50, 60, 2]
+            assert len(archived.findall(".//{*}t")) == 4
+            edge_values = [float(v.text) for v in edge.findall(".//{*}v")]
+            assert edge_values == ([0, 0] if cohorts == 1 else [2, 40, 50, 60, 2])
+    print("PASS seven long metric presets, weighted raw plus archive, unit isolation and partial buckets")
+
+    # Calendar dates use UTC midnight boundaries, independently of the session timezone.
+    # Archive fixtures use yesterday; the raw fixture uses today to avoid retention rollover.
+    yesterday = sql("SELECT ((now() AT TIME ZONE 'UTC')::date-1)::text")
+    today = sql("SELECT (now() AT TIME ZONE 'UTC')::date::text")
+    tomorrow = sql("SELECT ((now() AT TIME ZONE 'UTC')::date+1)::text")
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host)
+        VALUES ('statistics','calendar'),('statistics','calendar-raw'),('statistics','calendar-mixed');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        VALUES ('statistics','calendar','CPU',10,'OK','%'),
+               ('statistics','calendar','Empty',0,'OK','ms'),
+               ('statistics','calendar-raw','CPU',40,'OK','%'),
+               ('statistics','calendar-mixed','CPU',15,'OK','%');
+        WITH day AS (
+          SELECT (date_trunc('day',now() AT TIME ZONE 'UTC')-interval '1 day')
+                 AT TIME ZONE 'UTC' AS start
+        )
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT c.id,unit_name,'OK',300,start+offset_seconds*interval '1 second',n,total,low,high
+        FROM checks c CROSS JOIN day CROSS JOIN (VALUES
+          ('%',0,2,40,10,30),('%',86100,3,90,20,40),
+          ('%',-1,2,1998,999,999),('%',86399,2,1998,999,999),
+          ('%',86400,2,1998,999,999),('ms',300,2,1998,999,999)
+        ) AS r(unit_name,offset_seconds,n,total,low,high)
+        WHERE c.site='statistics' AND c.host='calendar' AND c.service='CPU';
+        WITH day AS (
+          SELECT date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS start
+        )
+        INSERT INTO samples(check_id,ts,value,unit)
+        SELECT c.id,ts,v,series_unit FROM checks c CROSS JOIN day CROSS JOIN LATERAL
+          (VALUES (start,20,'%'),(now(),40,'%'),
+                  (start-interval '1 second',999,'%'),
+                  (start+interval '24 hours',999,'%'),(now(),999,'ms')) r(ts,v,series_unit)
+        WHERE c.site='statistics' AND c.host='calendar-raw' AND c.service='CPU';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT id,'%', 'OK',300,(date_trunc('day',now() AT TIME ZONE 'UTC')-interval '1 day')
+          AT TIME ZONE 'UTC',2,60,20,40 FROM checks
+        WHERE site='statistics' AND host='calendar-mixed' AND service='CPU';
+        INSERT INTO samples(check_id,ts,value,unit)
+        SELECT id,now(),15,'%' FROM checks
+        WHERE site='statistics' AND host='calendar-mixed' AND service='CPU';
+        COMMIT;""")
+    with fetch("rrd", host="calendar", site="statistics",
+               from_=yesterday, through=yesterday) as workbook:
+        manifest = ElementTree.fromstring(workbook.read("xl/workbook.xml"))
+        assert [sheet.get("name") for sheet in manifest.findall(".//{*}sheet")] == [
+            "Statistik metrik tanggal UTC", "Cakupan statistik"]
+        sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+        header, cpu, empty = sheet.findall(".//{*}row")
+        assert [float(v.text) for v in cpu.findall(".//{*}v")] == [5, 10, 26, 40, 5]
+        assert len(cpu.findall(".//{*}t")) == 4  # no Last raw value or timestamp
+        assert [float(v.text) for v in empty.findall(".//{*}v")] == [0, 0]
+        coverage = ElementTree.fromstring(workbook.read("xl/worksheets/sheet2.xml"))
+        details = {r.findall(".//{*}t")[0].text: r.findall(".//{*}t")[1].text
+                   for r in coverage.findall(".//{*}row")}
+        assert details["Mulai (UTC)"] == yesterday + " 00:00:00.000"
+        assert details["Akhir (UTC, eksklusif)"] == today + " 00:00:00.000"
+        assert details["Tanggal mulai (UTC)"] == details["Tanggal akhir (UTC, inklusif)"] == yesterday
+    with fetch("rrd", host="calendar-raw", site="statistics",
+               from_=today, through=today) as workbook:
+        sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+        cpu = sheet.findall(".//{*}row")[1]
+        assert [float(v.text) for v in cpu.findall(".//{*}v")] == [2, 20, 30, 40, 40, 0]
+    with fetch("rrd", host="calendar-mixed", site="statistics",
+               from_=yesterday, through=today) as workbook:
+        sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+        cpu = sheet.findall(".//{*}row")[1]
+        assert [float(v.text) for v in cpu.findall(".//{*}v")] == [3, 15, 25, 40, 15, 2]
+    for args in [
+        dict(from_=today), dict(through=today), dict(from_=today, through=yesterday),
+        dict(from_="2024-02-30", through="2024-03-01"),
+        dict(from_="2024-01-01", through="2024-02-01"),
+        dict(from_=today, through=today, range_="24h"),
+    ]:
+        fetch("rrd", host="calendar", site="statistics", code=400, **args)
+    fetch("rrd", host="calendar", site="statistics", from_=tomorrow, through=tomorrow, code=404)
+    fetch("live_services", host="calendar", site="statistics",
+          from_=today, through=today, code=400)
+    fetch("rrd", host=None, site="statistics", from_=today, through=today, code=400)
+    fetch("rrd", host="paused", site="statistics", from_=today, through=today, code=404)
+    with fetch("rrd", host="calendar", site="statistics",
+               from_="2024-02-01", through="2024-03-02") as workbook:
+        assert workbook.testzip() is None  # valid 31-day window including leap day
+    print("PASS UTC metric date windows, exact bounds, archive weights, future and validation")
+
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host)
+        VALUES ('statistics','calendar-chart'),('statistics','calendar-chart-mixed');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        VALUES ('statistics','calendar-chart','Loss A',10,'OK','%'),
+               ('statistics','calendar-chart','Loss B',10,'OK','%'),
+               ('statistics','calendar-chart','Delay',10,'OK','ms'),
+               ('statistics','calendar-chart-mixed','CPU',15,'OK','%');
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT c.id,r.unit_name,r.state,86400,r.bucket::timestamptz,n,total,low,high
+        FROM checks c JOIN (VALUES
+          ('Loss A','%','OK','2024-02-29 00:00:00+00',2,30,10,20),
+          ('Loss A','%','OK','2024-03-01 00:00:00+00',2,40,15,25),
+          ('Loss A','%','WARN','2024-03-01 00:00:00+00',3,90,20,40),
+          ('Loss A','%','OK','2024-02-29 12:00:00+00',2,1998,999,999),
+          ('Loss A','ms','OK','2024-02-29 00:00:00+00',2,1998,999,999),
+          ('Loss A','%','OK','2024-03-02 00:00:00+00',2,1998,999,999),
+          ('Loss B','%','OK','2024-03-01 00:00:00+00',1,55,55,55)
+        ) r(service,unit_name,state,bucket,n,total,low,high) ON r.service=c.service
+        WHERE c.site='statistics' AND c.host='calendar-chart';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT id,'%', 'OK',300,(date_trunc('day',now() AT TIME ZONE 'UTC')-interval '1 day')
+          AT TIME ZONE 'UTC',2,60,20,40 FROM checks
+        WHERE site='statistics' AND host='calendar-chart-mixed' AND service='CPU';
+        INSERT INTO samples(check_id,ts,value,unit)
+        SELECT id,(date_trunc('day',now() AT TIME ZONE 'UTC')-interval '1 minute')
+          AT TIME ZONE 'UTC',15,'%' FROM checks
+        WHERE site='statistics' AND host='calendar-chart-mixed' AND service='CPU';
+        COMMIT;""")
+    with fetch("rrd_matrix", ["Loss A", "Loss B"], host="calendar-chart", site="statistics",
+               from_="2024-02-29", through="2024-03-01") as workbook:
+        manifest = ElementTree.fromstring(workbook.read("xl/workbook.xml"))
+        assert [sheet.get("name") for sheet in manifest.findall(".//{*}sheet")] == [
+            "Matriks", "Cakupan grafik", "Grafik"]
+        rows = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml")).findall(".//{*}row")
+        assert len(rows) == 3
+        assert [r.findtext(".//{*}t") for r in rows[1:]] == [
+            "2024-02-29 00:00:00", "2024-03-01 00:00:00"]
+        values = {c.attrib["r"]: float(c.findtext("{*}v")) for row in rows[1:]
+                  for c in row.findall("{*}c") if c.find("{*}v") is not None}
+        assert values == {"B2":15, "B3":26, "C3":55}, values
+        coverage = ElementTree.fromstring(workbook.read("xl/worksheets/sheet2.xml"))
+        details = {r.findall(".//{*}t")[0].text: r.findall(".//{*}t")[1].text
+                   for r in coverage.findall(".//{*}row")}
+        assert details["Tanggal mulai (UTC)"] == "2024-02-29"
+        assert details["Tanggal akhir (UTC, inklusif)"] == "2024-03-01"
+        assert details["Resolusi UTC"] == "1 hari"
+        chart = ElementTree.fromstring(workbook.read("xl/charts/chart1.xml"))
+        assert len(chart.findall(".//{*}ser")) == 2
+        assert chart.find(".//{*}dispBlanksAs").get("val") == "gap"
+        formulas = [n.text for n in chart.findall(".//{*}f")]
+        assert any("$B$3" in ref for ref in formulas) and any("$C$3" in ref for ref in formulas)
+    with fetch("rrd_matrix", ["CPU"], host="calendar-chart-mixed", site="statistics",
+               from_=yesterday, through=yesterday) as workbook:
+        rows = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml")).findall(".//{*}row")
+        assert len(rows) == 2
+        assert [float(v.text) for v in rows[1].findall(".//{*}v")] == [25]
+    with fetch("rrd_matrix", ["Loss A"], host="calendar-chart", site="statistics",
+               from_="2024-02-01", through="2024-03-02") as workbook:
+        rows = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml")).findall(".//{*}row")
+        assert len(rows) == 32
+    for args in [
+        dict(from_=today, through=today), dict(from_=yesterday, through=tomorrow),
+        dict(from_=yesterday), dict(from_="2024-02-30", through="2024-03-01"),
+        dict(from_="2024-01-01", through="2024-02-01"),
+        dict(from_="2024-02-29", through="2024-03-01", range_="24h"),
+    ]:
+        fetch("rrd_matrix", ["Loss A"], host="calendar-chart", site="statistics", code=400, **args)
+    fetch("rrd_matrix", ["Loss A","Delay"], host="calendar-chart", site="statistics",
+          from_="2024-02-29", through="2024-03-01", code=400)
+    fetch("rrd_matrix", ["Missing"], host="calendar-chart", site="statistics",
+          from_="2024-02-29", through="2024-03-01", code=404)
+    fetch("full", host="calendar-chart", site="statistics",
+          from_="2024-02-29", through="2024-03-01", code=400)
+    print("PASS UTC calendar matrix, completed days, weighted archive, exact gaps and chart refs")
+
+    sql("""BEGIN;
+        INSERT INTO monitored_hosts(site,host) VALUES ('sla-calendar','probe'),('sla-calendar','empty');
+        INSERT INTO checks(site,host,service,value,state,unit)
+        VALUES ('sla-calendar','probe','CPU',0,'OK','%');
+        INSERT INTO host_observations(host_id,revision,state,actor,observed_at)
+        SELECT h.id,h.revision,state,'fixture',stamp::timestamptz
+        FROM monitored_hosts h CROSS JOIN (VALUES
+          ('2024-02-28 23:59:00+00','UP'),('2024-02-29 00:01:00+00','DOWN'),
+          ('2024-02-29 00:05:00+00','UNKNOWN'),('2024-02-29 00:10:00+00','UNREACHABLE'),
+          ('2024-03-01 23:59:30+00','UP'),('2024-03-02 00:00:00+00','DOWN')
+        ) d(stamp,state) WHERE h.site='sla-calendar' AND h.host='probe';
+        INSERT INTO samples(check_id,ts,value,state,unit)
+        SELECT id,stamp::timestamptz,1,s.state,unit
+        FROM checks CROSS JOIN (VALUES
+          ('2024-02-28 23:59:00+00','OK'),('2024-02-29 00:01:00+00','CRIT'),
+          ('2024-02-29 00:05:00+00','UNKNOWN'),('2024-03-01 23:59:30+00','WARN'),
+          ('2024-03-02 00:00:00+00','CRIT')
+        ) s(stamp,state) WHERE site='sla-calendar';
+        INSERT INTO service_maintenance(check_id,revision,starts,ends)
+        SELECT id,rev,a::timestamptz,b::timestamptz FROM checks CROSS JOIN (VALUES
+          (1,'2024-02-28 23:58:00+00','2024-02-29 00:00:30+00'),
+          (2,'2024-02-29 00:01:30+00','2024-02-29 00:03:00+00'),
+          (3,'2024-02-29 00:02:00+00','2024-02-29 00:04:00+00'),
+          (4,'2024-03-01 23:59:45+00','2024-03-02 00:03:00+00')
+        ) m(rev,a,b) WHERE site='sla-calendar';
+        INSERT INTO sample_rollups(check_id,unit,state,resolution,bucket,observations,total,low,high)
+        SELECT id,'%', 'OK',86400,'2024-02-29 00:00:00+00',100,100,1,1
+        FROM checks WHERE site='sla-calendar';
+        COMMIT;""")
+
+    def sla_cells(book, key):
+        manifest = ElementTree.fromstring(book.read("xl/workbook.xml"))
+        assert [s.get("name") for s in manifest.findall(".//{*}sheet")] == [key, "Periode SLA"]
+        coverage = ElementTree.fromstring(book.read("xl/worksheets/sheet2.xml"))
+        assert [float(v.text) for v in coverage.findall(".//{*}v")] == [172800]
+        rows = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml")).findall(".//{*}row")
+        result = {}
+        for row in rows[1:]:
+            labels = [n.text for n in row.findall(".//{*}t")]
+            assert labels[-1] == "2024-03-02 00:00:00"
+            result[labels[1]] = {c.attrib["r"][0]: float(c.findtext("{*}v"))
+                                 for c in row.findall("{*}c") if c.find("{*}v") is not None}
+        return result
+
+    with fetch("host_sla", host=None, site="sla-calendar", from_="2024-02-29", through="2024-03-01") as book:
+        result = sla_cells(book, "SLA host tanggal UTC")
+        assert result["empty"]["G"] == 172800 and "I" not in result["empty"]
+        values = result["probe"]
+        assert [values[k] for k in "DEFG"] == [90,180,180,172350], values
+        assert abs(values["H"] - 450 * 100 / 172800) < 1e-6
+        assert abs(values["I"] - 20) < 1e-6
+    with fetch("service_sla", host=None, site="sla-calendar", from_="2024-02-29", through="2024-03-01") as book:
+        values = sla_cells(book, "SLA layanan tanggal UTC")["probe"]
+        assert [values[k] for k in "EFGH"] == [90,180,180,172350], values
+        assert [values[k] for k in "KLMN"] == [195,150,75,60], values
+        assert abs(values["I"] - 270 * 100 / 172800) < 1e-6
+        assert abs(values["J"] - 90 * 100 / 270) < 1e-6
+    for scope in ("host_sla", "service_sla"):
+        for args in [
+            dict(from_=today, through=today), dict(from_=yesterday, through=tomorrow),
+            dict(from_=yesterday), dict(from_="2024-02-30", through="2024-03-01"),
+            dict(from_="2024-01-01", through="2024-02-01"),
+            dict(from_="2024-03-01", through="2024-02-29"),
+            dict(from_="2024-02-29", through="2024-03-01", range_="24h"),
+        ]:
+            fetch(scope, host=None, site="sla-calendar", code=400, **args)
+        with fetch(scope, host="probe", site="sla-calendar", from_="2024-02-01", through="2024-03-02") as book:
+            assert book.testzip() is None
+        fetch(scope, host="absent", site="sla-calendar", from_="2024-02-29", through="2024-03-01", code=404)
+    print("PASS UTC calendar SLA, clipped observations, maintenance union, raw gaps and validation")
 
 
 def host_history_check(port, admin, sql):
@@ -875,6 +1537,20 @@ def host_history_check(port, admin, sql):
         assert [observed[k] for k in "DEFG"] == [300, 60, 60, 85980]
         assert abs(observed["H"] - 420 * 100 / 86400) < 1e-6
         assert abs(observed["I"] - 300 * 100 / 420) < 1e-6
+    for preset, seconds, title in (("5m", 300, "5 menit"), ("15m", 900, "15 menit"),
+                                   ("30m", 1800, "30 menit"), ("1h", 3600, "1 jam"),
+                                   ("5h", 18000, "5 jam"), ("12h", 43200, "12 jam"),
+                                   ("24h", 86400, "24 jam")):
+        with zipfile.ZipFile(io.BytesIO(request("GET", path + "&host=probe&range=" + preset))) as book:
+            workbook = ElementTree.fromstring(book.read("xl/workbook.xml"))
+            assert workbook.find(".//{*}sheet").attrib["name"] == "SLA host " + title
+            row = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml")).findall(".//{*}row")[1]
+            values = {c.attrib["r"][0]: float(c.findtext("{*}v"))
+                      for c in row.findall("{*}c") if c.find("{*}v") is not None}
+            assert abs(sum(values[k] for k in "DEFG") - seconds) < 1e-6
+            if seconds <= 3600:
+                assert values["G"] == seconds and "I" not in values
+    request("GET", path + "&range=7d", expected=400)
     print("PASS host SLA observations, pause, stale revision, no heartbeat inference and XLSX durations")
 
 
@@ -1068,11 +1744,23 @@ def custom_agent_lab():
 
         config = dict(site="fixture", host="PC-99", alias="", status="enabled", mode="pull")
         api("hosts", dict(config, mode="hybrid"), 422)
-        host = api("hosts", config)
+        endpoint = f"127.0.0.1:{listener.server_address[1]}"
+        api("hosts", dict(config, pull_endpoint="127.0.0.1:0"), 400)
+        api("hosts", dict(config, pull_endpoint="invalid"), 400)
+        api("hosts", dict(config, pull_endpoint=endpoint.replace("127.0.0.1", "127.0.0.2")), 422)
+        host = api("hosts", dict(config, pull_endpoint=endpoint))
+        assert host["pull_endpoint"] == endpoint
         path = "hosts/" + str(host["id"])
+        assert api(path)["host"]["pull_endpoint"] == endpoint
+        update = dict(config, id=host["id"], revision=host["revision"], alias="Endpoint fixture")
+        api("hosts", dict(update, pull_endpoint=endpoint.replace("127.0.0.1", "127.0.0.2")), 422)
+        assert api(path)["host"]["revision"] == host["revision"]
+        host = api("hosts", update)
+        assert host["pull_endpoint"] == endpoint
         api(path + "/poll", {}, 204)
         result = api(path)
         assert result["cmkagent"]
+        assert result["host"]["pull_endpoint"] == endpoint
         checks = result["services"]
         assert {c["name"] for c in checks} == {"Info_CPU", "Health_Battery", "Health_Storage (SSD)"}
         assert all(c["decision"] == "new" for c in checks)
@@ -1126,6 +1814,8 @@ def custom_agent_lab():
         assert api("dashboard?site=fixture")["matches"] == 2
 
         # Two editors start with the same pair. Roll back the entire group on conflict.
+        # The second editor leaves a service override. Keep it on disk regardless of API order.
+        pending.sort(key=lambda c: c["name"] != "Info_CPU")
         targets = ["checks/" + str(c["id"]) for c in pending]
         def revisions():
             return [api(t)["check"]["rule_revision"] for t in targets]
@@ -1208,6 +1898,141 @@ def custom_agent_lab():
         assert api("dashboard?site=fixture&noc=true")["health"]["hardware_critical"] == 0
         print("PASS Windows disk discovery, secondary perfdata, rule preview, NOC alert and ignore")
 
+        shifts = "1-7/07:30/11:30+1-7/13:30/16:00"
+
+        def activate_local(revision, version):
+            selected = [dict(id=host["id"], revision=revision)]
+            limits = {"hw.local.Info_CPU": "%/10/20", "hw.local.Health_Battery": "%/1/2",
+                      "hw.local.Storage_Health_NVMe_01": "%/70/90", "hw.metric.Info_CPU": "%/1/2",
+                      "hw.local.Power Supply (1)": "%/10/20", "hw.service_hours": "1-6/08:00/17:00"}
+            overrides = {"hw.service_hours": shifts}
+            if version > 0:
+                limits["hw.service_excluded_dates"] = "2026-12-20"
+            if version == 2:
+                overrides["hw.service_excluded_dates"] = "none"
+            draft = dict(site="fixture", targets=selected,
+                         folders=[dict(name="lab", tags={}, attributes=limits)],
+                         overrides=dict(name="", tags={}, attributes=overrides))
+            if version == 0:
+                invalid_dates = ("2026-02-29", "2026-04-31", "0000-12-20", "2026-1-01",
+                                 "2026-12-20+2026-12-20", "2026-12-20+",
+                                 "+".join(f"2026-12-{day:02d}" for day in range(1, 14)))
+                for invalid in invalid_dates:
+                    bad = dict(draft["overrides"], attributes={"hw.service_excluded_dates": invalid})
+                    api("folder-preview", dict(draft, overrides=bad), 400)
+                leap = dict(draft["overrides"], attributes={"hw.service_excluded_dates": "2028-02-29"})
+                api("folder-preview", dict(draft, overrides=leap))
+                for invalid in ("1-5/08:00/13:15+5-7/13:00/17:00",
+                                "1-1/08:00/09:00+2-2/08:00/09:00+3-3/08:00/09:00+4-4/08:00/09:00+5-5/08:00/09:00",
+                                shifts + "+"):
+                    invalid_override = dict(name="", tags={}, attributes={"hw.service_hours": invalid})
+                    api("folder-preview", dict(draft, overrides=invalid_override), 400)
+                adjacent = dict(name="", tags={},
+                                attributes={"hw.service_hours": "1-5/08:00/12:00+1-5/12:00/17:00"})
+                api("folder-preview", dict(draft, overrides=adjacent))
+            request = dict(site="fixture", targets=selected, save=draft, revision=version)
+            saved = api("folder-drafts", request)
+            api("folder-drafts", dict(request, revision=saved["revision"], activate=True))
+
+        activate_local(host["revision"], 0)
+        check_cpu = int(original_ids["Info_CPU"])
+        calendar = api("checks/" + str(check_cpu))["sla"]["office_schedule"]
+        assert calendar == dict(
+            windows=[dict(first_day=1, last_day=7, opens=450, closes=690),
+                     dict(first_day=1, last_day=7, opens=810, closes=960)],
+            label="Hari ISO 1–7 07:30–11:30 + Hari ISO 1–7 13:30–16:00",
+            source="host"), calendar
+        fixed = (Path(__file__).resolve().parents[1] / "src/detail.sql").read_text().replace(
+            "now()", "timestamptz '2026-12-20 09:05:00+00'")
+        sunday = json.loads(sql(f"""BEGIN; SET LOCAL TIME ZONE 'America/New_York';
+            INSERT INTO samples(check_id,ts,value,state,unit) VALUES
+                ({check_cpu}, timestamptz '2026-12-20 01:00:00+00', 12, 'OK', '%'),
+                ({check_cpu}, timestamptz '2026-12-20 05:00:00+00', 99, 'CRIT', '%');
+            PREPARE custom_calendar(bigint) AS {fixed};
+            EXECUTE custom_calendar({check_cpu}); ROLLBACK;"""))["sla"]
+        assert sunday["office_schedule"] == calendar
+        assert all(p["window_seconds"] == 23400 for p in sunday["office_hours"].values()), sunday["office_hours"]
+        assert sunday["down_seconds"] == 180
+        assert sunday["office_hours"]["WIB"]["down_seconds"] == 0
+        assert sunday["office_hours"]["WIB"]["up_seconds"] == 180
+        assert sunday["office_hours"]["WIT"]["down_seconds"] == 180
+        assert all(p["window_seconds"] == p["up_seconds"] + p["down_seconds"]
+                   + p["unknown_state_seconds"] + p["gap_seconds"] for p in sunday["office_hours"].values())
+        def check_calendar_workbook_label(label):
+            with closing(HTTPConnection(LOCAL, port, timeout=12)) as conn:
+                conn.request("GET", f"/api/checks/{check_cpu}/xlsx?days=1",
+                             headers={"Authorization": "Bearer " + admin})
+                response = conn.getresponse()
+                assert response.status == 200
+                with zipfile.ZipFile(io.BytesIO(response.read())) as workbook:
+                    assert any(label.encode() in workbook.read(name)
+                               for name in workbook.namelist() if name.endswith(".xml"))
+
+        check_calendar_workbook_label(calendar["label"])
+        print("PASS split-shift service calendar, conflict validation, zone coverage and workbook label")
+        def poll_cpu(source):
+            listener.payload = source
+            api(path + "/poll", {}, 204)
+            services = {c["name"]: c for c in api(path)["services"]}
+            assert services["Health_Battery"]["state"] == "WARN"
+            assert services["Health_Battery"]["decision"] == "ignored"
+            assert services["Storage_Health_NVMe_01"]["state"] == "CRIT"
+            return services["Info_CPU"]["state"]
+
+        assert poll_cpu(windows) == "WARN"
+        assert poll_cpu(windows.replace("load=12%", "load=12ms")) == "OK"
+        assert poll_cpu(windows.replace('0 "Info_CPU"', '3 "Info_CPU"')) == "UNKNOWN"
+        print("PASS local check folder limits, service precedence, unit mismatch, state-only and UNKNOWN")
+        # Exact display-name matching; new services retain their discovery decisions.
+        listener.payload = (windows + '0 "Power Supply (1)" load=12% synthetic\n'
+                            '0 "power supply (1)" load=12% synthetic\n')
+        api(path + "/poll", {}, 204)
+        named = {c["name"]: c for c in api(path)["services"]}
+        assert named["Power Supply (1)"]["state"] == "WARN", named["Power Supply (1)"]
+        assert named["power supply (1)"]["state"] == "OK", named["power supply (1)"]
+        assert named["Power Supply (1)"]["decision"] == named["power supply (1)"]["decision"] == "new"
+        print("PASS exact local check display-name folder threshold and case isolation")
+
+        # A synthetic registry entry tests revision continuity only, after all network probes.
+        hid = int(host["id"])
+        sql(f"""INSERT INTO agent_registrations
+            (host_id,site,host,host_revision,agent_uuid,ca_pin,certificate_der)
+            SELECT id,site,host,revision,gen_random_uuid(),sha256('fixture'::bytea),'fixture'::bytea
+            FROM monitored_hosts WHERE id={hid}""")
+        revision = int(sql(f"SELECT revision FROM monitored_hosts WHERE id={hid}"))
+        activate_local(revision, 1)
+        registered = f"SELECT host_revision FROM agent_registrations WHERE host_id={hid}"
+        assert int(sql(registered)) == revision + 1
+        holiday = json.loads(sql(f"""BEGIN; SET LOCAL TIME ZONE 'America/New_York';
+            SET LOCAL DateStyle TO 'German, DMY';
+            INSERT INTO samples(check_id,ts,value,state,unit) VALUES
+                ({check_cpu}, timestamptz '2026-12-20 01:00:00+00', 12, 'OK', '%');
+            PREPARE holiday_calendar(bigint) AS {fixed};
+            EXECUTE holiday_calendar({check_cpu}); ROLLBACK;"""))["sla"]
+        schedule = holiday["office_schedule"]
+        assert schedule["excluded_dates"] == ["2026-12-20"]
+        assert schedule["excluded_dates_source"] == "/lab"
+        assert holiday["up_seconds"] == 180, holiday
+        assert all(p["window_seconds"] == 0 and p["availability_pct"] is None
+                   for p in holiday["office_hours"].values()), holiday["office_hours"]
+        boundary = fixed.replace("2026-12-20 09:05:00+00", "2026-12-20 00:30:00+00")
+        zones = json.loads(sql(f"""BEGIN; SET LOCAL DateStyle TO 'German, DMY';
+            PREPARE boundary_calendar(bigint) AS {boundary};
+            EXECUTE boundary_calendar({check_cpu}); ROLLBACK;"""))["sla"]["office_hours"]
+        assert {zone: p["window_seconds"] for zone, p in zones.items()} == {
+            "WIB": 23400, "WITA": 19800, "WIT": 16200}, zones
+        check_calendar_workbook_label("Libur: 2026-12-20")
+        sql(f"UPDATE monitored_hosts SET revision=revision+1 WHERE id={hid}")
+        activate_local(revision + 2, 2)
+        assert int(sql(registered)) == revision + 1
+        cleared = json.loads(sql(f"PREPARE cleared_calendar(bigint) AS {fixed}; "
+                                 f"EXECUTE cleared_calendar({check_cpu});"))["sla"]
+        assert cleared["office_schedule"]["excluded_dates"] == []
+        assert cleared["office_schedule"]["excluded_dates_source"] == "host"
+        assert all(p["window_seconds"] == 23400 for p in cleared["office_hours"].values())
+        print("PASS configured local holiday exclusion, host reset, unchanged 24h SLA and XLSX label")
+        print("PASS folder activation advances current registration only, stale binding stays stale")
+
     with socketserver.TCPServer((LOCAL, 0), Agent) as listener:
         listener.payload = payload
         worker = threading.Thread(target=listener.serve_forever, daemon=True)
@@ -1220,10 +2045,99 @@ def custom_agent_lab():
             worker.join()
 
 
+def folder_replica_race(first, second, sql):
+    """Both replicas must enter the activation before the gate releases either."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    site = "folder-replica-lab"
+
+    def request(endpoint, path, body=None):
+        port, admin = endpoint
+        with closing(HTTPConnection(LOCAL, port, timeout=18)) as conn:
+            conn.request("GET" if body is None else "POST", "/api/" + path,
+                         None if body is None else json.dumps(body),
+                         {"Authorization": "Bearer " + admin, "Content-Type": "application/json"})
+            res = conn.getresponse()
+            data = res.read()
+            return res.status, json.loads(data) if res.status == 200 else None
+
+    def stage(endpoint, host, zone):
+        code, row = request(endpoint, "hosts",
+                            dict(site=site, host=host, alias="", mode="push", status="paused"))
+        assert code == 200, code
+        targets = [dict(id=row["id"], revision=row["revision"])]
+        draft = dict(site=site, targets=targets,
+                     folders=[dict(name="shared", tags=dict(zone=zone), attributes={})],
+                     overrides=dict(name="", tags={}, attributes={}))
+        payload = dict(site=site, targets=targets, save=draft, revision=0)
+        code, saved = request(endpoint, "folder-drafts", payload)
+        assert code == 200, code
+        return dict(payload, revision=saved["revision"], activate=True)
+
+    staged = [stage(first, "alpha", "east"), stage(second, "beta", "west")]
+    # Holding the drafts table stalls the first activation after its site lock.
+    # Release the gate only when PostgreSQL sees the other replica queued on
+    # that same site lock. A missing lock or non-overlapping race fails the test.
+    gate = """BEGIN;
+        LOCK TABLE folder_drafts IN EXCLUSIVE MODE;
+        DO $gate$
+        DECLARE deadline timestamptz := clock_timestamp() + interval '10 seconds';
+        BEGIN
+            LOOP
+                EXIT WHEN EXISTS (
+                    SELECT FROM pg_locks WHERE locktype='relation' AND NOT granted
+                    AND relation='folder_drafts'::regclass
+                ) AND EXISTS (
+                    SELECT FROM pg_locks WHERE locktype='advisory' AND NOT granted
+                    AND classid=78462047::oid
+                );
+                IF clock_timestamp() >= deadline THEN
+                    RAISE EXCEPTION 'folder activation did not overlap across replicas';
+                END IF;
+                PERFORM pg_sleep(0.03);
+            END LOOP;
+        END $gate$;
+        COMMIT;"""
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        hold = pool.submit(sql, gate)
+        deadline = time.monotonic() + 5
+        while sql("""SELECT EXISTS (
+            SELECT FROM pg_locks WHERE locktype='relation' AND granted
+            AND relation='folder_drafts'::regclass AND mode='ExclusiveLock')""") != "t":
+            if hold.done():
+                hold.result()
+                raise AssertionError("folder activation gate exited early")
+            assert time.monotonic() < deadline, "folder activation gate did not acquire the lock"
+            time.sleep(0.03)
+        replies = [pool.submit(request, endpoint, "folder-drafts", body)
+                   for endpoint, body in zip((first, second), staged)]
+        hold.result(timeout=15)
+        outcomes = [reply.result(timeout=18) for reply in replies]
+    assert sorted(code for code, _ in outcomes) == [200, 409], outcomes
+    winner = next(index for index, (code, _) in enumerate(outcomes) if code == 200)
+    loser = 1 - winner
+    endpoints = (first, second)
+    code, unchanged = request(endpoints[loser], "folder-drafts",
+                              dict(site=site, targets=staged[loser]["targets"]))
+    assert code == 200 and unchanged["history"] == [], (code, unchanged)
+    assert unchanged["revision"] == staged[loser]["revision"], unchanged
+    assert sql("SELECT count(*) FROM folder_activations WHERE site='folder-replica-lab'") == "1"
+    for endpoint in endpoints:
+        code, tree = request(endpoint, "folder-active?site=" + site)
+        assert code == 200 and tree == {
+            "rows": [dict(path="/shared", hosts=1, direct=1, conflicting=False)],
+            "unassigned": 1,
+        }, (code, tree)
+    print("PASS overlapping folder activations on two Rust replicas, one commit and one conflict")
+
+
 if __name__ == "__main__":
     from delivery_lab import delivery_lab
     delivery_lab()
     custom_agent_lab()
+    with tempfile.TemporaryDirectory() as folder:
+        run(Path(folder), replica_exercise=folder_replica_race)
     for name, commit, revision in BASELINES:
         with tempfile.TemporaryDirectory() as directory:
             run(Path(directory),
@@ -1234,3 +2148,4 @@ if __name__ == "__main__":
         print(f"PASS upgrade baseline {name}")
     with tempfile.TemporaryDirectory() as folder:
         run(Path(folder), dashboard_baseline, restore_candidate=True)
+

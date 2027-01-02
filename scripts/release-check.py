@@ -45,6 +45,18 @@ def main():
     tracked = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).split(b'\0')
     bad = [p.decode() for p in tracked if p and p.decode().lower().endswith(FORBIDDEN)]
     require(not bad, 'tracked signing material: ' + ', '.join(bad))
+    # Public PKCS#10 test fixtures have their own extension. Do not allow
+    # additional PEM blocks (e.g. a private key) in the same file.
+    for entry in tracked:
+        if entry and entry.lower().endswith(b'.csr'):
+            path = entry.decode()
+            data = (ROOT / path).read_bytes()
+            require(len(data) <= 8192 and re.fullmatch(
+                rb'-----BEGIN CERTIFICATE REQUEST-----\r?\n'
+                rb'(?:[A-Za-z0-9+/=]+\r?\n)+'
+                rb'-----END CERTIFICATE REQUEST-----\r?\n?',
+                data
+            ), f'{path}: expected one public CSR PEM block')
     for dockerfile in ('Dockerfile',):
         text = (ROOT / dockerfile).read_text()
         require(re.search(r'USER\s+10001\b', text), f'{dockerfile} must run as UID 10001')
