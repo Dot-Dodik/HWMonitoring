@@ -3,6 +3,7 @@ on:
   push:
     branches: [agent-mtls-v031]
     paths:
+      - 'tests/cmkagent-linux-x86_64.sha256'
       - '.github/workflows/cmkagent-acceptance.yml'
       - 'tests/test-cmkagent-binary.py'
       - 'tests/test-cmkagent-wire.py'
@@ -19,11 +20,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Prepare verified binary and disposable image (no agent execution)
-        env:
-          # Both source builds at 7184ff2 recorded this exact hash in publish logs.
-          AGENT_SHA256: 5f88731d0f4a049f7c03f9562053659b0fcb9a77fd301a98797314bfb7cdc873
         run: |
           set -euo pipefail
+          AGENT_SHA256=$(cat tests/cmkagent-linux-x86_64.sha256)
+          [[ "$AGENT_SHA256" =~ ^[0-9a-f]{64}$ ]]
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           install -d -m 0755 "$RUNNER_TEMP/cmkagent-lab/tests"
           curl --proto '=https' --proto-redir '=https' --location --fail --silent --show-error \
@@ -42,10 +42,10 @@ jobs:
           EOF
           docker image inspect "cmkagent-wire-lab:$GITHUB_RUN_ID" --format '{{.Id}}'
       - name: Probe real agent in networkless lab
-        env:
-          AGENT_SHA256: 5f88731d0f4a049f7c03f9562053659b0fcb9a77fd301a98797314bfb7cdc873
         run: |
           set -euo pipefail
+          AGENT_SHA256=$(cat tests/cmkagent-linux-x86_64.sha256)
+          [[ "$AGENT_SHA256" =~ ^[0-9a-f]{64}$ ]]
           image="$(docker image inspect "cmkagent-wire-lab:$GITHUB_RUN_ID" --format '{{.Id}}')"
           docker run --rm --pull never --network none --read-only \
             --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \

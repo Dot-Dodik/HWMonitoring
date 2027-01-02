@@ -37,7 +37,10 @@ chmod 0444 "$tmp/public.pem"
 echo "PASS offline lab PKI from the packaged server image"
 curl --proto '=https' --proto-redir '=https' -fsSL --max-time 90 --max-filesize 4194304 \
     https://github.com/Dot-Dodik/public-rilis/releases/download/auto-latest/cmkagent-linux-x86_64 -o "$tmp/cmkagent"
-echo "0c9373547c6d6510abb2584ec1934e566f766a6d74aee3fc2edf9ef7e889441f  $tmp/cmkagent" | sha256sum -c -
+AGENT_SHA256=$(cat tests/cmkagent-linux-x86_64.sha256)
+test "${#AGENT_SHA256}" -eq 64
+case "$AGENT_SHA256" in *[!0-9a-f]*) exit 1 ;; esac
+printf '%s  %s\n' "$AGENT_SHA256" "$tmp/cmkagent" | sha256sum -c -
 chmod 0555 "$tmp/cmkagent"
 compose config --format json > "$tmp/model.json"
 python3 scripts/check-pull-lab.py lab 192.168.250.10 6557 < "$tmp/model.json"

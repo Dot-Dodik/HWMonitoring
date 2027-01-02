@@ -3,6 +3,7 @@ on:
   push:
     branches: [agent-mtls-v031]
     paths:
+      - 'tests/cmkagent-linux-x86_64.sha256'
       - '.github/workflows/cmkagent-registration.yml'
       - 'tests/agent_registration.rs'
       - 'src/agent_receiver.rs'
@@ -31,10 +32,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Prepare pinned agent and native test binary
-        env:
-          AGENT_SHA256: 5f88731d0f4a049f7c03f9562053659b0fcb9a77fd301a98797314bfb7cdc873
         run: |
           set -euo pipefail
+          AGENT_SHA256=$(cat tests/cmkagent-linux-x86_64.sha256)
+          [[ "$AGENT_SHA256" =~ ^[0-9a-f]{64}$ ]]
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           install -d -m 0755 "$RUNNER_TEMP/registration-lab"
           curl --proto '=https' --proto-redir '=https' --location --fail --silent --show-error \
