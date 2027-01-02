@@ -21,7 +21,7 @@ jobs:
       - name: Prepare verified binary and disposable image (no agent execution)
         env:
           # Both source builds at 7184ff2 recorded this exact hash in publish logs.
-          AGENT_SHA256: 0c9373547c6d6510abb2584ec1934e566f766a6d74aee3fc2edf9ef7e889441f
+          AGENT_SHA256: 5f88731d0f4a049f7c03f9562053659b0fcb9a77fd301a98797314bfb7cdc873
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -43,7 +43,7 @@ jobs:
           docker image inspect "cmkagent-wire-lab:$GITHUB_RUN_ID" --format '{{.Id}}'
       - name: Probe real agent in networkless lab
         env:
-          AGENT_SHA256: 0c9373547c6d6510abb2584ec1934e566f766a6d74aee3fc2edf9ef7e889441f
+          AGENT_SHA256: 5f88731d0f4a049f7c03f9562053659b0fcb9a77fd301a98797314bfb7cdc873
         run: |
           set -euo pipefail
           image="$(docker image inspect "cmkagent-wire-lab:$GITHUB_RUN_ID" --format '{{.Id}}')"
@@ -53,4 +53,4 @@ jobs:
             --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 \
             --mount "type=bind,src=$RUNNER_TEMP/cmkagent-lab/tests,dst=/tests,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/cmkagent-lab/cmkagent,dst=/input/cmkagent,readonly" \
-            --entrypoint /usr/bin/python3 "$image" /tests/test-cmkagent-binary.py /input/cmkagent "$AGENT_SHA256"
+            --entrypoint /usr/bin/python3 "$image" /tests/test-cmkagent-binary.py /input/cmkagent "$AGENT_SHA256" --require-site-isolation

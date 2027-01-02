@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
       - name: Prepare pinned agent and native test binary
         env:
-          AGENT_SHA256: 0c9373547c6d6510abb2584ec1934e566f766a6d74aee3fc2edf9ef7e889441f
+          AGENT_SHA256: 5f88731d0f4a049f7c03f9562053659b0fcb9a77fd301a98797314bfb7cdc873
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -44,7 +44,7 @@ jobs:
           printf '%s  %s\n' "$AGENT_SHA256" "$RUNNER_TEMP/registration-lab/cmkagent" | sha256sum -c -
           chmod 0555 "$RUNNER_TEMP/registration-lab/cmkagent"
           rustup toolchain install 1.88.0 --profile minimal
-          cargo +1.88.0 test --locked --test agent_registration --no-run --message-format=json > "$RUNNER_TEMP/build.jsonl"
+          HWMON_AGENT_CANDIDATE_SHA256="$AGENT_SHA256" cargo +1.88.0 test --locked --test agent_registration --no-run --message-format=json > "$RUNNER_TEMP/build.jsonl"
           python3 - <<'PY'
           import json, os, pathlib, shutil
           root = pathlib.Path(os.environ["RUNNER_TEMP"])
@@ -82,7 +82,7 @@ jobs:
             --env HOME=/tmp --env TMPDIR=/tmp --env PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin \
             --mount "type=bind,src=$RUNNER_TEMP/registration-lab,dst=/input,readonly" \
             --entrypoint /input/registration-test "$image" \
-            --ignored --test-threads=1 --skip receiver_pulls_private_ipv4_in_networkless_lab networkless_lab
+            --ignored --nocapture --test-threads=1 --skip receiver_pulls_private_ipv4_in_networkless_lab networkless_lab
       - name: Verify private IPv4 pull in a networkless namespace
         timeout-minutes: 5
         run: |
